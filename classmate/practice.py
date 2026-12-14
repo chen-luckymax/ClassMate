@@ -1,0 +1,348 @@
+"""Exercise submission grading and mistake feedback.
+
+This is the backend half of the practice loop. It deliberately separates three
+concerns so the storage layer does not grow a second, divergent "pitfall" table:
+
+- **What the learner submitted** (code, real output, verdict, model feedback) is
+  an append-only event in :class:`~classmate.archive.Archive` (``submissions``).
+- **The learner's current weak points** that later generation must see live in
+  :class:`~classmate.profile.ProfileStore` (``pitfalls_hit``), the same profile
+  :class:`Orchestrator` injects into prompts. The archive ``pitfalls`` table is not
+  written here; reconciling the two stores is a separate storage-boundary task.
+- **Whether the answer is correct** is distinct from "it compiled and ran".
+  Without a model that checks the statement against the output, a runnable
+  submission is reported as ``uncertain`` rather than a pass.
+
+The module depends on small duck-typed collaborators (executor / teacher /
+archive / profile) so every branch is testable without Go, an LLM, or a network.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass, field
+from types import SimpleNamespace
+from typing import Any, Callable
+
+from .code_runner import run_go_snippet
+
+# A compiler/location prefix such as ``./main.go:9:2:`` or
+# ``C:\tmp\classmate_go_run_x\main.go:12:5``. The leading path is consumed as
+# well so a fresh temp directory per run does not defeat de-duplication.
+_GO_LOCATION = re.compile(r"(?:\S*[\\/])?[\w.-]+\.go:\d+(?::\d+)?:?\s*")
+_HEX_ADDRESS = re.compile(r"0x[0-9a-fA-F]+")
+_WHITESPACE = re.compile(r"\s+")
+_SENTENCE_PUNCT = re.compile(r"[。！？!?；;]")
+
+_VERDICTS = {"correct", "incorrect", "uncertain", "blocked"}
+
+
+@dataclass(frozen=True)
+class GradeResult:
+    exercise_key: str
+    language: str
+    exec_status: str
+    verdict: str
+    correct: bool | None
+    stdout: str
+    stderr: str
+    feedback: str
+    error_kind: str
+    cause: str
+    pitfall_recorded: bool
+    submission_id: int
+    warnings: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "exercise_key": self.exercise_key,
+            "language": self.language,
+            "exec_status": self.exec_status,
+            "verdict": self.verdict,
+            # null means "could not be judged", distinct from a wrong answer.
+            "correct": self.correct,
+            "stdout": self.stdout,
+            "stderr": self.stderr,
+            "feedback": self.feedback,
+            "error_kind": self.error_kind,
+            "cause": self.cause,
+            "pitfall_recorded": self.pitfall_recorded,
+            "submission_id": self.submission_id,
+            "warnings": list(self.warnings),
+        }
+
+
+def exercise_key_for(question: str) -> str:
+    """Stable id for one exercise, derived from its statement (not the answer).
+
+    Whitespace is removed before hashing so reformatting the prompt does not
+    split the same exercise's submission history. Returns ``""`` when there is no
+    statement rather than inventing an id for an unknowable exercise.
+    """
+    normalized = _WHITESPACE.sub("", question or "")
+    if not normalized:
+        return ""
+    return hashlib.sha1(normalized.encode("utf-8")).hexdigest()[:12]
+
+
+def normalize_error_signature(stderr: str, stdout: str = "") -> str:
+    """Strip volatile paths, line numbers and addresses from a Go error.
+
+    The same mistake otherwise looks unique on every run because the temp
+    directory and line/column shift. We keep the compiler's message body and cap
+    length; the result is what gets de-duplicated into the learner profile.
+    """
+    text = (stderr or "").strip()
+    if not text:
+        text = (stdout or "").strip()
+    if not text:
+        return ""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    located = [line for line in lines if ".go:" in line and not line.startswith("\t")]
+    if located:
+        picked = located[:3]
+    else:
+        panic = [line for line in lines if line.startswith("panic:")]
+        picked = panic[:1] if panic else lines[-2:]
+    signature = " | ".join(picked)
+    signature = _GO_LOCATION.sub("", signature)
+    signature = _HEX_ADDRESS.sub("0x…", signature)
+    signature = _WHITESPACE.sub(" ", signature).strip(" |")
+    return signature[:200]
+
+
+def parse_judgement(raw: str | None) -> dict[str, str] | None:
+    """Parse the grader model's JSON contract.
+
+    Returns ``None`` when the model produced no usable object; the caller then
+    falls back to deterministic execution signals instead of trusting prose.
+    """
+    if not raw:
+        return None
+    text = raw.strip()
+    text = re.sub(r"^```(?:json)?\s*", "", text)
+    text = re.sub(r"\s*```$", "", text)
+
+    data: Any = None
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, TypeError):
+        match = re.search(r"\{.*\}", text, re.S)
+        if match:
+            try:
+                data = json.loads(match.group(0))
+            except json.JSONDecodeError:
+                data = None
+    if not isinstance(data, dict):
+        return None
+
+    verdict = str(data.get("verdict", "")).strip().lower()
+    if verdict not in {"correct", "incorrect", "uncertain"}:
+        verdict = "uncertain"
+
+    def clean(key: str, limit: int) -> str:
+        return str(data.get(key, "") or "").strip()[:limit]
+
+    return {
+        "verdict": verdict,
+        "feedback": clean("feedback", 2000),
+        "error_kind": clean("error_kind", 40),
+        "cause": clean("cause", 500),
+    }
+
+
+class PracticeGrader:
+    """Grade one submission and route the durable side effects.
+
+    All collaborators are optional: with no archive/profile/teacher the grader
+    still returns an execution-based result, and every persistence failure is
+    downgraded to a warning rather than losing the learner's answer.
+    """
+
+    def __init__(
+        self,
+        *,
+        archive: Any = None,
+        profile: Any = None,
+        teacher: Any = None,
+        executor: Callable[[str], Any] | None = None,
+    ) -> None:
+        self.archive = archive
+        self.profile = profile
+        self.teacher = teacher
+        self.executor = executor or run_go_snippet
+
+    def submit(
+        self,
+        *,
+        code: str,
+        question: str = "",
+        language: str = "go",
+        run_id: str = "",
+        section_id: int | None = None,
+        use_llm: bool = True,
+    ) -> dict[str, Any]:
+        code = (code or "").strip()
+        if not code:
+            raise ValueError("提交的代码为空")
+        language = (language or "go").strip().lower() or "go"
+        exercise_key = exercise_key_for(question)
+        warnings: list[str] = []
+
+        stdout, stderr, reason = "", "", ""
+        if language == "go":
+            run = self._execute(code, warnings)
+            exec_status = str(getattr(run, "status", "error"))
+            stdout = str(getattr(run, "stdout", "") or "")
+            stderr = str(getattr(run, "stderr", "") or "")
+            reason = str(getattr(run, "reason", "") or "")
+            if exec_status == "blocked" and reason and not stderr:
+                stderr = reason
+        else:
+            exec_status = "unsupported"
+
+        fallback = self._fallback(exec_status, stderr, reason)
+        verdict, feedback, error_kind, cause = fallback
+
+        judgement = None
+        # A sandbox refusal is a policy answer, not a code review; do not spend a
+        # model call on it or ask the model to talk around the import whitelist.
+        if exec_status != "blocked" and use_llm and self.teacher is not None:
+            judgement = self._judge(question, code, exec_status, stdout, stderr, warnings)
+        if judgement is not None:
+            verdict = judgement["verdict"] or verdict
+            feedback = judgement["feedback"] or feedback
+            error_kind = judgement["error_kind"] or error_kind
+            cause = judgement["cause"] or cause
+
+        # A real compile/run failure is a hard fact no model verdict can upgrade.
+        if exec_status in {"error", "timeout"}:
+            verdict = "incorrect"
+
+        pitfall_signature = self._pitfall_signature(exec_status, stderr, error_kind)
+        pitfall_recorded = False
+        if verdict == "incorrect" and pitfall_signature and self.profile is not None:
+            try:
+                self.profile.add_pitfall(pitfall_signature, cause or feedback[:120])
+                pitfall_recorded = True
+            except Exception as exc:  # profile outage must not fail grading
+                warnings.append(f"pitfall_sync_failed:{type(exc).__name__}")
+
+        correct = True if verdict == "correct" else False if verdict == "incorrect" else None
+        submission_id = self._persist(
+            section_id=section_id,
+            run_id=run_id,
+            exercise_key=exercise_key,
+            question=question,
+            language=language,
+            code=code,
+            passed=correct is True,
+            exec_status=exec_status,
+            verdict=verdict,
+            stdout=stdout,
+            stderr=stderr,
+            feedback=feedback,
+            error_kind=error_kind,
+            pitfall_synced=pitfall_recorded,
+        )
+
+        return GradeResult(
+            exercise_key=exercise_key,
+            language=language,
+            exec_status=exec_status,
+            verdict=verdict if verdict in _VERDICTS else "uncertain",
+            correct=correct,
+            stdout=stdout[:4000],
+            stderr=stderr[:4000],
+            feedback=feedback,
+            error_kind=error_kind,
+            cause=cause,
+            pitfall_recorded=pitfall_recorded,
+            submission_id=submission_id,
+            warnings=warnings,
+        ).to_dict()
+
+    # -- internals ---------------------------------------------------------
+
+    def _execute(self, code: str, warnings: list[str]) -> Any:
+        try:
+            return self.executor(code)
+        except Exception as exc:  # an executor crash is not the learner's fault
+            warnings.append(f"executor_failed:{type(exc).__name__}")
+            return SimpleNamespace(
+                status="error",
+                returncode=None,
+                stdout="",
+                stderr=f"执行器异常：{type(exc).__name__}: {exc}",
+                reason="",
+            )
+
+    def _judge(
+        self,
+        question: str,
+        code: str,
+        exec_status: str,
+        stdout: str,
+        stderr: str,
+        warnings: list[str],
+    ) -> dict[str, str] | None:
+        try:
+            raw = self.teacher.grade_exercise(
+                question=question,
+                code=code,
+                exec_status=exec_status,
+                stdout=stdout,
+                stderr=stderr,
+            )
+        except Exception as exc:
+            warnings.append(f"judge_failed:{type(exc).__name__}")
+            return None
+        parsed = parse_judgement(raw)
+        if parsed is None:
+            warnings.append("judge_unparseable")
+        return parsed
+
+    @staticmethod
+    def _fallback(exec_status: str, stderr: str, reason: str) -> tuple[str, str, str, str]:
+        if exec_status == "blocked":
+            detail = reason or stderr or "未通过安全检查"
+            return "blocked", f"代码没有进入运行：{detail}", "blocked", ""
+        if exec_status == "timeout":
+            return "incorrect", "运行超时，可能存在死循环或计算量过大。", "timeout", ""
+        if exec_status == "error":
+            signature = normalize_error_signature(stderr)
+            detail = signature or "请查看错误输出。"
+            return "incorrect", f"代码没有成功运行：{detail}", "execution_error", ""
+        if exec_status == "missing_go":
+            return "uncertain", "本机未找到 Go 工具链，未能真实运行，结论仅供参考。", "missing_toolchain", ""
+        if exec_status == "unsupported":
+            return "uncertain", "当前语言暂不支持自动运行，需要结合题面人工判断。", "unsupported_language", ""
+        return "uncertain", "代码可以运行，但没有可用的模型判断输出是否符合题意。", "", ""
+
+    @staticmethod
+    def _pitfall_signature(exec_status: str, stderr: str, error_kind: str) -> str:
+        # Real compiler/runtime output is already stable after normalization.
+        if exec_status in {"error", "timeout"}:
+            signature = normalize_error_signature(stderr)
+            if signature:
+                return signature
+            if exec_status == "timeout":
+                return "运行超时（可能存在死循环）"
+        kind = (error_kind or "").strip()
+        # For logic errors there is no stderr anchor. Only accept a short label;
+        # a whole model sentence would not de-duplicate and would spam the profile.
+        if kind and len(kind) <= 40 and "\n" not in kind and not _SENTENCE_PUNCT.search(kind):
+            return kind
+        return ""
+
+    def _persist(self, **fields: Any) -> int:
+        if self.archive is None:
+            return 0
+        try:
+            return int(self.archive.add_submission(**fields) or 0)
+        except Exception:
+            # Archive methods normally swallow their own errors; this is the guard
+            # for a signature mismatch so grading never fails on bookkeeping.
+            return 0

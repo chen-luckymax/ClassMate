@@ -15,9 +15,16 @@
 - 综合练习由 `Teacher.synthesize_exercise` 基于各节实际出现的 API 与报错生成，要求组合至少两节、只改一处、不编造输出；模型不可用、返回空或调用异常分别记为 `unavailable/empty/failed` 并降级为警告，不阻断成稿。
 - `report.json` 新增 `section_closing`；笔记图片计数回写改用原子写。
 
+### 练习作答—批改闭环（后端）
+
+- 新增 `practice.py`：提交代码先过沙箱安全检查并真实运行，再由模型按题面判定 `correct/incorrect/uncertain`；**能运行不等于做对**，没有模型核对题意时返回 `uncertain`，不谎报通过。
+- 编译/运行/超时错误归一化（去掉临时目录、文件名行号、十六进制地址）后，仅把稳定错误签名写入 `ProfileStore.pitfalls_hit`；纯模型点评只进提交历史，避免小作文污染画像。沙箱拦截与缺少 Go 工具链属于环境/策略问题，不计为学生错题。
+- `submissions` 表增量迁移 `run_id/exercise_key/question/stdout/feedback/verdict/error_kind/pitfall_synced` 等列（旧库 `ALTER TABLE` 补列，不改动历史行），并新增按练习与最近提交的读取方法。
+- 新增 `POST /practice/submit`（经 `TaskService.submit_exercise`），空代码返回 400；模型或归档异常降级为警告，不丢失提交结果。UI 作答入口与桌面接入尚未做。
+
 ### 测试
 
-- 全套由 240 项增至 281 项：新增长课汇总、ASR 场景分流、逐节代码策略、画像短语言名词边界等回归。
+- 全套由 240 项增至 296 项：新增长课汇总、ASR 场景分流、逐节代码策略、画像短语言名词边界、练习批改矩阵/存储迁移/HTTP 端点等回归。
 
 ## 0.4.3 — 2026-12-14
 

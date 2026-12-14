@@ -231,6 +231,56 @@ class TaskService:
         desktop.write_ui_t(self.settings, run_id, value, source=source, playing=playing)
         return {"ok": True, "run_id": run_id, **desktop.read_ui_t(self.settings, run_id)}
 
+    # -- exercise practice ----------------------------------------------
+
+    def submit_exercise(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Grade one practice submission.
+
+        The grader owns execution/judgement and the archive/profile side effects;
+        this method only manages the short-lived collaborators and maps invalid
+        input to a client error. No run directory is required: practice can happen
+        on an ad-hoc exercise, and ``run_id`` is an optional association label.
+        """
+        from .archive import Archive
+        from .practice import PracticeGrader
+        from .profile import ProfileStore
+
+        code = str(payload.get("code") or "")
+        if not code.strip():
+            raise ServiceError("提交的代码为空")
+
+        archive = Archive(self.settings)
+        profile = ProfileStore(self.settings)
+        llm = None
+        try:
+            teacher = None
+            if self.settings.llm_configured and bool(payload.get("use_llm", True)):
+                from .llm import OpenAICompatibleClient
+                from .teacher import Teacher
+
+                llm = OpenAICompatibleClient(self.settings)
+                teacher = Teacher(self.settings, llm, None)
+
+            raw_section = payload.get("section_id")
+            section_id = raw_section if isinstance(raw_section, int) else None
+            grader = PracticeGrader(archive=archive, profile=profile, teacher=teacher)
+            result = grader.submit(
+                code=code,
+                question=str(payload.get("question") or ""),
+                language=str(payload.get("language") or "go"),
+                run_id=str(payload.get("run_id") or ""),
+                section_id=section_id,
+                use_llm=bool(payload.get("use_llm", True)),
+            )
+            return {"ok": True, **result}
+        except ValueError as exc:
+            raise ServiceError(str(exc)) from exc
+        finally:
+            archive.close()
+            profile.close()
+            if llm is not None:
+                llm.close()
+
     # -- health --------------------------------------------------------
 
     def health(self) -> dict[str, Any]:

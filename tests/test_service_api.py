@@ -145,3 +145,57 @@ def test_service_rejects_path_traversal(tmp_path: Path) -> None:
         assert "run_id" in str(exc)
     else:
         raise AssertionError("expected invalid run id to be rejected")
+
+
+def test_practice_submit_endpoint(tmp_path: Path, monkeypatch) -> None:
+    settings = Settings(
+        root=tmp_path,
+        data_dir=tmp_path / "data",
+        api_port=_free_port(),
+        api_host="127.0.0.1",
+        profile_url="",
+    )
+    service = TaskService(settings)
+    monkeypatch.setattr(api, "_SERVER", None)
+    base = api.ensure_server(settings, service)
+    assert base
+    token = api.load_api_token(settings)
+    headers = {"X-ClassMate-Token": token}
+
+    try:
+        denied = httpx.post(f"{base}/practice/submit", json={"code": "x"}, timeout=10.0)
+        assert denied.status_code == 401
+
+        # A non-whitelisted import is refused before execution, so this does not
+        # depend on a Go toolchain being installed.
+        blocked_code = 'package main\nimport "os"\nfunc main() { os.Exit(0) }\n'
+        resp = httpx.post(
+            f"{base}/practice/submit",
+            headers=headers,
+            json={"code": blocked_code, "question": "用 os 的题", "language": "go"},
+            timeout=10.0,
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["ok"] is True
+        assert data["verdict"] == "blocked"
+        assert data["correct"] is None
+        assert data["pitfall_recorded"] is False
+        assert data["submission_id"] > 0
+        assert data["exercise_key"]
+
+        empty = httpx.post(
+            f"{base}/practice/submit", headers=headers, json={"code": "   "}, timeout=10.0
+        )
+        assert empty.status_code == 400
+
+        unknown = httpx.post(
+            f"{base}/practice/nope", headers=headers, json={}, timeout=10.0
+        )
+        assert unknown.status_code == 404
+    finally:
+        server = api._SERVER
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+            api._SERVER = None

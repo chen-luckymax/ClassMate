@@ -9,7 +9,9 @@ from .llm import LLMError, OpenAICompatibleClient, vision_message_with_images
 from .models import CurationDecision, SectionDraft, SectionSpec
 from .prompts import (
     COURSE_EXERCISE_SYNTH_SYSTEM,
+    EXERCISE_GRADE_SYSTEM,
     compact_teacher_user_prompt,
+    exercise_grade_user_prompt,
     exercise_synthesis_user_prompt,
     teacher_user_prompt,
 )
@@ -224,6 +226,37 @@ class Teacher:
         text = re.sub(r"^```(?:markdown|md)?\s*", "", text)
         text = re.sub(r"\s*```$", "", text)
         return text.strip()
+
+    def grade_exercise(
+        self,
+        *,
+        question: str,
+        code: str,
+        exec_status: str,
+        stdout: str = "",
+        stderr: str = "",
+    ) -> str:
+        """Return the raw grading JSON for one submission.
+
+        Parsing lives in :mod:`practice` so the model contract can be tested
+        without an LLM; this method only performs the call.
+        """
+        if not self.llm or not self.llm.available():
+            raise LLMError("练习批改需要文本模型。")
+        prompt = exercise_grade_user_prompt(
+            question=question,
+            code=code,
+            exec_status=exec_status,
+            stdout=stdout,
+            stderr=stderr,
+        )
+        return self._chat(
+            EXERCISE_GRADE_SYSTEM,
+            {"role": "user", "content": prompt},
+            used_images=0,
+            max_tokens=int(self.settings.teacher_max_tokens),
+            temperature=0.1,
+        )
 
 
 def normalize_teacher_markdown(text: str, section: SectionSpec, approved_frames: list[dict[str, Any]]) -> tuple[str, str]:

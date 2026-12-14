@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 
 GO_BLOCK = re.compile(r"```(go|golang)\s*\n(.*?)```", re.S)
@@ -172,11 +173,16 @@ def _imports(code: str) -> set[str]:
     return _parse_imports(_tokens(_strip_comments(code)))
 
 
-def _can_run(code: str) -> tuple[bool, str]:
+def _safety_check(code: str) -> tuple[bool, str]:
+    """Hard sandbox requirements shared by note execution and exercise grading.
+
+    Print-call presence is deliberately *not* here: a submission that only needs
+    to compile (or whose output the grader inspects differently) must still pass
+    the security/structure gate. The note renderer keeps the stricter
+    :func:`_can_run` check because a block without output adds nothing to a note.
+    """
     if not PACKAGE_MAIN.search(code):
         return False, "不是完整的 package main"
-    if not PRINT_CALL.search(code):
-        return False, "没有打印语句"
     directive = GO_DIRECTIVE.search(code)
     if directive:
         return False, f"包含 {directive.group(0)} 指令"
@@ -187,6 +193,15 @@ def _can_run(code: str) -> tuple[bool, str]:
     unsafe = sorted(name for name in imports if name not in SAFE_IMPORTS)
     if unsafe:
         return False, "包含未允许的 import：" + "、".join(unsafe)
+    return True, ""
+
+
+def _can_run(code: str) -> tuple[bool, str]:
+    safe, reason = _safety_check(code)
+    if not safe:
+        return False, reason
+    if not PRINT_CALL.search(code):
+        return False, "没有打印语句"
     return True, ""
 
 
@@ -248,6 +263,44 @@ def _run_go(code: str, timeout: float = TIMEOUT_SECONDS) -> tuple[int, str, str]
         return proc.returncode, proc.stdout or "", proc.stderr or ""
     finally:
         _remove_tree_quietly(tmp)
+
+
+@dataclass(frozen=True)
+class SnippetRun:
+    """Outcome of grading one submitted snippet, independent of note files.
+
+    ``status`` separates student-code failures from environment/policy refusals
+    so the grading layer never records "the machine has no Go" as a learner pitfall.
+    """
+
+    status: str  # ok | error | timeout | missing_go | blocked
+    returncode: int | None
+    stdout: str
+    stderr: str
+    reason: str = ""
+
+    @property
+    def failed(self) -> bool:
+        return self.status in {"error", "timeout"}
+
+
+def run_go_snippet(code: str, *, timeout: float = TIMEOUT_SECONDS) -> SnippetRun:
+    """Compile/run one self-contained Go submission and classify the result.
+
+    Unlike :func:`append_go_outputs`, this never mutates markdown and does not
+    require a print call; it is the execution half of the exercise grader.
+    """
+    code = code or ""
+    safe, reason = _safety_check(code)
+    if not safe:
+        return SnippetRun("blocked", None, "", reason)
+    returncode, stdout, stderr = _run_go(code, timeout=timeout)
+    if returncode == 124 and "超时" in stderr:
+        return SnippetRun("timeout", returncode, stdout, stderr)
+    if returncode == 127 and "找不到 go" in stderr:
+        return SnippetRun("missing_go", returncode, stdout, stderr)
+    status = "ok" if returncode == 0 else "error"
+    return SnippetRun(status, returncode, stdout, stderr)
 
 
 def append_go_outputs(note_path: str | Path) -> list[str]:

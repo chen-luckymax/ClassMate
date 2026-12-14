@@ -98,6 +98,7 @@ POST_ROUTES: dict[tuple[str, str], str] = {
     ("run", "explain"): "_post_run_explain",
     ("run", "playhead"): "_post_run_playhead",
     ("run", "cancel"): "_post_run_cancel",
+    ("practice", "submit"): "_post_practice_submit",
 }
 
 
@@ -166,6 +167,9 @@ class _Handler(BaseHTTPRequestHandler):
         match = re.fullmatch(r"/media/([^/]+)", path)
         if match:
             return "media", match.group(1), ""
+        match = re.fullmatch(r"/practice(?:/([^/]+))?", path)
+        if match:
+            return "practice", "", (match.group(1) or "").rstrip("/")
         return path.strip("/"), "", ""
 
     def do_OPTIONS(self) -> None:  # noqa: N802
@@ -271,6 +275,9 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _post_run_cancel(self, run_id: str, _payload: dict[str, Any]) -> None:
         self._send_json(200, self.service.cancel(run_id))
+
+    def _post_practice_submit(self, _run_id: str, payload: dict[str, Any]) -> None:
+        self._send_json(200, self.service.submit_exercise(payload))
 
     def do_PUT(self) -> None:  # noqa: N802
         # PUT is only an alias on resource-shaped endpoints. It used to alias

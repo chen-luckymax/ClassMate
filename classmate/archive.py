@@ -69,13 +69,22 @@ CREATE TABLE IF NOT EXISTS pitfalls (
 );
 
 CREATE TABLE IF NOT EXISTS submissions (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  section_id INTEGER,
-  language   TEXT NOT NULL DEFAULT '',
-  code       TEXT NOT NULL DEFAULT '',
-  passed     INTEGER NOT NULL DEFAULT 0,
-  stderr     TEXT NOT NULL DEFAULT '',
-  created_at TEXT NOT NULL
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  section_id     INTEGER,
+  run_id         TEXT NOT NULL DEFAULT '',
+  exercise_key   TEXT NOT NULL DEFAULT '',
+  question       TEXT NOT NULL DEFAULT '',
+  language       TEXT NOT NULL DEFAULT '',
+  code           TEXT NOT NULL DEFAULT '',
+  passed         INTEGER NOT NULL DEFAULT 0,
+  exec_status    TEXT NOT NULL DEFAULT '',
+  verdict        TEXT NOT NULL DEFAULT '',
+  stdout         TEXT NOT NULL DEFAULT '',
+  stderr         TEXT NOT NULL DEFAULT '',
+  feedback       TEXT NOT NULL DEFAULT '',
+  error_kind     TEXT NOT NULL DEFAULT '',
+  pitfall_synced INTEGER NOT NULL DEFAULT 0,
+  created_at     TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS feedback (
@@ -120,6 +129,22 @@ CREATE INDEX IF NOT EXISTS idx_concepts_state ON concepts(status);
 """
 
 
+# Columns added after the first release. ``CREATE TABLE IF NOT EXISTS`` does not
+# alter an existing database, so each missing column is added explicitly. All
+# additions are nullable-or-defaulted: migration never rewrites old rows.
+SUBMISSION_ADDED_COLUMNS: dict[str, str] = {
+    "run_id": "TEXT NOT NULL DEFAULT ''",
+    "exercise_key": "TEXT NOT NULL DEFAULT ''",
+    "question": "TEXT NOT NULL DEFAULT ''",
+    "exec_status": "TEXT NOT NULL DEFAULT ''",
+    "verdict": "TEXT NOT NULL DEFAULT ''",
+    "stdout": "TEXT NOT NULL DEFAULT ''",
+    "feedback": "TEXT NOT NULL DEFAULT ''",
+    "error_kind": "TEXT NOT NULL DEFAULT ''",
+    "pitfall_synced": "INTEGER NOT NULL DEFAULT 0",
+}
+
+
 def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
@@ -143,12 +168,25 @@ class Archive:
             conn = sqlite3.connect(str(self.path), timeout=5.0)
             conn.row_factory = sqlite3.Row
             conn.executescript(SCHEMA)
+            self._migrate(conn)
             conn.commit()
             self._conn = conn
             return conn
         except Exception:
             self._broken = True
             return None
+
+    def _migrate(self, conn: sqlite3.Connection) -> None:
+        """Add columns introduced after v0.4 without touching existing rows."""
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(submissions)")}
+        for name, declaration in SUBMISSION_ADDED_COLUMNS.items():
+            if name not in columns:
+                # Names/declarations come from the hard-coded map above, never user input.
+                conn.execute(f"ALTER TABLE submissions ADD COLUMN {name} {declaration}")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_submissions_exercise ON submissions(exercise_key, id)"
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_submissions_run ON submissions(run_id)")
 
     def close(self) -> None:
         if self._conn is not None:
@@ -322,20 +360,72 @@ class Archive:
     def add_submission(
         self,
         *,
-        section_id: int | None,
-        language: str,
-        code: str,
-        passed: bool,
+        section_id: int | None = None,
+        language: str = "",
+        code: str = "",
+        passed: bool = False,
         stderr: str = "",
+        run_id: str = "",
+        exercise_key: str = "",
+        question: str = "",
+        stdout: str = "",
+        exec_status: str = "",
+        verdict: str = "",
+        feedback: str = "",
+        error_kind: str = "",
+        pitfall_synced: bool = False,
     ) -> int:
         cur = self._execute(
-            "INSERT INTO submissions (section_id, language, code, passed, stderr, created_at) VALUES (?,?,?,?,?,?)",
-            (section_id, language, code, 1 if passed else 0, stderr[:4000], _now()),
+            """
+            INSERT INTO submissions (
+              section_id, run_id, exercise_key, question, language, code, passed,
+              exec_status, verdict, stdout, stderr, feedback, error_kind,
+              pitfall_synced, created_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                section_id,
+                run_id,
+                exercise_key,
+                question[:4000],
+                language,
+                code,
+                1 if passed else 0,
+                exec_status,
+                verdict,
+                stdout[:4000],
+                stderr[:4000],
+                feedback[:2000],
+                error_kind[:200],
+                1 if pitfall_synced else 0,
+                _now(),
+            ),
         )
         sid = int(cur.lastrowid) if cur is not None and cur.lastrowid else 0
         if sid:
-            self._event("submission", "submission", str(sid), {"passed": passed, "language": language})
+            self._event(
+                "submission",
+                "submission",
+                str(sid),
+                {"passed": passed, "language": language, "verdict": verdict, "exercise_key": exercise_key},
+            )
         return sid
+
+    def submissions_for_exercise(self, exercise_key: str, limit: int = 20) -> list[dict[str, Any]]:
+        """Submission history for one stable exercise (newest first)."""
+        exercise_key = (exercise_key or "").strip()
+        if not exercise_key:
+            return []
+        return self._query(
+            "SELECT * FROM submissions WHERE exercise_key = ? ORDER BY id DESC LIMIT ?",
+            (exercise_key, max(1, min(100, int(limit)))),
+        )
+
+    def recent_submissions(self, limit: int = 20) -> list[dict[str, Any]]:
+        return self._query(
+            "SELECT * FROM submissions ORDER BY id DESC LIMIT ?",
+            (max(1, min(100, int(limit))),),
+        )
 
     # ---- style rules -----------------------------------------------------
 

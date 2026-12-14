@@ -397,4 +397,53 @@ def exercise_synthesis_user_prompt(
 请基于以上材料出一道综合练习。"""
 
 
+EXERCISE_GRADE_SYSTEM = """你是编程练习批改助教。你会拿到题目、学生提交的代码，以及这段代码的真实编译/运行结果。
+
+判定规则：
+- 编译或运行报错、超时：verdict 必须是 "incorrect"，并依据真实报错解释，不要臆测没出现的错误。
+- 程序成功运行不代表答案正确：必须对照题面要求和预期输出判断；不满足题意判 "incorrect"，并指出最关键的一处问题。
+- 题面没有给出可核对的预期、或信息不足以判断对错时，判 "uncertain"，不要为了给结论而编造预期输出。
+- feedback 用中文，先给一句结论，再指出最该改的一处；不要直接重写完整答案，不要输出与本题无关的扩展知识。
+- error_kind 是不超过 20 字的稳定短标签（例如 compile_error、undefined_variable、wrong_output、nil_pointer、logic_error、timeout）；verdict 为 correct 或 uncertain 时留空字符串。
+- cause 用一句中文说明根因；没有把握就留空字符串。
+
+只输出一个 JSON 对象，不要 markdown 代码围栏，不要任何额外文字，格式：
+{"verdict": "correct|incorrect|uncertain", "feedback": "...", "error_kind": "...", "cause": "..."}"""
+
+
+def exercise_grade_user_prompt(
+    *,
+    question: str,
+    code: str,
+    exec_status: str,
+    stdout: str = "",
+    stderr: str = "",
+) -> str:
+    status_line = {
+        "ok": "编译运行成功，退出码 0。",
+        "error": "编译或运行失败（退出码非 0）。",
+        "timeout": "运行超时，可能存在死循环或耗时过长。",
+        "missing_go": "本机缺少 Go 工具链，未能执行。",
+        "blocked": "代码未通过安全/结构检查，未执行。",
+        "unsupported": "当前语言不支持自动执行。",
+    }.get(exec_status, f"执行状态：{exec_status or '未知'}")
+    stdout_block = (stdout or "").strip()[:2000] or "（无标准输出）"
+    stderr_block = (stderr or "").strip()[:3000] or "（无错误输出）"
+    return f"""题目：
+{(question or '').strip()[:4000] or '（未提供题面，只能依据运行结果判断）'}
+
+学生代码：
+```
+{(code or '').strip()[:6000]}
+```
+
+执行情况：{status_line}
+标准输出：
+{stdout_block}
+错误输出：
+{stderr_block}
+
+请按系统约定只输出 JSON。"""
+
+
 
