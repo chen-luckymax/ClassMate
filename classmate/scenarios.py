@@ -40,6 +40,10 @@ class NoteScenario:
     min_chars: int
     max_chars: int
     wants_code: bool
+    # A meeting note carries a ``## 待办`` section, and the run turns it into
+    # ``actions.json`` so the UI and follow-ups do not have to re-parse prose.
+    # Training has an exercise section instead, so this stays off there.
+    wants_actions: bool = False
     max_block_lines: int = 18
     # Whole-document code budget, separate from ``max_block_lines``. A course
     # note may carry a handful of short examples; a meeting note that starts
@@ -378,6 +382,7 @@ MEETING = NoteScenario(
     min_chars=200,
     max_chars=3200,
     wants_code=False,
+    wants_actions=True,
     max_code_chars=600,
     max_code_lines=16,
     uses_learner=False,

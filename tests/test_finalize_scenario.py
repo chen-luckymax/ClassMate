@@ -66,6 +66,13 @@ def test_report_records_the_meeting_scenario(tmp_path):
     assert data["scenario_label"] == "会议纪要"
 
 
+def test_meeting_writes_an_action_list(tmp_path):
+    data = _finalize_once(tmp_path, "meeting")
+    assert data["actions"] == 0
+    assert data["files"]["actions"].endswith("actions.json")
+    assert json.loads(open(data["files"]["actions"], encoding="utf-8").read())["scenario"] == "meeting"
+
+
 def test_meeting_docx_is_not_named_after_a_lecture(tmp_path):
     data = _finalize_once(tmp_path, "meeting")
     assert "课堂笔记" not in data["note_docx_named"]
@@ -76,3 +83,5 @@ def test_course_report_still_says_course(tmp_path):
     data = _finalize_once(tmp_path, "course")
     assert data["scenario"] == "course"
     assert data["scenario_label"] == "课程笔记"
+    # A lesson has no one to owe anybody anything, so there is no list at all.
+    assert data["actions"] is None

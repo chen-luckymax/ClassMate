@@ -491,6 +491,16 @@ class Orchestrator:
         visible = len(re.findall(r"!\[.*?\]\(([^)\n]+)\)", final))
         if "__FIGURES__" in final:
             note_path.write_text(final.replace("__FIGURES__", str(visible)), encoding="utf-8")
+        # The note is readable prose; this is the same content as data. Only the
+        # meeting scenario declares a 待办 section, so only it gets an action list:
+        # training's 上手练习 is an exercise, not something someone owes you.
+        actions_path = work_dir / "actions.json"
+        actions: list[dict[str, str]] = []
+        if scenario.wants_actions:
+            from .actions import extract_actions, write_actions
+
+            actions = extract_actions(note_path.read_text(encoding="utf-8"))
+            write_actions(actions_path, scenario.key, actions)
         # Word is what people actually read on; the markdown stays the source of truth.
         docx_path = work_dir / "note.docx"
         try:
@@ -535,6 +545,9 @@ class Orchestrator:
             "critic": critic_summary,
             "critic_reports": critic_reports,
             "approved_frames": len(approved),
+            # ``null`` means "this document type has no action list", which is
+            # different from a meeting that ended with zero action items.
+            "actions": len(actions) if scenario.wants_actions else None,
             "note_docx": str(docx_path) if docx_path.exists() else "",
             "note_docx_named": str(named_docx) if named_docx and named_docx.exists() else "",
             "note_docx_error": docx_error,
@@ -548,6 +561,7 @@ class Orchestrator:
                 "timeline": str(timeline_path),
                 "curation": str(work_dir / "curation.json"),
                 "approved_frames": str(work_dir / "approved_frames.json"),
+                "actions": str(actions_path) if actions_path.exists() else "",
                 "sha256_note": sha256_file(note_path),
                 "sha256_timeline": sha256_file(timeline_path),
             },
