@@ -123,9 +123,9 @@ candidate
 4. 图注检查已从纯字符重合升级为 VLM 语义核对；未配置视觉模型时仍退回启发式并在报告标注。
 5. 给 ASR 加模型下载进度和本地缓存管理。
 
-## 9. 模块地图（v0.4.2 现状）
+## 9. 模块地图（v0.4.3 现状）
 
-前八节写于 v0.1，描述的是单条视频链路。到 v0.4.2，实际代码分成五层，改动前先确认自己站在哪一层：
+前八节写于 v0.1，描述的是单条视频链路。到 v0.4.3，实际代码分成五层，改动前先确认自己站在哪一层：
 
 | 层 | 模块 | 职责 | 不该做什么 |
 | --- | --- | --- | --- |
@@ -136,7 +136,7 @@ candidate
 | 取材 | `scanner.py`、`curator.py`、`visual.py`、`asr_worker.py` | 下载、字幕、切节、抽帧、OCR、审图 | 不写笔记正文 |
 | 基础 | `config.py`、`models.py`、`utils.py`、`archive.py`、`profile.py`、`maintenance.py`、`code_runner.py` | 配置、数据结构、原子写、画像、清理、代码沙箱 | 不含业务分支 |
 
-两条产物路径的差别只有一处：`note_supervisor`（整课紧凑笔记，默认路径）和 `orchestrator._generate_sections`（逐节，用于超过 `compact_note_max_seconds` 的输入）。场景分化目前只覆盖前者；落到后者时会写一条 warning，不会静默套课程骨架。
+两条产物路径的差别只有一处：`note_supervisor`（整课紧凑笔记，默认路径）和 `orchestrator._generate_sections`（逐节，用于超过 `compact_note_max_seconds` 的输入）。两条路径都从 `scenarios.py` 取骨架和校验口径：整篇用 `system_prompt`，逐节用 `section_system_prompt` + `section_headings`。逐节骨架为空会在构造场景时抛 `ValueError`，不会静默回落到课程版。
 
-场景层的约定见 `classmate/scenarios.py` 顶部说明：新增场景 = 新增实例；新增字段只在差异是一个值时允许。
+场景层的约定见 `classmate/scenarios.py` 顶部说明：新增场景 = 新增实例；新增字段只在差异是一个值时允许。逐节骨架、必查小节、是否查“和已会语言的区别”是三个值，不是三段新逻辑，所以现在是字段。
 

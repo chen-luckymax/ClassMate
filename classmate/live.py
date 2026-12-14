@@ -161,6 +161,37 @@ def _write_state(out_dir: Path, state: LiveState) -> None:
     atomic_write_json(out_dir / "live_state.json", state.__dict__)
 
 
+def _fail_state(out_dir: Path, state: LiveState, message: str) -> LiveState:
+    """Record a terminal failure once and hand the same state back to the caller.
+
+    Every dependency check in ``run_live`` used to repeat the same four lines;
+    one missed ``finished_at`` was enough to make the UI show a run still going.
+    """
+    state.error = message
+    state.status = "error"
+    state.finished_at = datetime.now().isoformat(timespec="seconds")
+    _write_state(out_dir, state)
+    return state
+
+
+def _load_asr_model(settings):
+    """Load the first Whisper device that works; keep every attempt in the error."""
+    from .scanner import _add_nvidia_dll_dirs, _asr_candidates, _load_whisper_model
+
+    _add_nvidia_dll_dirs()
+    model = None
+    load_errors: list[str] = []
+    for device, compute_type in _asr_candidates(settings):
+        try:
+            model = _load_whisper_model(settings, device, compute_type)
+            break
+        except Exception as exc:
+            load_errors.append(f"{device}/{compute_type}: {type(exc).__name__}: {exc}")
+    if model is None:
+        raise RuntimeError("；".join(load_errors) or "没有可用的 Whisper 设备")
+    return model
+
+
 def _load_learner(settings) -> dict[str, Any]:
     """The live path used to hard-code learner={} — a listener got a note written
     for a beginner who had never seen the language."""
@@ -384,45 +415,23 @@ def run_live(
     try:
         from faster_whisper import WhisperModel
     except Exception as exc:
-        state.error = (
+        return _fail_state(
+            out_dir,
+            state,
             "缺少 faster-whisper，无法本地转写。安装："
             r".venv\Scripts\python.exe -m pip install faster-whisper"
-            f"（{type(exc).__name__}: {exc}）"
+            f"（{type(exc).__name__}: {exc}）",
         )
-        state.status = "error"
-        state.finished_at = datetime.now().isoformat(timespec="seconds")
-        _write_state(out_dir, state)
-        return state
 
     try:
         import soundcard  # noqa: F401
     except Exception:
-        state.error = "缺少 soundcard，无法抓取系统声音。pip install soundcard"
-        state.status = "error"
-        state.finished_at = datetime.now().isoformat(timespec="seconds")
-        _write_state(out_dir, state)
-        return state
+        return _fail_state(out_dir, state, "缺少 soundcard，无法抓取系统声音。pip install soundcard")
 
     try:
-        from .scanner import _add_nvidia_dll_dirs, _asr_candidates, _load_whisper_model
-
-        _add_nvidia_dll_dirs()
-        model = None
-        load_errors: list[str] = []
-        for device, compute_type in _asr_candidates(settings):
-            try:
-                model = _load_whisper_model(settings, device, compute_type)
-                break
-            except Exception as exc:
-                load_errors.append(f"{device}/{compute_type}: {type(exc).__name__}: {exc}")
-        if model is None:
-            raise RuntimeError("；".join(load_errors) or "没有可用的 Whisper 设备")
+        model = _load_asr_model(settings)
     except Exception as exc:
-        state.error = f"加载本地转写模型失败：{type(exc).__name__}: {exc}"
-        state.status = "error"
-        state.finished_at = datetime.now().isoformat(timespec="seconds")
-        _write_state(out_dir, state)
-        return state
+        return _fail_state(out_dir, state, f"加载本地转写模型失败：{type(exc).__name__}: {exc}")
 
     per_read = SAMPLE_RATE  # one second per read keeps stop responsive
     target = int(cfg.sample_rate * cfg.chunk_seconds)

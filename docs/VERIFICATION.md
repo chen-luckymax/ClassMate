@@ -312,3 +312,40 @@ go vet ./...              ok
 - 图注核对还是字符重合启发式，不是语义核对。`enable_vision=False` 默认下没有任何模态能力，错误提示里也这么写。
 - `capture_frames=False` 是默认值，也就是“截图审核”这个卖点在默认配置下不跑；UI 文案是否要跟着改，是产品口径问题，本轮只记录、没动。
 - 没有新增长视频、真实 B 站链接、真实会议录音的端到端复跑。189 项里全部是单元/集成级，不替代真机跑一遍。
+
+## 14. 架构拆分与逐节骨架（2026-12-14）
+
+本轮起点 211 项，终点 228 项，0 失败，`104.421s`。四处拆分都先证明“行为不变”再改代码，证明手段放在仓库外，不依赖 `pytest`。
+
+### 逐节路径场景化
+
+`scenarios.py` 新增三个字段：`section_system_prompt`（逐节骨架）、`section_headings`（一节里必须出现的小节）、`section_comparison`（是否查“和已会语言的区别”）。`__post_init__` 拒绝空骨架和空小节表，新增场景忘了填会在 import 时炸，不会跑一半才发现。
+
+- 课程版骨架是原 `prompts.TEACHER_SYSTEM` 逐字迁移：`_section_prompt_parity.py` 从 `git show HEAD:classmate/prompts.py` 抽出旧字符串比对，输出 `old chars=815 new chars=815 / equal=True / PARITY OK`。
+- 会议、培训各补一套“按段写”的骨架；两者都不含 `{学生会语言}`、`先跑起来`、`go-change`，也不写练习。
+- `teacher.generate` 接受场景；会议/培训在逐节路径同样清空 learner，画像 JSON 不再进 prompt。
+- `critic.review` 接受场景：必查小节来自 `section_headings`；报错核对按 `checks_error_claims` 开关；画像核对按 `uses_learner` 开关。不跑的检查不写进 `checks`，报告里的自动化项数按真实运行算。
+- `orchestrator` 超过 `compact_note_max_seconds` 的提示改成“按逐节生成”，不再说“会被写成课堂笔记”。
+
+### 拆分与等价证据
+
+| 拆分 | 做法 | 证明 |
+| --- | --- | --- |
+| `docx_export.py` | `parse_note` 出 `Block` 列表，`render_blocks` 只管排版 | `_docx_parity.py` 跑同一 fixture：旧 19 段/1 表/4 图，新 19 段/1 表/4 图，`PARITY OK` |
+| `api.py` | `GET_ROUTES` / `POST_ROUTES` 两张表 + `_dispatch` | `do_GET` 31 → 15 行；新增路由契约测试（含单例隔离） |
+| `reporting.py` | pass 判定、grounding、模式、人工指标待办抽成纯策略 | `_finalize` 115 → 100 行；`test_reporting.py` 6 项 |
+| `ui/app.py` | `sidebar()` 155 → 22 行，拆 8 个装配函数 | `_ui_parity.py` 比对 HEAD 与当前同名区段的 24 个控件 token：`23 occurrences` 全部相等，`UI PARITY OK` |
+| `desktop.py` | `_build()` 188 → 13 行，七个区域各一个装配函数 | 12 个 token / 18 occurrences 相等；`test_desktop_build.py` 断言控件初始状态与 pack 顺序 |
+| `scanner.py` | `prepare_source()` 拆成来源识别 / 参数拼装 / 执行 / 产物解析 | `test_scanner_source.py` 覆盖本地字幕发现与 yt-dlp 两种开关组合 |
+| `live.py` | 四处失败收尾收成 `_fail_state`；模型加载抽 `_load_asr_model` | `test_live_state.py` 断言 `live_state.json` 落盘与每组设备错误都保留 |
+
+### 修复
+
+`_run_go` 的临时目录删除加了退避重试（最多 4 次，最后静默放弃）。修前全量跑过一次 `PermissionError: [WinError 32] 另一个程序正在使用此文件 … classmate_go_run_*`，单跑该项 15 项全过，属于 Windows 上子进程句柄未及时释放的竞争；修后连续 3 次全量均通过。
+
+### 这轮仍然没做到的
+
+- 会议/培训的逐节骨架是按场景定义写的，**没有真实会议录音验收**。目前只证明链路正确（同一份会议骨架在 `MEETING` 下 pass、在 `COURSE` 下被判结构缺失），不证明模型写出来的纪要质量。
+- 真实 Streamlit 渲染没跑。UI 拆分只做了语法编译、函数存在性和控件 token 计数，没有启动 `streamlit run` 逐屏点一遍。
+- yt-dlp 参数拼装有两组测试，但真实网络下载本轮没复跑。
+- `live.run_live` 的录音循环没在真机上跑；只测了失败收尾和模型加载两段。

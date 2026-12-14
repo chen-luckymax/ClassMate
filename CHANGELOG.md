@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.4.3 — 2026-12-14
+
+这一版拆架构，不改产出的形状。四处重构都先证明“行为不变”，再动代码：课程笔记的逐节骨架逐字迁移（815 字符 `==` 为真），docx 输出与旧实现逐段对照一致，侧栏和悬浮窗拆分后控件计数逐项相等。
+
+### 场景分化收进骨架
+
+- `scenarios.py` 新增 `section_system_prompt` / `section_headings` / `section_comparison`：逐节路径不再只有课程骨架。课程版是原 `TEACHER_SYSTEM` 逐字迁移；会议、培训各补一套按段写纪要/写步骤的骨架。
+- `prompts.TEACHER_SYSTEM` 删除，提示词只剩 `scenarios.py` 一个真源。
+- `critic.review` 接受场景：必查小节来自场景；只有课程查“和已会语言的区别”；会议/培训不核对报错原文、不做画像引用核对，且这些检查不写进 `checks`（报告里的自动化项数按真实运行算）。
+- 超过 `compact_note_max_seconds` 的长会议退回逐节时，不再提示“会被写成课堂笔记”，因为骨架已经跟着场景走。
+
+### 报告与接口
+
+- 新增 `reporting.py`：`pass` 判定、grounding 汇总、笔记模式、人工指标待办，从 `orchestrator._finalize` 抽出（115 → 100 行）。
+- `api.py` 改成 `GET_ROUTES` / `POST_ROUTES` 两张表分发，`do_GET` 31 → 15 行，404 文案集中。
+
+### 拆分
+
+- `docx_export.py`：`parse_note()` 解析出 `Block` 列表，`render_blocks()` 只管排版。
+- `ui/app.py`：`sidebar()` 155 → 22 行，拆成 `_sidebar_header` / `_sidebar_desktop_assistant` / `_sidebar_new_run` / `_sidebar_quick_run` / `_sidebar_history` / `_sidebar_archive` / `_sidebar_profile_editor` / `_sidebar_maintenance`。
+- `desktop.py`：`FloatingAssistant._build()` 188 → 13 行，按 header/target/time_row/question/buttons/answer/status 七个区域装配，pack 顺序不变。
+- `scanner.py`：`prepare_source()` 135 行拆成 `_local_source` / `_ytdlp_args` / `_run_ytdlp` / `_collect_download`。
+- `live.py`：四处重复的“失败收尾”收成 `_fail_state`；模型加载抽成 `_load_asr_model`，失败时保留每一组设备的错误。
+
+### 修复
+
+- `go run` 临时目录删除加了重试：Windows 上子进程刚退出仍持有句柄，`TemporaryDirectory.__exit__` 抛 `PermissionError` 会让整次运行失败。现在最多退避重试 4 次，最后静默放弃——留一个临时目录比丢一份笔记便宜。
+
+### 测试
+
+- 新增 `tests/test_section_scenario.py`（逐节路径用会议骨架跑通、`critic` 判定 pass）、`tests/test_desktop_build.py`（窗口区域装配后控件初始状态）、`tests/test_scanner_source.py`（本地字幕发现 + yt-dlp 参数两种开关组合）、`tests/test_live_state.py`（失败状态落盘 + 模型加载错误汇总）。
+- `test_scenarios.py` 增 5 项：每个场景都有逐节骨架、会议/培训骨架不含课程小节、空骨架在构造时抛 `ValueError`。
+- `test_critic_extra.py` 增 2 项：同一份会议骨架在 `MEETING` 下 pass、在 `COURSE` 下被判结构缺失——证明场景真的改变判定，不是换个名字。
+- 全套 228 项，0 失败。
+
 ## 0.4.2 — 2026-12-08
 
 这一版把“没懂”从页面里搬出来：不切回 ClassMate，也能在视频旁边按一下。比赛 demo 先删掉，等桌面助手在几个真实视频上跑顺再录。

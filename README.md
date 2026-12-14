@@ -9,7 +9,7 @@
 
 ## 1. 当前真实状态
 
-已完成的是一套**可运行的 v0.4.2 原型**，不是 PPT。当前仓库里包含：
+已完成的是一套**可运行的 v0.4.3 原型**，不是 PPT。当前仓库里包含：
 
 - Python 流水线：抓取/本地视频、字幕解析、分段、抽帧、预筛、去重、审图、重抽、讲师生成、质检、汇总。
 - 旁听模式（v0.4）：不贴链接，直接抓电脑正在放的声音；每 90 秒落一段转写；按“这里没懂”用最近三分钟字幕生成一段能贴进笔记的补丁，停止后自动出整课笔记和 Word。
@@ -22,7 +22,7 @@
 - 单元测试与合成视频 fixture：可以验证流水线、编译检查、图片路径、时间戳和画像服务。
 - 真实 B 站 smoke：`BV14Cetz4E43 p7`（8:15）已跑通下载、合并、ASR、切节、抽帧、OCR 审图、整课笔记和自动质检；最终紧凑模式 1/1 通过、3 张图保留，整课大约 1300 字。
 - 紧凑课堂笔记：8–30 分钟视频默认只生成一份“XX 课堂笔记”，只保留一个一级标题，直接写“类型怎么读 / 怎么写 / 怎么用 / 口诀 / 易错点 / 30 秒练习”，不再按小节拼成长文。
-- 产出类型分化：`--scenario course|meeting|training`（默认 `course`）。课程笔记是上面的教学骨架；会议纪要写议题、结论、负责人、待办、风险；培训手册写功能、编号步骤、做完会看到、常见问题、上手练习。骨架、必备标签、字数区间、代码行数上限、`Info(` 检查都跟着换，不是同一个模板灌三种内容。
+- 产出类型分化：`--scenario course|meeting|training`（默认 `course`）。课程笔记是上面的教学骨架；会议纪要写议题、结论、负责人、待办、风险；培训手册写功能、编号步骤、做完会看到、常见问题、上手练习。骨架、必备标签、字数区间、代码行数上限、`Info(` 检查都跟着换，不是同一个模板灌三种内容。整篇和逐节两条路径共用同一套场景：整篇用 `system_prompt`，逐节用 `section_system_prompt`，超过紧凑上限的长会议不会被写成课堂笔记形状。
 - 快速片段：`classmate quick` 和 UI 都支持只处理当前 1–15 分钟，B 站链接会尝试按时间片下载，本地视频用 FFmpeg 切片，不用等完整长视频。
 - 有边界的自我迭代：生成后由 Supervisor 检查标题、结构、长度、代码、图片和画像引用；失败最多修 1 轮，超限保留最佳版本并标记 `needs_review`，不会无限循环。
 - 代码转图片：`scripts/render_code_image.py` 可把代码块渲染成 PNG，`scripts/compose_process_image.py` 可把多张过程截图拼成一张；当前修订版笔记已实际使用，源码另存在 `code/`。
@@ -350,7 +350,7 @@ Push-Location profile_service; go test ./...; Pop-Location
 
 它会临时种 3 个 run（B 站 URL、本地播放器、标题匹配），验证桌面助手能接对、段落窗口能落到正确一节。
 
-v0.4 / v0.4.1 / v0.4.2 新增的测试：`tests/test_live_note.py`（空转写拒绝、正常出笔记、补丁写进 `note.md`、STOP 文件）、`tests/test_cleanup.py`（保留笔记/图片、只清旧运行的帧和下载、dry-run 不删）、`tests/test_runner.py`（live 命令拼装、`live_status` 读取）、`tests/test_docx_code.py`（Word 里代码必须是可复制文本）、`tests/test_segment_help.py`（段落定位、切下一节、补丁写回 note、缺 sections.json 报错、没有 note 时只写 patches）、`tests/test_desktop.py`（热键解析、BVID/链接/标题/本地文件名匹配、ui_state 回退、悬浮窗接入 seeded run）、`tests/test_ui_running.py`（桌面助手运行状态、逐段补丁面板）、`tests/test_scanner.py`（ASR 语言解析：auto 不携带中文热词、zh 保留热词、en 不携带；GPU/CPU 运行时选择）。全套 143 项；Python 3.12 下全部通过；Python 3.13 下 142 通过、1 项因无 Tcl/Tk 跳过。
+v0.4 / v0.4.1 / v0.4.2 / v0.4.3 新增的测试：`tests/test_live_note.py`（空转写拒绝、正常出笔记、补丁写进 `note.md`、STOP 文件）、`tests/test_cleanup.py`（保留笔记/图片、只清旧运行的帧和下载、dry-run 不删）、`tests/test_runner.py`（live 命令拼装、`live_status` 读取）、`tests/test_docx_code.py`（Word 里代码必须是可复制文本）、`tests/test_segment_help.py`（段落定位、切下一节、补丁写回 note、缺 sections.json 报错、没有 note 时只写 patches）、`tests/test_desktop.py`（热键解析、BVID/链接/标题/本地文件名匹配、ui_state 回退、悬浮窗接入 seeded run）、`tests/test_ui_running.py`（桌面助手运行状态、逐段补丁面板）、`tests/test_scanner.py`（ASR 语言解析：auto 不携带中文热词、zh 保留热词、en 不携带；GPU/CPU 运行时选择）、`tests/test_scenarios.py`（三套骨架、会议不被课程口径判错）、`tests/test_section_scenario.py`（逐节路径用会议骨架跑通）、`tests/test_scanner_source.py`（本地字幕发现、yt-dlp 两种开关组合）、`tests/test_desktop_build.py`（悬浮窗区域装配）、`tests/test_live_state.py`（旁听失败落盘、模型加载错误汇总）。全套 228 项，0 失败；没有显示的机器上 Tk 测试会 skip。
 
 真实模型的最小 smoke test 可以在 `.env` 配好后运行：
 
@@ -376,14 +376,17 @@ v0.4 / v0.4.1 / v0.4.2 新增的测试：`tests/test_live_note.py`（空转写�
 classmate/
 ├── classmate/                Python 包
 │   ├── scanner.py            视频/字幕/切片/抽帧/预筛/去重
+│   ├── live.py               旁听：抓系统声音、分段转写、落盘
+│   ├── asr_worker.py         常驻转写 worker（模型不反复加载）
 │   ├── visual.py             RapidOCR + OpenCV 特征 + 本地审图
 │   ├── curator.py            VLM / OCR-LLM / 本地 CV + retry
 │   ├── teacher.py            所选骨架 + 画像
-│   ├── scenarios.py          课程 / 会议 / 培训三套骨架与校验阈值
+│   ├── scenarios.py          课程 / 会议 / 培训三套骨架（整篇 + 逐节）与校验阈值
 │   ├── note_supervisor.py    整课笔记校验 + 有界修订
-│   ├── critic.py             逐节自动质检
+│   ├── critic.py             逐节自动质检（判定口径随场景）
 │   ├── docx_export.py        Markdown -> Word（parse_note + render_blocks）
 │   ├── reporting.py          report.json 的判定口径（pass / grounding / 模式）
+│   ├── code_runner.py        真实运行笔记里的 Go 例子并附图
 │   ├── orchestrator.py       编排、降级、汇总
 │   ├── api.py                本地 HTTP 接口（路由表分发）
 │   ├── desktop.py            全局热键、悬浮窗、窗口/URL 匹配
@@ -439,5 +442,6 @@ classmate/
 4. **补 `no_spoiler_beyond_section`**：需要课程目录或课程集数上下文，当前报告明确标为未判定。
 5. **修 `_extract_scene` 的时间戳精度**：pts 数与文件数不一致时已经标记 `timestamp_uncertain` 并在报告警告，但根治要用更可靠的方式取帧时间。
 6. **给 ASR 做首次模型下载引导**：`faster-whisper` 代码路径已写，但大模型下载需要网络和磁盘。
+7. **用一段真实会议录音验收逐节骨架**：会议/培训的逐节骨架已按场景写进代码，链路测过，但没有真实素材验证输出质量；有 30 分钟以上录音时压测一次 `compact_note_max_seconds` 的回退路径。
 
 这些问题没有被藏起来。它们就是下一轮迭代的清单。
