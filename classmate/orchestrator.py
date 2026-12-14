@@ -16,6 +16,13 @@ from .llm import LLMError, OpenAICompatibleClient
 from .models import CurationDecision, FrameCandidate, RunResult, SectionDraft, SectionSpec
 from .note_supervisor import NoteSupervisor
 from .profile import ProfileStore
+from .reporting import (
+    QUALITY_SCOPE,
+    grounding_summary,
+    manual_metrics_pending,
+    note_mode,
+    quality_status,
+)
 from .scanner import (
     extract_frames,
     ffmpeg_cmd,
@@ -504,29 +511,18 @@ class Orchestrator:
         timeline = self._build_timeline(work_dir, video_info, sections, drafts, decisions, approved)
         atomic_write_json(timeline_path, timeline)
         critic_summary = summary_checks(critic_reports)
-        quality_status = "pass" if critic_summary.get("pass_rate") == 1.0 and metrics.get("unreviewed", 0) == 0 else "needs_review"
-        grounding_values = [
-            report.get("checks", {}).get("error_claims_grounded", report.get("checks", {}).get("errors_are_real"))
-            for report in critic_reports
-            if isinstance(report, dict)
-        ]
-        grounding_ok = all(value is not False for value in grounding_values)
         report = {
             "run_id": work_dir.name,
             "status": "completed",
-            "quality_status": quality_status,
+            "quality_status": quality_status(critic_summary, metrics),
             # A pass is a structural/code/explicit-error verdict, not proof that
             # every conceptual sentence is true. Keep the scope visible.
-            "quality_scope": "结构、代码可编译、图片、显式报错原文；概念性结论仍需人工复核",
-            "grounding": {
-                "transcript_cues": len(cues),
-                "explicit_error_claims_grounded": grounding_ok,
-                "scope": "只核对显式编译器/panic 报错；普通行为结论不做逐句事实判定",
-            },
+            "quality_scope": QUALITY_SCOPE,
+            "grounding": grounding_summary(critic_reports, len(cues)),
             "source": video_info,
             "models": {"text": self.settings.text_model, "vision": self.settings.vision_model if self.settings.vision_configured else ""},
             "subtitle": {"cue_count": len(cues), "sections": len(sections)},
-            "note_mode": "compact" if len(drafts) == 1 and drafts[0].id == "overview" else "sections",
+            "note_mode": note_mode(drafts),
             "timeline_sections": len(sections),
             "curation": metrics,
             "critic": critic_summary,
@@ -539,11 +535,7 @@ class Orchestrator:
             "token_usage": self._token_usage(),
             "llm_timing": list(getattr(self.llm, "timings", [])),
             "elapsed_seconds": round(time.time() - started, 2),
-            "manual_metrics_pending": {
-                "image_usefulness": "需要第一质检员对 approved_frames.json 中每张 keep 帧人工判“有用/没用”。",
-                "false_kill_rate": "需要从 dropped 帧随机抽 10 张人工复核。",
-                "user_test": "第 4 周找 3 个用户测试后再填写。",
-            },
+            "manual_metrics_pending": manual_metrics_pending(),
             "files": {
                 "note": str(note_path),
                 "timeline": str(timeline_path),
