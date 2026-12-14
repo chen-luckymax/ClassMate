@@ -201,160 +201,188 @@ SCENARIO_HELP = {
 
 
 def sidebar() -> str:
+    """Assemble the sidebar from small blocks; each block owns one concern."""
     with st.sidebar:
-        st.markdown("## ◐ ClassMate")
-        st.caption("课伴 · 视频笔记审核流水线")
-        mode = st.radio(
-            "模式",
-            ["视频笔记", "旁听"],
-            key="app_mode",
-            horizontal=True,
-            help="旁听不贴链接：直接听电脑正在放的声音，按「没懂」出补丁。",
-        )
-        scenario_label = st.selectbox(
-            "产出类型",
-            list(SCENARIO_OPTIONS),
-            key="note_scenario_label",
-            help="决定骨架和校验规则。Scion 这类培训选「培训手册」，不要把会议内容写成课程笔记。",
-        )
-        st.caption(SCENARIO_HELP[SCENARIO_OPTIONS[scenario_label]])
-        st.markdown(
-            badge("文本模型", SETTINGS.llm_configured)
-            + badge("视觉模型", SETTINGS.vision_configured, SETTINGS.vision_model or "未配置：审图走 OCR/CV，图注只做启发式检查")
-            + badge("OCR", SETTINGS.enable_ocr)
-            + badge("画像服务", profile_health(SETTINGS.profile_url)),
-            unsafe_allow_html=True,
-        )
-        with st.expander("桌面助手 · 全局热键"):
-            ds = runner.desktop_assistant_status(SETTINGS)
-            st.caption("按 Ctrl+Alt+C 呼出悬浮窗；它会读当前窗口标题/链接，自动接上已有笔记。")
-            if ds.get("alive"):
-                state = ds.get("state") or {}
-                fg = state.get("foreground") or {}
-                st.success("运行中")
-                st.caption(f"热键 {state.get('hotkey', 'ctrl+alt+c')} · 窗口：{str(fg.get('title') or '未识别')[:48]}")
-                if state.get("run_id"):
-                    st.caption(f"已接入：{state.get('run_title') or state['run_id']}")
-                else:
-                    st.caption("还没接上笔记；点悬浮窗里的“为这个视频建笔记”即可。")
-                if state.get("hotkey_error"):
-                    st.warning(str(state["hotkey_error"]))
-                if st.button("停止桌面助手", use_container_width=True):
-                    runner.stop_desktop_assistant(SETTINGS)
-                    st.rerun()
-            else:
-                st.caption("如果启动后立刻退出，看 `data/logs/desktop.log`；常见原因是当前 Python 没有 Tkinter。")
-                if st.button("启动桌面助手", use_container_width=True, type="primary"):
-                    try:
-                        runner.start_desktop_assistant(SETTINGS, hidden=True)
-                    except Exception as exc:
-                        st.error(f"启动失败：{type(exc).__name__}: {exc}")
-                    else:
-                        st.rerun()
+        mode, scenario = _sidebar_header()
+        _sidebar_desktop_assistant()
         st.divider()
-
-        st.markdown("### 处理新视频")
-        with st.form("new_run", clear_on_submit=False):
-            source = st.text_input("本地视频路径或 B 站链接", placeholder=r"D:\course\lesson.mp4 或 https://www.bilibili.com/video/BV...")
-            subtitle = st.text_input("字幕文件（可选）", placeholder=r"D:\course\lesson.srt")
-            cookies = st.text_input("cookies.txt（可选，B 站需要登录时）", placeholder=r"D:\cookies.txt")
-            cookies_from_browser = st.text_input(
-                "或直接读浏览器 cookies（填 edge / chrome / firefox）",
-                placeholder="edge",
-            )
-            submitted = st.form_submit_button("开始处理", use_container_width=True, type="primary")
-        if submitted:
-            if not source.strip():
-                st.error("先填视频路径或链接。")
-            else:
-                _start_run(
-                    source.strip(),
-                    subtitle.strip() or None,
-                    cookies.strip() or None,
-                    cookies_from_browser.strip() or None,
-                    scenario=SCENARIO_OPTIONS[scenario_label],
-                )
-
-        st.markdown("### 快速片段笔记")
-        st.caption("看到 5:30 有疑问？只处理当前 1–15 分钟，不用等整段长视频。")
-        with st.form("quick_run", clear_on_submit=False):
-            qsource = st.text_input("本地视频或 B 站链接", placeholder=r"D:\course\lesson.mp4 或 https://www.bilibili.com/video/BV...", key="quick_source")
-            qstart = st.text_input("从哪开始", value="05:30", key="quick_start")
-            qminutes = st.slider("处理几分钟", 1, 15, 3, key="quick_minutes")
-            qsubmitted = st.form_submit_button("生成片段笔记", use_container_width=True)
-        if qsubmitted:
-            if not qsource.strip():
-                st.error("先填视频路径或链接。")
-            else:
-                _start_quick_run(
-                    qsource.strip(),
-                    qstart.strip() or "00:00",
-                    int(qminutes),
-                    scenario=SCENARIO_OPTIONS[scenario_label],
-                )
-
+        _sidebar_new_run(scenario)
+        _sidebar_quick_run(scenario)
         st.divider()
-        st.markdown("### 历史")
-        runs = SERVICE.list_runs()
-        if runs:
-            labels = {
-                r["run_id"]: (
-                    ("✓ " if r["status"] == "completed" else "… " if r["status"] in {"running", "starting"} else "! ")
-                    + r["run_id"][:32]
-                )
-                for r in runs
-            }
-            selected = st.selectbox("选择一次运行", options=list(labels), format_func=lambda x: labels[x], index=0 if not st.session_state.get("run_id") else next((i for i, r in enumerate(runs) if r["run_id"] == st.session_state["run_id"]), 0))
-            if selected != st.session_state.get("run_id"):
-                st.session_state["run_id"] = selected
-                st.query_params["run"] = selected
-                st.rerun()
-        else:
-            st.caption("还没有运行记录。")
-
+        _sidebar_history()
         st.divider()
-        with st.expander("我理解的你 · 笔记偏好"):
-            _render_archive_panel()
-
+        _sidebar_archive()
         st.divider()
-        with st.expander("学习者画像 / learner.json"):
-            store = ProfileStore(SETTINGS)
-            try:
-                profile = store.get()
-            finally:
-                store.close()
-            text = st.text_area("可直接编辑 JSON；保存后影响下一节生成", value=json.dumps(profile, ensure_ascii=False, indent=2), height=320)
-            if st.button("保存画像", use_container_width=True):
-                try:
-                    data = json.loads(text)
-                    store = ProfileStore(SETTINGS)
-                    try:
-                        store.save(data)
-                    finally:
-                        store.close()
-                    st.success("画像已保存。")
-                except Exception as exc:
-                    st.error(f"保存失败：{type(exc).__name__}: {exc}")
-
+        _sidebar_profile_editor()
         st.divider()
-        with st.expander("空间清理 · 不碰笔记"):
-            summary = maintenance.workspace_summary(SETTINGS)
-            st.caption(f"data 共 {summary['total']} · {summary['runs']} 次运行")
-            st.caption(f"视频缓存 {summary['videos']} · 片段 {summary['quick']} · 日志 {summary['logs']}")
-            if st.button("清理可重建的缓存", use_container_width=True):
-                result = maintenance.cleanup_workspace(
-                    SETTINGS,
-                    keep_recent_runs=max(1, int(SETTINGS.keep_recent_runs)),
-                )
-                st.success(f"释放 {result['freed']}。笔记、图片、画像、报告都没动。")
-                st.rerun()
-            st.caption("只删候选帧、重抽帧、下载视频、临时片段和旧日志。最近几次运行保留播放和审图痕迹。")
-
+        _sidebar_maintenance()
         st.divider()
         st.caption("关闭浏览器标签不会可靠地杀掉本地进程；请用“退出”脚本或关闭启动窗口。")
         if st.button("刷新"):
             st.rerun()
     return mode
+
+
+def _sidebar_header() -> tuple[str, str]:
+    """Title, mode, output type, capability badges. Returns (mode, scenario key)."""
+    st.markdown("## ◐ ClassMate")
+    st.caption("课伴 · 视频笔记审核流水线")
+    mode = st.radio(
+        "模式",
+        ["视频笔记", "旁听"],
+        key="app_mode",
+        horizontal=True,
+        help="旁听不贴链接：直接听电脑正在放的声音，按「没懂」出补丁。",
+    )
+    scenario_label = st.selectbox(
+        "产出类型",
+        list(SCENARIO_OPTIONS),
+        key="note_scenario_label",
+        help="决定骨架和校验规则。Scion 这类培训选「培训手册」，不要把会议内容写成课程笔记。",
+    )
+    st.caption(SCENARIO_HELP[SCENARIO_OPTIONS[scenario_label]])
+    st.markdown(
+        badge("文本模型", SETTINGS.llm_configured)
+        + badge("视觉模型", SETTINGS.vision_configured, SETTINGS.vision_model or "未配置：审图走 OCR/CV，图注只做启发式检查")
+        + badge("OCR", SETTINGS.enable_ocr)
+        + badge("画像服务", profile_health(SETTINGS.profile_url)),
+        unsafe_allow_html=True,
+    )
+    return mode, SCENARIO_OPTIONS[scenario_label]
+
+
+def _sidebar_desktop_assistant() -> None:
+    with st.expander("桌面助手 · 全局热键"):
+        ds = runner.desktop_assistant_status(SETTINGS)
+        st.caption("按 Ctrl+Alt+C 呼出悬浮窗；它会读当前窗口标题/链接，自动接上已有笔记。")
+        if ds.get("alive"):
+            state = ds.get("state") or {}
+            fg = state.get("foreground") or {}
+            st.success("运行中")
+            st.caption(f"热键 {state.get('hotkey', 'ctrl+alt+c')} · 窗口：{str(fg.get('title') or '未识别')[:48]}")
+            if state.get("run_id"):
+                st.caption(f"已接入：{state.get('run_title') or state['run_id']}")
+            else:
+                st.caption("还没接上笔记；点悬浮窗里的“为这个视频建笔记”即可。")
+            if state.get("hotkey_error"):
+                st.warning(str(state["hotkey_error"]))
+            if st.button("停止桌面助手", use_container_width=True):
+                runner.stop_desktop_assistant(SETTINGS)
+                st.rerun()
+        else:
+            st.caption("如果启动后立刻退出，看 `data/logs/desktop.log`；常见原因是当前 Python 没有 Tkinter。")
+            if st.button("启动桌面助手", use_container_width=True, type="primary"):
+                try:
+                    runner.start_desktop_assistant(SETTINGS, hidden=True)
+                except Exception as exc:
+                    st.error(f"启动失败：{type(exc).__name__}: {exc}")
+                else:
+                    st.rerun()
+
+
+def _sidebar_new_run(scenario: str) -> None:
+    st.markdown("### 处理新视频")
+    with st.form("new_run", clear_on_submit=False):
+        source = st.text_input("本地视频路径或 B 站链接", placeholder=r"D:\course\lesson.mp4 或 https://www.bilibili.com/video/BV...")
+        subtitle = st.text_input("字幕文件（可选）", placeholder=r"D:\course\lesson.srt")
+        cookies = st.text_input("cookies.txt（可选，B 站需要登录时）", placeholder=r"D:\cookies.txt")
+        cookies_from_browser = st.text_input(
+            "或直接读浏览器 cookies（填 edge / chrome / firefox）",
+            placeholder="edge",
+        )
+        submitted = st.form_submit_button("开始处理", use_container_width=True, type="primary")
+    if submitted:
+        if not source.strip():
+            st.error("先填视频路径或链接。")
+        else:
+            _start_run(
+                source.strip(),
+                subtitle.strip() or None,
+                cookies.strip() or None,
+                cookies_from_browser.strip() or None,
+                scenario=scenario,
+            )
+
+
+def _sidebar_quick_run(scenario: str) -> None:
+    st.markdown("### 快速片段笔记")
+    st.caption("看到 5:30 有疑问？只处理当前 1–15 分钟，不用等整段长视频。")
+    with st.form("quick_run", clear_on_submit=False):
+        qsource = st.text_input("本地视频或 B 站链接", placeholder=r"D:\course\lesson.mp4 或 https://www.bilibili.com/video/BV...", key="quick_source")
+        qstart = st.text_input("从哪开始", value="05:30", key="quick_start")
+        qminutes = st.slider("处理几分钟", 1, 15, 3, key="quick_minutes")
+        qsubmitted = st.form_submit_button("生成片段笔记", use_container_width=True)
+    if qsubmitted:
+        if not qsource.strip():
+            st.error("先填视频路径或链接。")
+        else:
+            _start_quick_run(
+                qsource.strip(),
+                qstart.strip() or "00:00",
+                int(qminutes),
+                scenario=scenario,
+            )
+
+
+def _sidebar_history() -> None:
+    st.markdown("### 历史")
+    runs = SERVICE.list_runs()
+    if runs:
+        labels = {
+            r["run_id"]: (
+                ("✓ " if r["status"] == "completed" else "… " if r["status"] in {"running", "starting"} else "! ")
+                + r["run_id"][:32]
+            )
+            for r in runs
+        }
+        selected = st.selectbox("选择一次运行", options=list(labels), format_func=lambda x: labels[x], index=0 if not st.session_state.get("run_id") else next((i for i, r in enumerate(runs) if r["run_id"] == st.session_state["run_id"]), 0))
+        if selected != st.session_state.get("run_id"):
+            st.session_state["run_id"] = selected
+            st.query_params["run"] = selected
+            st.rerun()
+    else:
+        st.caption("还没有运行记录。")
+
+
+def _sidebar_archive() -> None:
+    with st.expander("我理解的你 · 笔记偏好"):
+        _render_archive_panel()
+
+
+def _sidebar_profile_editor() -> None:
+    with st.expander("学习者画像 / learner.json"):
+        store = ProfileStore(SETTINGS)
+        try:
+            profile = store.get()
+        finally:
+            store.close()
+        text = st.text_area("可直接编辑 JSON；保存后影响下一节生成", value=json.dumps(profile, ensure_ascii=False, indent=2), height=320)
+        if st.button("保存画像", use_container_width=True):
+            try:
+                data = json.loads(text)
+                store = ProfileStore(SETTINGS)
+                try:
+                    store.save(data)
+                finally:
+                    store.close()
+                st.success("画像已保存。")
+            except Exception as exc:
+                st.error(f"保存失败：{type(exc).__name__}: {exc}")
+
+
+def _sidebar_maintenance() -> None:
+    with st.expander("空间清理 · 不碰笔记"):
+        summary = maintenance.workspace_summary(SETTINGS)
+        st.caption(f"data 共 {summary['total']} · {summary['runs']} 次运行")
+        st.caption(f"视频缓存 {summary['videos']} · 片段 {summary['quick']} · 日志 {summary['logs']}")
+        if st.button("清理可重建的缓存", use_container_width=True):
+            result = maintenance.cleanup_workspace(
+                SETTINGS,
+                keep_recent_runs=max(1, int(SETTINGS.keep_recent_runs)),
+            )
+            st.success(f"释放 {result['freed']}。笔记、图片、画像、报告都没动。")
+            st.rerun()
+        st.caption("只删候选帧、重抽帧、下载视频、临时片段和旧日志。最近几次运行保留播放和审图痕迹。")
 
 
 def _start_run(
