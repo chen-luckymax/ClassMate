@@ -6,6 +6,7 @@ runs by type at all.
 """
 
 import json
+from pathlib import Path
 
 from classmate.config import Settings
 from classmate.models import SectionDraft, SubtitleCue
@@ -13,7 +14,7 @@ from classmate.orchestrator import Orchestrator
 from classmate.profile import ProfileStore
 
 
-def _finalize_once(tmp_path, scenario: str):
+def _finalize_once(tmp_path, scenario: str, drafts=None, warnings=None):
     settings = Settings(
         data_dir=tmp_path / "data",
         note_scenario=scenario,
@@ -23,14 +24,17 @@ def _finalize_once(tmp_path, scenario: str):
     orchestrator = Orchestrator(settings, llm=None, profile=ProfileStore(settings))
     work = tmp_path / "run"
     work.mkdir()
-    draft = SectionDraft(
-        id="overview",
-        index=0,
-        title="标题",
-        start=0.0,
-        end=600.0,
-        markdown="# 标题\n\n一句话\n",
-    )
+    if drafts is None:
+        drafts = [
+            SectionDraft(
+                id="overview",
+                index=0,
+                title="标题",
+                start=0.0,
+                end=600.0,
+                markdown="# 标题\n\n一句话\n",
+            )
+        ]
     metrics = {
         "total": 0,
         "keep": 0,
@@ -44,20 +48,32 @@ def _finalize_once(tmp_path, scenario: str):
         "retry_success_rate": None,
         "manual_image_usefulness_required": False,
     }
+    warning_list = warnings if warnings is not None else []
     _, _, report_path = orchestrator._finalize(
         work,
         {"title": "支付网关迁移评审会", "duration": 600.0},
         [SubtitleCue(0.0, 600.0, "开会")],
         [],
-        [draft],
+        drafts,
         [],
         [],
         [],
         metrics,
-        [],
+        warning_list,
         0.0,
     )
     return json.loads(report_path.read_text(encoding="utf-8"))
+
+
+def _section_draft(draft_id: str, index: int, body: str) -> SectionDraft:
+    return SectionDraft(
+        id=draft_id,
+        index=index,
+        title=f"议题{index}",
+        start=float(index * 300),
+        end=float((index + 1) * 300),
+        markdown=f"## 议题{index}        [0{index}:00]\n\n{body}\n",
+    )
 
 
 def test_report_records_the_meeting_scenario(tmp_path):
@@ -85,3 +101,51 @@ def test_course_report_still_says_course(tmp_path):
     assert data["scenario_label"] == "课程笔记"
     # A lesson has no one to owe anybody anything, so there is no list at all.
     assert data["actions"] is None
+
+
+def test_sectioned_meeting_merges_actions_into_note_and_json(tmp_path):
+    drafts = [
+        _section_draft("s1", 1, "**这一段认领了什么**\n- [ ] 灰度切流 — 张伟 — 12/20"),
+        _section_draft("s2", 2, "**这一段认领了什么**\n这段没有认领。"),
+    ]
+    data = _finalize_once(tmp_path, "meeting", drafts=drafts)
+
+    assert data["note_mode"] == "sections"
+    assert data["actions"] == 1
+    note = Path(data["files"]["note"]).read_text(encoding="utf-8")
+    assert "## 待办" in note
+    assert "灰度切流" in note
+    actions = json.loads(Path(data["files"]["actions"]).read_text(encoding="utf-8"))["actions"]
+    assert actions == [{"item": "灰度切流", "owner": "张伟", "due": "12/20"}]
+
+
+def test_sectioned_meeting_dedupes_the_same_action_across_slices(tmp_path):
+    drafts = [
+        _section_draft("s1", 1, "- [ ] 回滚演练 — 李娜 — 周五"),
+        _section_draft("s2", 2, "- [ ] 回滚演练 — 李娜 — 周五"),
+    ]
+    data = _finalize_once(tmp_path, "meeting", drafts=drafts)
+    assert data["actions"] == 1
+
+
+def test_sectioned_meeting_without_any_action_warns_instead_of_silent_zero(tmp_path):
+    warnings: list[str] = []
+    drafts = [
+        _section_draft("s1", 1, "**这一段认领了什么**\n这段没有认领。"),
+        _section_draft("s2", 2, "**这一段认领了什么**\n这段没有认领。"),
+    ]
+    data = _finalize_once(tmp_path, "meeting", drafts=drafts, warnings=warnings)
+
+    assert data["actions"] == 0
+    assert any("逐节生成" in message for message in warnings)
+    note = Path(data["files"]["note"]).read_text(encoding="utf-8")
+    assert "## 待办" not in note
+
+
+def test_sectioned_course_does_not_collect_checkboxes(tmp_path):
+    drafts = [
+        _section_draft("s1", 1, "**试一试**\n- [ ] 自己写一个 server"),
+    ]
+    data = _finalize_once(tmp_path, "course", drafts=drafts)
+    assert data["actions"] is None
+    assert data["files"]["actions"] == ""

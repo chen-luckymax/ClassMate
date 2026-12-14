@@ -175,6 +175,7 @@ class Orchestrator:
 
     def run(self, source: str, *, subtitle_path: str | None = None, cookies: str | None = None, cookies_from_browser: str | None = None, run_id: str | None = None, download_sections: str | None = None) -> RunResult:
         started = time.time()
+        scenario = scenario_for(self.settings)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         default_id = f"{stamp}_{safe_slug(Path(source).stem if not source.lower().startswith('http') else source, 'run')[:36]}"
         run_id = safe_slug(run_id or default_id, "run")
@@ -212,6 +213,7 @@ class Orchestrator:
                 video_info,
                 self.settings,
                 progress=lambda value: self._report(f"本地转写中 {int(value * 100)}%", 0.03 + 0.08 * value),
+                scenario=scenario,
             )
             sections = make_sections(cues, self.settings.section_target_seconds, self.settings.max_section_seconds)
             if not sections:
@@ -255,7 +257,7 @@ class Orchestrator:
                 # Long content falls back to one section at a time. Every scenario
                 # now carries its own per-section skeleton, so this is a change of
                 # granularity, not a change of document shape.
-                if scenario_for(self.settings) is not COURSE:
+                if scenario is not COURSE:
                     warnings.append(
                         f"这次内容 {duration / 60:.0f} 分钟，超过紧凑模式上限 "
                         f"{self.settings.compact_note_max_seconds / 60:.0f} 分钟，按逐节生成。"
@@ -465,8 +467,27 @@ class Orchestrator:
         note_path = work_dir / "note.md"
         timeline_path = work_dir / "timeline.json"
         report_path = work_dir / "report.json"
+        # Per-section meeting runs never see the compact prompt's final 待办
+        # section. Collect each slice's checkbox items before building the note,
+        # so an empty result can be rendered as a warning instead of silently
+        # reporting "zero actions" for what was actually a long meeting.
+        section_actions: list[dict[str, str]] = []
+        if scenario.wants_actions and note_mode(drafts) == "sections":
+            from .actions import collect_actions_from_drafts
+
+            section_actions = collect_actions_from_drafts(drafts)
+            if not section_actions:
+                warnings.append(
+                    "本次内容较长、按逐节生成，没有从各段汇总到明确认领的待办；"
+                    "若会上确实有分工，请对照录音人工补一下。"
+                )
         note = self._build_note(video_info, sections, drafts, critic_reports, metrics, warnings)
         note = self._audit_note_images(note, approved)
+        if section_actions:
+            from .actions import has_section, render_actions_section
+
+            if not has_section(note):
+                note = note.rstrip() + "\n\n" + render_actions_section(section_actions) + "\n"
         atomic_write_text(note_path, note)
         # Running and rendering code is a course-only step. A minute that happened
         # to contain a pasted command should not spawn a go run or a code picture.

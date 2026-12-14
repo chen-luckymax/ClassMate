@@ -14,6 +14,7 @@ import numpy as np
 
 from .config import Settings
 from .models import FrameCandidate, SectionSpec, SubtitleCue
+from .scenarios import NoteScenario, scenario_for
 from .utils import (
     apply_cue_term_fixes,
     atomic_write_json,
@@ -387,7 +388,17 @@ def _section_from_cues(cues: list[SubtitleCue], index: int, start: float) -> Sec
     )
 
 
-def load_subtitles(video_info: dict[str, Any], settings: Settings, progress=None) -> tuple[list[SubtitleCue], dict[str, Any]]:
+def load_subtitles(
+    video_info: dict[str, Any],
+    settings: Settings,
+    progress=None,
+    scenario: NoteScenario | None = None,
+) -> tuple[list[SubtitleCue], dict[str, Any]]:
+    scenario = scenario or scenario_for(settings)
+    # Term fixes are course vocabulary too (封封→枫枫, 构源→Go语言). Applying
+    # them to a meeting subtitle rewrites real names/systems, so non-course
+    # scenarios skip the whole replacement table.
+    term_fixes = settings.asr_term_fixes if scenario.asr_course_terms else {}
     candidates: list[tuple[str, list[SubtitleCue]]] = []
     for path in video_info.get("subtitle_files", []):
         try:
@@ -398,20 +409,27 @@ def load_subtitles(video_info: dict[str, Any], settings: Settings, progress=None
             video_info.setdefault("warnings", []).append(f"解析字幕失败 {path}: {exc}")
     if candidates:
         path, cues = _select_subtitle_track(candidates, getattr(settings, "asr_language", "auto"))
-        cues = apply_cue_term_fixes(cues, getattr(settings, "asr_term_fixes", {}))
+        cues = apply_cue_term_fixes(cues, term_fixes)
         return cues, {
             "mode": "subtitle_file",
             "path": path,
             "cue_count": len(cues),
             "selected_language": _subtitle_language(path, cues),
+            "asr_course_terms": scenario.asr_course_terms,
         }
     video_path = video_info.get("video_path")
     if not video_path:
         raise RuntimeError("没有字幕文件，也没有可转写的视频文件")
     try:
-        cues = transcribe_with_whisper(video_path, settings, progress=progress)
-        cues = apply_cue_term_fixes(cues, getattr(settings, "asr_term_fixes", {}))
-        return cues, {"mode": "whisper", "path": "", "cue_count": len(cues), "model": settings.whisper_model}
+        cues = transcribe_with_whisper(video_path, settings, progress=progress, scenario=scenario)
+        cues = apply_cue_term_fixes(cues, term_fixes)
+        return cues, {
+            "mode": "whisper",
+            "path": "",
+            "cue_count": len(cues),
+            "model": settings.whisper_model,
+            "asr_course_terms": scenario.asr_course_terms,
+        }
     except Exception as exc:
         raise RuntimeError(
             "没有可用字幕。请在开始处理时提供 .srt/.vtt/.json 字幕，或安装 faster-whisper 并允许下载模型。"
@@ -468,18 +486,22 @@ def _subtitle_language(path: str, cues: list[SubtitleCue]) -> str:
     return "zh" if cjk and cjk / max(1, len(text)) >= 0.2 else "unknown"
 
 
-def _asr_language_args(settings: Settings) -> tuple[str | None, str | None]:
+def _asr_language_args(
+    settings: Settings, scenario: NoteScenario | None = None
+) -> tuple[str | None, str | None]:
     """Resolve the Whisper language and prompt.
 
     Auto-detection must not carry the Chinese hotword prompt: on a real English
     lecture the prompt made the first 30 seconds come out as garbage before the
-    model switched to English. Explicit zh keeps the course vocabulary; any
-    other explicit language gets no Chinese priming.
+    model switched to English. Explicit zh keeps the course vocabulary, but only
+    for a scenario that owns that vocabulary — a meeting must not be primed with
+    goroutine/channel or the lecturer's name.
     """
+    scenario = scenario or scenario_for(settings)
     value = str(getattr(settings, "asr_language", "auto") or "auto").strip().lower()
     language = None if value in {"", "auto", "detect"} else value
     prompt = None
-    if language and language.startswith("zh"):
+    if language and language.startswith("zh") and scenario.asr_course_terms:
         prompt = (settings.whisper_hotwords or "").strip() or None
     return language, prompt
 
@@ -639,16 +661,22 @@ def _detect_whisper_language(model, video_path: str | Path) -> tuple[str, float]
     return str(language or "").lower(), float(probability or 0.0)
 
 
-def transcribe_with_whisper(video_path: str | Path, settings: Settings, progress=None) -> list[SubtitleCue]:
+def transcribe_with_whisper(
+    video_path: str | Path,
+    settings: Settings,
+    progress=None,
+    scenario: NoteScenario | None = None,
+) -> list[SubtitleCue]:
     os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+    scenario = scenario or scenario_for(settings)
     # The persistent worker is the fast path and the only path that reuses the
     # loaded model across CLI processes. A worker miss must not break ASR, so
     # every failure below falls through to the historical in-process path.
     try:
         from .asr_worker import transcribe_via_worker
 
-        language, initial_prompt = _asr_language_args(settings)
+        language, initial_prompt = _asr_language_args(settings, scenario)
         worker_cues = transcribe_via_worker(
             video_path,
             settings,
@@ -665,7 +693,7 @@ def transcribe_with_whisper(video_path: str | Path, settings: Settings, progress
     except Exception as exc:
         raise RuntimeError("faster-whisper 未安装") from exc
     _add_nvidia_dll_dirs()
-    language, initial_prompt = _asr_language_args(settings)
+    language, initial_prompt = _asr_language_args(settings, scenario)
     auto_language = language is None
     errors: list[str] = []
     for device, compute_type in _asr_candidates(settings):
@@ -677,7 +705,7 @@ def transcribe_with_whisper(video_path: str | Path, settings: Settings, progress
                     detected, probability = _detect_whisper_language(model, video_path)
                     if detected:
                         run_language = detected
-                    if detected.startswith("zh") and probability >= 0.5:
+                    if detected.startswith("zh") and probability >= 0.5 and scenario.asr_course_terms:
                         run_prompt = (settings.whisper_hotwords or "").strip() or None
                 except Exception:
                     pass

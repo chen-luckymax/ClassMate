@@ -53,6 +53,11 @@ class NoteScenario:
     # A meeting has no learner attached to it, so archive style rules and the
     # "did you use what we know about this student" check are both off.
     uses_learner: bool = True
+    # ASR vocabulary is course-specific: the Go hotword prompt and the
+    # 封封→枫枫 / 构源→Go语言 term fixes exist to rescue a programming lecture.
+    # Feeding them to a meeting biases names and systems toward Go terms, so
+    # non-course scenarios turn both off until they carry their own word list.
+    asr_course_terms: bool = True
     # Course notes quote compiler errors and must have the transcript to back
     # them. Minutes often cite an outage nobody said out loud, so off by default
     # for anything that is not a lesson.
@@ -270,6 +275,9 @@ MEETING_SECTION_SYSTEM = """你是刚参加完这场会的人，现在只拿到�
 **谁负责 / 什么时候**
 （这一段里说了就写清楚；没说写“待确认”）
 
+**这一段认领了什么**
+（有人明确认领、要在会后做的事，每条单独一行，格式：`- [ ] 事项 — 负责人 — 截止时间`；这一段没有可执行的认领就只写“这段没有认领”，不要把上面的结论重复抄成待办）
+
 **分歧或风险**
 （这一段里真实出现的不同意见或担心，写清谁担心什么；没有就写“这段没有”）
 
@@ -386,12 +394,13 @@ MEETING = NoteScenario(
     max_code_chars=600,
     max_code_lines=16,
     uses_learner=False,
+    asr_course_terms=False,
     checks_error_claims=False,
     checks_code_identifiers=False,
     section_hint="一个议题一节，再加待办和风险",
     closing_line="请只输出最终会议纪要。",
     section_system_prompt=MEETING_SECTION_SYSTEM,
-    section_headings=("这段在说什么", "定下了什么", "谁负责 / 什么时候", "分歧或风险"),
+    section_headings=("这段在说什么", "定下了什么", "谁负责 / 什么时候", "这一段认领了什么", "分歧或风险"),
 )
 
 TRAINING = NoteScenario(
@@ -407,6 +416,7 @@ TRAINING = NoteScenario(
     max_code_lines=72,
     checks_error_claims=False,
     checks_code_identifiers=False,
+    asr_course_terms=False,
     section_hint="一个功能一节，再加常见问题和练习",
     closing_line="请只输出最终培训手册。",
     section_system_prompt=TRAINING_SECTION_SYSTEM,

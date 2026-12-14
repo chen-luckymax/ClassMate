@@ -61,12 +61,25 @@ class Critic:
         if missing:
             issues.append("缺少固定小节：" + "、".join(missing))
 
-        compile_ok, compile_detail = check_code_blocks(markdown)
-        checks["code_compiles"] = compile_ok
-        if compile_ok is False:
-            issues.append("代码块编译/语法检查失败：" + compile_detail[:700])
-        elif compile_ok is None:
-            warnings.append("没有可独立编译的代码块，code_compiles 记为 null")
+        if scenario.wants_code:
+            compile_ok, compile_detail = check_code_blocks(markdown)
+            checks["code_compiles"] = compile_ok
+            if compile_ok is False:
+                issues.append("代码块编译/语法检查失败：" + compile_detail[:700])
+            elif compile_ok is None:
+                warnings.append("没有可独立编译的代码块，code_compiles 记为 null")
+        else:
+            # A meeting/training document must not carry runnable lecture code.
+            # We do NOT compile it: `code_compiles` asks whether code that belongs
+            # in the document is valid, and `go build` on a pasted block would
+            # both spend time and pass a block that should not exist at all.
+            offending = go_code_blocks(markdown)
+            checks["code_policy_ok"] = not offending
+            if offending:
+                issues.append(
+                    f"这份产出（{scenario.label}）不该出现 Go 代码块："
+                    "删掉，或改成一句说明、用 ```text 放终端输出"
+                )
 
         if scenario.checks_error_claims:
             errors_real, error_detail = check_errors_are_real(markdown, evidence_text)
@@ -167,8 +180,22 @@ class Critic:
         return verify
 
 
+FENCED_BLOCK_RE = re.compile(r"```([A-Za-z0-9_+-]*)\s*\n(.*?)```", flags=re.S)
+GO_LANGS = frozenset({"go", "golang"})
+
+
+def fenced_blocks(markdown: str) -> list[tuple[str, str]]:
+    """All fenced code blocks as ``(language, code)``; language may be empty."""
+    return [(lang or "", code) for lang, code in FENCED_BLOCK_RE.findall(markdown or "")]
+
+
+def go_code_blocks(markdown: str) -> list[str]:
+    """Code bodies explicitly tagged ``go``/``golang``."""
+    return [code for lang, code in fenced_blocks(markdown) if lang.lower() in GO_LANGS]
+
+
 def check_code_blocks(markdown: str) -> tuple[bool | None, str]:
-    blocks = re.findall(r"```([A-Za-z0-9_+-]*)\s*\n(.*?)```", markdown, flags=re.S)
+    blocks = fenced_blocks(markdown)
     if not blocks:
         return None, "no fenced code block"
     supported = 0

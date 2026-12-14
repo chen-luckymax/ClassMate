@@ -9,6 +9,7 @@ from .critic import (
     check_compact_error_claims,
     check_images,
     check_profile_reference,
+    go_code_blocks,
 )
 from .models import SectionDraft, SectionSpec
 from .scenarios import COURSE, NoteScenario, scenario_for
@@ -52,8 +53,7 @@ def validate_compact_note(
         if not plain_sections:
             issues.append(f"既没有二级小节，也没有 {scenario.min_sections} 个加粗小节，读者拿不走东西")
 
-    code_blocks = re.findall(r"```([A-Za-z0-9_+-]*)\s*\n(.*?)```", text, flags=re.S)
-    go_blocks = [code for lang, code in code_blocks if (lang or "").lower() in {"go", "golang"}]
+    go_blocks = go_code_blocks(text)
     compile_ok, compile_detail = check_code_blocks(text)
     code_chars = sum(len(re.sub(r"\s+", "", code)) for code in go_blocks)
     code_lines = sum(len([line for line in code.splitlines() if line.strip()]) for code in go_blocks)
