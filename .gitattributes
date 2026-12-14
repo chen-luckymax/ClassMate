@@ -1,0 +1,10 @@
+# 统一换行：源码一律 LF，Windows 批处理保留 CRLF。没有这条，从 Windows
+# 检出再提交会把每个文件都改一遍，diff 直接失去意义。
+* text=auto eol=lf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.docx binary
