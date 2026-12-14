@@ -252,14 +252,13 @@ class Orchestrator:
                 self._report("生成整课紧凑笔记", 0.62)
                 drafts, critic_reports = self._generate_compact_note(video_info, sections, approved, learner, work_dir, duration)
             else:
-                # The per-section path still only has a course skeleton. Long
-                # meetings land here because of the duration cap, and silently
-                # writing minutes in lecture shape is worse than saying so.
+                # Long content falls back to one section at a time. Every scenario
+                # now carries its own per-section skeleton, so this is a change of
+                # granularity, not a change of document shape.
                 if scenario_for(self.settings) is not COURSE:
                     warnings.append(
                         f"这次内容 {duration / 60:.0f} 分钟，超过紧凑模式上限 "
-                        f"{self.settings.compact_note_max_seconds / 60:.0f} 分钟，已退回逐节生成；"
-                        "逐节骨架目前只有课程版，会议/培训会被写成课堂笔记的样子。"
+                        f"{self.settings.compact_note_max_seconds / 60:.0f} 分钟，按逐节生成。"
                     )
                 drafts, critic_reports = self._generate_sections(sections, approved, learner, work_dir)
             self._report("汇总笔记与质检报告", 0.93)
@@ -382,6 +381,7 @@ class Orchestrator:
     def _generate_sections(self, sections: list[SectionSpec], approved: list[dict[str, Any]], learner: dict[str, Any], work_dir: Path) -> tuple[list[SectionDraft], list[dict[str, Any]]]:
         teacher = Teacher(self.settings, self.llm, self.vision_llm)
         critic = Critic(self.settings, self.vision_llm)
+        scenario = scenario_for(self.settings)
         drafts: list[SectionDraft] = []
         reports: list[dict[str, Any]] = []
         previous_title = ""
@@ -396,7 +396,7 @@ class Orchestrator:
                 raise LLMError("讲师模型不可用")
             style_context = self._style_context(learner, (section.title_hint,))
             try:
-                draft = teacher.generate(section, near, learner, previous_title=previous_title, style_context=style_context)
+                draft = teacher.generate(section, near, learner, previous_title=previous_title, style_context=style_context, scenario=scenario)
             except Exception as exc:
                 if index == 0:
                     raise RuntimeError(f"第一节生成失败，已停止，不输出残缺笔记：{type(exc).__name__}: {exc}") from exc
@@ -421,15 +421,15 @@ class Orchestrator:
                 drafts.append(draft)
                 self._write_draft(draft_dir, draft)
                 continue
-            report = critic.review(draft, section, learner, frame_evidence=near)
+            report = critic.review(draft, section, learner, frame_evidence=near, scenario=scenario)
             revisions = 0
             while report.get("verdict") == "revise" and revisions < 2:
                 revisions += 1
                 self._report(f"第 {index + 1} 节质检打回，第 {revisions} 轮修订", 0.62 + 0.28 * (index / total))
                 try:
-                    draft = teacher.generate(section, near, learner, previous_title=previous_title, revision_notes=report.get("issues", []), style_context=style_context)
+                    draft = teacher.generate(section, near, learner, previous_title=previous_title, revision_notes=report.get("issues", []), style_context=style_context, scenario=scenario)
                     draft.revisions = revisions
-                    report = critic.review(draft, section, learner, frame_evidence=near)
+                    report = critic.review(draft, section, learner, frame_evidence=near, scenario=scenario)
                 except Exception as exc:
                     report = dict(report)
                     report["issues"] = list(report.get("issues", [])) + [f"修订失败：{type(exc).__name__}: {exc}"]

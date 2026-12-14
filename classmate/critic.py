@@ -12,16 +12,10 @@ from typing import Any
 from .config import Settings
 from .llm import OpenAICompatibleClient, image_data_url
 from .models import SectionDraft, SectionSpec
+from .scenarios import NoteScenario, scenario_for
 from .utils import contains_normalized, normalize_compare_text, truncate_text
 
 
-REQUIRED_HEADINGS = [
-    "这一节解决什么问题",
-    "先跑起来",
-    "逐行拆解",
-    "会踩的坑",
-    "试一试",
-]
 BLACKLIST = ["首先", "其次", "总而言之", "综上所述", "值得注意的是", "不难发现", "众所周知"]
 
 
@@ -37,7 +31,11 @@ class Critic:
         learner: dict[str, Any],
         *,
         frame_evidence: list[dict[str, Any]] | None = None,
+        scenario: NoteScenario | None = None,
     ) -> dict[str, Any]:
+        scenario = scenario or scenario_for(self.settings)
+        if not scenario.uses_learner:
+            learner = {}
         markdown = draft.markdown or ""
         transcript = section.transcript
         learner_errors = "\n".join(
@@ -52,13 +50,16 @@ class Critic:
         issues: list[str] = []
         warnings: list[str] = []
 
-        missing = [h for h in REQUIRED_HEADINGS if h not in markdown]
-        has_comparison = "的区别" in markdown or "没有需要对比的地方" in markdown
-        checks["structure_complete"] = not missing and has_comparison
+        missing = [h for h in scenario.section_headings if h not in markdown]
+        complete = not missing
+        if scenario.section_comparison:
+            has_comparison = "的区别" in markdown or "没有需要对比的地方" in markdown
+            complete = complete and has_comparison
+            if not has_comparison:
+                issues.append("缺少“和已会语言的区别”小节")
+        checks["structure_complete"] = complete
         if missing:
             issues.append("缺少固定小节：" + "、".join(missing))
-        if not has_comparison:
-            issues.append("缺少“和已会语言的区别”小节")
 
         compile_ok, compile_detail = check_code_blocks(markdown)
         checks["code_compiles"] = compile_ok
@@ -67,10 +68,15 @@ class Critic:
         elif compile_ok is None:
             warnings.append("没有可独立编译的代码块，code_compiles 记为 null")
 
-        errors_real, error_detail = check_errors_are_real(markdown, evidence_text)
-        checks["errors_are_real"] = errors_real
-        if not errors_real:
-            issues.append("出现了字幕/截图 OCR 里找不到的报错原文：" + error_detail[:700])
+        if scenario.checks_error_claims:
+            errors_real, error_detail = check_errors_are_real(markdown, evidence_text)
+            checks["errors_are_real"] = errors_real
+            if not errors_real:
+                issues.append("出现了字幕/截图 OCR 里找不到的报错原文：" + error_detail[:700])
+        else:
+            # Not applicable, so it is not written into `checks`: a key present
+            # there is a check that ran, and the report counts them.
+            warnings.append("按场景设置不核对报错原文（errors_are_real 未运行）")
 
         boilerplate = [word for word in BLACKLIST if word in markdown]
         checks["no_ai_boilerplate"] = not boilerplate
@@ -89,10 +95,13 @@ class Critic:
         if failures:
             warnings.append(f"{len(failures)} 张图的视觉核对请求失败，按未核对处理：{failures[0][:200]}")
 
-        profile_ok, profile_detail = check_profile_reference(markdown, learner)
-        checks["respects_learner_profile"] = profile_ok
-        if not profile_ok:
-            issues.append(profile_detail)
+        if scenario.uses_learner:
+            profile_ok, profile_detail = check_profile_reference(markdown, learner)
+            checks["respects_learner_profile"] = profile_ok
+            if not profile_ok:
+                issues.append(profile_detail)
+        else:
+            warnings.append("按场景设置不做画像引用核对（respects_learner_profile 未运行）")
 
         checks["no_spoiler_beyond_section"] = None
         warnings.append("no_spoiler_beyond_section 未自动判定：需要课程目录才能可靠检查")

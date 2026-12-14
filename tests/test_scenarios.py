@@ -237,3 +237,52 @@ def test_empty_profile_is_not_printed_as_braces():
     assert "{}" not in prompt
     assert "本次不注入学习画像" in prompt
 
+
+def test_every_scenario_has_a_per_section_skeleton():
+    for item in SCENARIOS.values():
+        assert "{节标题}" in item.section_system_prompt
+        assert "[{时间戳 MM:SS}]" in item.section_system_prompt
+        assert item.section_headings, item.key
+
+
+def test_course_skeleton_keeps_the_lecture_shape():
+    for label in ("这一节解决什么问题", "先跑起来", "逐行拆解", "会踩的坑", "试一试"):
+        assert label in COURSE.section_system_prompt
+        assert label in COURSE.section_headings
+    assert "{学生会语言}" in COURSE.section_system_prompt
+    assert COURSE.section_comparison is True
+
+
+def test_meeting_skeleton_is_not_a_lecture():
+    prompt = MEETING.section_system_prompt
+    assert "这段在说什么" in prompt
+    for banned in ("先跑起来", "逐行拆解", "试一试", "go-change", "{学生会语言}"):
+        assert banned not in prompt
+    assert MEETING.section_comparison is False
+
+
+def test_training_skeleton_is_not_a_lecture():
+    prompt = TRAINING.section_system_prompt
+    assert "怎么做" in prompt
+    for banned in ("先跑起来", "会踩的坑", "试一试", "go-change", "{学生会语言}"):
+        assert banned not in prompt
+    assert TRAINING.section_comparison is False
+
+
+def test_scenario_refuses_an_empty_section_prompt():
+    import pytest
+
+    from classmate.scenarios import NoteScenario
+
+    with pytest.raises(ValueError):
+        NoteScenario(
+            key="x",
+            label="x",
+            system_prompt="{这节课在讲什么}",
+            required_labels=(),
+            min_sections=1,
+            min_chars=1,
+            max_chars=10,
+            wants_code=False,
+        )
+

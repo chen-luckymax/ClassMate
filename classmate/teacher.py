@@ -7,7 +7,7 @@ from typing import Any
 from .config import Settings
 from .llm import LLMError, OpenAICompatibleClient, vision_message_with_images
 from .models import CurationDecision, SectionDraft, SectionSpec
-from .prompts import TEACHER_SYSTEM, compact_teacher_user_prompt, teacher_user_prompt
+from .prompts import compact_teacher_user_prompt, teacher_user_prompt
 from .scenarios import NoteScenario, scenario_for
 from .utils import apply_term_fixes, format_timestamp, short_course_title
 
@@ -137,11 +137,17 @@ class Teacher:
         previous_title: str = "",
         revision_notes: list[str] | None = None,
         style_context: str = "",
+        scenario: NoteScenario | None = None,
     ) -> SectionDraft:
         if not self.llm or not self.llm.available():
             raise LLMError("讲师生成需要文本模型。请先配置 CLASSMATE_LLM_BASE_URL 与 CLASSMATE_LLM_API_KEY。")
-        languages = " / ".join(learner.get("known_languages", [])) or "暂未记录"
-        system = TEACHER_SYSTEM.replace("{学生会语言}", languages)
+        scenario = scenario or scenario_for(self.settings)
+        if not scenario.uses_learner:
+            # A meeting slice has no student attached. Passing the profile anyway
+            # let the model write "this person struggles with Go" into minutes.
+            learner = {}
+        languages = " / ".join(str(x) for x in learner.get("known_languages", [])) or "暂未记录"
+        system = scenario.section_system_prompt.replace("{学生会语言}", languages)
         user_message, used_images = self._user_message(
             teacher_user_prompt(
                 learner=learner,

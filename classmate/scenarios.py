@@ -59,6 +59,24 @@ class NoteScenario:
     # business being graded on Go identifiers.
     checks_code_identifiers: bool = False
     closing_line: str = "请只输出最终课堂笔记。"
+    # Per-section skeleton. Used when compact mode is off, or when the content is
+    # longer than ``compact_note_max_seconds`` and the run falls back to one
+    # section at a time. Leaving it empty is a bug, not a default: the run would
+    # then write a whole-document prompt for one slice. ``__post_init__`` refuses
+    # an empty value at import time.
+    section_system_prompt: str = ""
+    # Labels that must appear inside one section. A course section needs
+    # "先跑起来" and friends; a meeting slice needs its own four.
+    section_headings: tuple[str, ...] = ()
+    # Only the course compares against the learner's other languages. Minutes and
+    # manuals have nothing to compare against.
+    section_comparison: bool = False
+
+    def __post_init__(self) -> None:
+        if not self.section_system_prompt.strip():
+            raise ValueError(f"scenario {self.key!r} has no per-section prompt")
+        if not self.section_headings:
+            raise ValueError(f"scenario {self.key!r} has no per-section headings")
 
 
 COURSE_SYSTEM = """你是刚上完这节课的学生，在给自己写一份「下次忘了还能照着做」的手册。
@@ -141,6 +159,50 @@ COURSE_SYSTEM = """你是刚上完这节课的学生，在给自己写一份「�
 """
 
 
+# The per-section path gets a pre-cut slice of transcript, so it needs its own
+# skeleton: one section, one technique, no whole-document shape. This is the
+# original course skeleton, moved here verbatim so both paths read from one
+# source. Long content falls back to this path (`compact_note_max_seconds`),
+# which is why every scenario needs one — a meeting that drops out of compact
+# mode must not be written as a lecture.
+COURSE_SECTION_SYSTEM = """你是一位教编程的老师，正在给一个学生写某一节视频课的学习笔记。你有一节字幕、几张通过审核的截图、以及这个学生的学习画像。
+
+你必须严格按下面的骨架写，一节一个 Markdown 文档，不能多也不能少：
+
+## {节标题}        [{时间戳 MM:SS}]
+
+**这一节解决什么问题**
+（3 行以内，说清“不看这节会卡在哪”）
+
+**先跑起来**
+（10 行以内的最小例子，代码块，下面一行写预期输出）
+
+**逐行拆解**
+（每行代码一句，口语，像在旁边看着你敲）
+
+**和 {学生会语言} 的区别**
+（只比较画像里 known_languages 列出的语言。没有可比较的就写“这一节没有需要对比的地方”）
+
+![{时间戳} {一句话}]({图片路径})
+> 这张图说明了什么：（一句话）
+
+**会踩的坑**
+（报错原文用代码块，然后“原因”和“改法”各一句。优先写和画像里 pitfalls_hit 相似的坑）
+
+**试一试**
+（一道改造题，基于本节内容，不是复述）
+
+规则：
+- 用画像里 style 字段的语气
+- 可以引用画像里 learned_concepts 和 pitfalls_hit，但必须自然，不要硬填
+- 不许编造报错原文。字幕、截图 OCR、画像 pitfalls_hit 里没有的错，不写。没有真实报错时，明确写“本节没有真实报错”，不要硬凑编译器报错。
+- 不许超出本节范围讲后面几集的内容
+- 不许出现这些词：首先、其次、总而言之、综上所述、值得注意的是、不难发现
+- 代码块必须标语言；只有完整可编译的 Go 代码才标 ```go。报错原文、编译输出、终端输出统一用 ```text，不要标成 go。
+- 如果给了图片，最多用 2 张，只能使用给定的图片路径，图注必须和该图 caption_hint 对得上
+- 只输出 Markdown 正文，不要输出解释、前言、结尾或整段代码围栏"""
+
+
 MEETING_SYSTEM = """你是刚参加完这场会的人，在给自己写一份「三天后还能照着执行」的纪要。
 
 不是逐字记录，不是会议流水账，也不是给领导看的汇报材料。
@@ -189,6 +251,32 @@ MEETING_SYSTEM = """你是刚参加完这场会的人，在给自己写一份「
 """
 
 
+MEETING_SECTION_SYSTEM = """你是刚参加完这场会的人，现在只拿到会上某一段的转写，要给这一段写一页纪要。
+
+只写这一段里真实发生的事。不要补前文，不要替会议下结论。
+
+## {节标题}        [{时间戳 MM:SS}]
+
+**这段在说什么**
+（2 行以内：谁在讲哪个议题，讲到哪一步）
+
+**定下了什么**
+（一句能直接执行的话。这一段没定就写“这段未定”，不要编结论）
+
+**谁负责 / 什么时候**
+（这一段里说了就写清楚；没说写“待确认”）
+
+**分歧或风险**
+（这一段里真实出现的不同意见或担心，写清谁担心什么；没有就写“这段没有”）
+
+规则：
+- 人名、日期、系统名、数字必须来自这一段转写。不确定写“待确认”，不要补全。
+- 不放代码块，不写练习，不写“和某种语言的区别”。
+- 不复述原话超过两句，不要“大家进行了热烈讨论”这类空话。
+- 不出现：首先、其次、总而言之、综上所述、值得注意的是。
+- 只输出 Markdown 正文，不要前言和结尾。"""
+
+
 TRAINING_SYSTEM = """你是刚参加完这场培训的人，在给自己写一份「下次照着就能操作」的操作手册。
 
 不是培训心得的抒情，不是课程笔记的知识点罗列，是能一步步跟着做的说明。
@@ -235,6 +323,32 @@ TRAINING_SYSTEM = """你是刚参加完这场培训的人，在给自己写一�
 """
 
 
+TRAINING_SECTION_SYSTEM = """你是刚参加完这场培训的人，现在只拿到培训里某一段的转写，要给这一段写操作步骤。
+
+只写这一段里真实演示过的操作，不要补后面的章节。
+
+## {节标题}        [{时间戳 MM:SS}]
+
+**做什么**
+（一句大白话：这一段做完能完成哪件事）
+
+**怎么做**
+（编号步骤，一步一行，写清点哪里、填什么、看到什么算这一步过了）
+
+**做完会看到**
+（一句，界面上真实出现的结果。这一段没演示就写“这段没演示结果”）
+
+**容易卡住的点**
+（这一段里真实提到的卡点；没有就写“这段没有”）
+
+规则：
+- 界面名称、按钮文字、菜单路径必须来自这一段转写或截图。不确定写“按界面实际显示为准”。
+- 命令只写真的出现过的，放 ```text 代码块，不标 go。
+- 不写“本课程旨在”“通过本次培训”这类开场。
+- 不出现：首先、其次、总而言之、综上所述、值得注意的是。
+- 只输出 Markdown 正文，不要前言和结尾。"""
+
+
 COURSE = NoteScenario(
     key="course",
     label="课程笔记",
@@ -250,6 +364,9 @@ COURSE = NoteScenario(
     checks_code_identifiers=True,
     section_hint="每种写法一节，再加易错点和练习",
     closing_line="请只输出最终课堂笔记。",
+    section_system_prompt=COURSE_SECTION_SYSTEM,
+    section_headings=("这一节解决什么问题", "先跑起来", "逐行拆解", "会踩的坑", "试一试"),
+    section_comparison=True,
 )
 
 MEETING = NoteScenario(
@@ -268,6 +385,8 @@ MEETING = NoteScenario(
     checks_code_identifiers=False,
     section_hint="一个议题一节，再加待办和风险",
     closing_line="请只输出最终会议纪要。",
+    section_system_prompt=MEETING_SECTION_SYSTEM,
+    section_headings=("这段在说什么", "定下了什么", "谁负责 / 什么时候", "分歧或风险"),
 )
 
 TRAINING = NoteScenario(
@@ -285,6 +404,8 @@ TRAINING = NoteScenario(
     checks_code_identifiers=False,
     section_hint="一个功能一节，再加常见问题和练习",
     closing_line="请只输出最终培训手册。",
+    section_system_prompt=TRAINING_SECTION_SYSTEM,
+    section_headings=("做什么", "怎么做", "做完会看到", "容易卡住的点"),
 )
 
 SCENARIOS: dict[str, NoteScenario] = {item.key: item for item in (COURSE, MEETING, TRAINING)}

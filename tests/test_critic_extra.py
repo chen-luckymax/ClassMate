@@ -247,4 +247,52 @@ def test_summary_checks_agrees_with_compact_validator_output():
     report = validate_compact_note("## x\n", [], {})
     summary = summary_checks([report])
     assert summary["checks_automated"] == len(report["checks"])
-    assert summary["checks_declared"] > summary["checks_automated"]
+
+
+MEETING_SECTION_MD = """## 迁移范围        [00:00]
+
+**这段在说什么**
+张伟在讲旧网关的超时问题，提议先迁回调。
+
+**定下了什么**
+先迁回调，对账留到第二阶段。
+
+**谁负责 / 什么时候**
+张伟负责回调迁移，下月 15 日前完成。
+
+**分歧或风险**
+李娜担心双写期间对账口径不一致。
+"""
+
+
+def _review_meeting_section(*, scenario):
+    from classmate.config import Settings
+    from classmate.critic import Critic
+    from classmate.models import SectionDraft, SectionSpec
+
+    spec = SectionSpec(id="s1", index=1, start=0.0, end=600.0, title_hint="迁移范围")
+    draft = SectionDraft(id="s1", index=1, title="迁移范围", start=0.0, end=600.0, markdown=MEETING_SECTION_MD)
+    learner = {"known_languages": ["Go"], "pitfalls_hit": [{"error": "undefined: Info"}]}
+    return Critic(Settings()).review(draft, spec, learner, scenario=scenario)
+
+
+def test_meeting_section_passes_under_meeting_scenario():
+    """The sectioned fallback used to grade minutes against the lecture skeleton."""
+    from classmate.scenarios import MEETING
+
+    report = _review_meeting_section(scenario=MEETING)
+    assert report["checks"]["structure_complete"] is True
+    assert "errors_are_real" not in report["checks"]
+    assert "respects_learner_profile" not in report["checks"]
+    assert report["verdict"] == "pass", report
+
+
+def test_same_meeting_section_fails_under_course_scenario():
+    """Discrimination: the scenario must actually change the verdict."""
+    from classmate.scenarios import COURSE
+
+    report = _review_meeting_section(scenario=COURSE)
+    assert report["checks"]["structure_complete"] is False
+    assert any("缺少固定小节" in item for item in report["issues"])
+    assert "errors_are_real" in report["checks"]
+    assert report["verdict"] == "revise"

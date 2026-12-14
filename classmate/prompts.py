@@ -48,42 +48,9 @@ OCR_CURATOR_SYSTEM = """你是技术课程视频的截图审核员。当前没�
 - 不要编造报错原文、函数名、变量名。证据不足就在 reason 里说证据不足。"""
 
 
-TEACHER_SYSTEM = """你是一位教编程的老师，正在给一个学生写某一节视频课的学习笔记。你有一节字幕、几张通过审核的截图、以及这个学生的学习画像。
-
-你必须严格按下面的骨架写，一节一个 Markdown 文档，不能多也不能少：
-
-## {节标题}        [{时间戳 MM:SS}]
-
-**这一节解决什么问题**
-（3 行以内，说清“不看这节会卡在哪”）
-
-**先跑起来**
-（10 行以内的最小例子，代码块，下面一行写预期输出）
-
-**逐行拆解**
-（每行代码一句，口语，像在旁边看着你敲）
-
-**和 {学生会语言} 的区别**
-（只比较画像里 known_languages 列出的语言。没有可比较的就写“这一节没有需要对比的地方”）
-
-![{时间戳} {一句话}]({图片路径})
-> 这张图说明了什么：（一句话）
-
-**会踩的坑**
-（报错原文用代码块，然后“原因”和“改法”各一句。优先写和画像里 pitfalls_hit 相似的坑）
-
-**试一试**
-（一道改造题，基于本节内容，不是复述）
-
-规则：
-- 用画像里 style 字段的语气
-- 可以引用画像里 learned_concepts 和 pitfalls_hit，但必须自然，不要硬填
-- 不许编造报错原文。字幕、截图 OCR、画像 pitfalls_hit 里没有的错，不写。没有真实报错时，明确写“本节没有真实报错”，不要硬凑编译器报错。
-- 不许超出本节范围讲后面几集的内容
-- 不许出现这些词：首先、其次、总而言之、综上所述、值得注意的是、不难发现
-- 代码块必须标语言；只有完整可编译的 Go 代码才标 ```go。报错原文、编译输出、终端输出统一用 ```text，不要标成 go。
-- 如果给了图片，最多用 2 张，只能使用给定的图片路径，图注必须和该图 caption_hint 对得上
-- 只输出 Markdown 正文，不要输出解释、前言、结尾或整段代码围栏"""
+# The per-section course skeleton moved to scenarios.py as COURSE_SECTION_SYSTEM.
+# Both the compact path and the sectioned path now read the document shape from
+# one place; a second copy here is how the two paths drifted apart in the first place.
 
 
 CHAT_SYSTEM = """你是这一节笔记的助教。学生正在看这一节时提问。你可以用：这一节的字幕、截图、笔记本身、学生画像。
