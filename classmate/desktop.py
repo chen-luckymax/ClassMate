@@ -582,7 +582,19 @@ class FloatingAssistant:
     # -- layout ---------------------------------------------------------
 
     def _build(self) -> None:
+        """Assemble the window from regions; the call order is the pack order."""
         tk = self.tk
+        self._build_header(tk)
+        body = tk.Frame(self.root, bg="#f6f2e9", padx=12, pady=9)
+        body.pack(fill="both", expand=True)
+        self._build_target(body)
+        self._build_time_row(body)
+        self._build_question(body)
+        self._build_buttons(body)
+        self._build_answer(body)
+        self._build_status(body)
+
+    def _build_header(self, tk) -> None:
         self.header = tk.Frame(self.root, bg="#18201e", height=38)
         self.header.pack(fill="x")
         self.header.pack_propagate(False)
@@ -613,9 +625,8 @@ class FloatingAssistant:
             widget.bind("<ButtonPress-1>", self._drag_start)
             widget.bind("<B1-Motion>", self._drag_move)
 
-        body = tk.Frame(self.root, bg="#f6f2e9", padx=12, pady=9)
-        body.pack(fill="both", expand=True)
-
+    def _build_target(self, body) -> None:
+        tk = self.tk
         self.target_var = tk.StringVar(value="正在识别当前窗口…")
         self.target = tk.Label(
             body,
@@ -642,6 +653,8 @@ class FloatingAssistant:
         )
         self.meta.pack(fill="x", pady=(2, 6))
 
+    def _build_time_row(self, body) -> None:
+        tk = self.tk
         time_row = tk.Frame(body, bg="#f6f2e9")
         time_row.pack(fill="x", pady=(0, 6))
         tk.Label(
@@ -677,6 +690,8 @@ class FloatingAssistant:
             cursor="hand2",
         ).pack(side="left")
 
+    def _build_question(self, body) -> None:
+        tk = self.tk
         self.question_var = tk.StringVar()
         self.question = tk.Entry(
             body,
@@ -695,6 +710,8 @@ class FloatingAssistant:
         self.question.bind("<FocusIn>", self._clear_placeholder)
         self.question.bind("<FocusOut>", self._restore_placeholder)
 
+    def _build_buttons(self, body) -> None:
+        tk = self.tk
         buttons = tk.Frame(body, bg="#f6f2e9")
         buttons.pack(fill="x", pady=(0, 6))
         self.help_btn = tk.Button(
@@ -743,7 +760,8 @@ class FloatingAssistant:
         )
         self.build_btn.pack_forget()
 
-        self.answer = tk.Text(
+    def _build_answer(self, body) -> None:
+        self.answer = self.tk.Text(
             body,
             width=1,
             height=5,
@@ -758,8 +776,9 @@ class FloatingAssistant:
         )
         self.answer.pack(fill="both", expand=True)
 
-        self.status_var = tk.StringVar(value="按 Ctrl+Alt+C 呼出 / 收起")
-        tk.Label(
+    def _build_status(self, body) -> None:
+        self.status_var = self.tk.StringVar(value="按 Ctrl+Alt+C 呼出 / 收起")
+        self.tk.Label(
             body,
             textvariable=self.status_var,
             bg="#f6f2e9",
