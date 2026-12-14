@@ -81,6 +81,26 @@ def media_url(settings: Settings, run_id: str, *, base: str | None = None) -> st
     return f"{base}/media/{quote(run_id, safe='')}?t={media_signature(token, run_id)}"
 
 
+# Route tables instead of if-chains. Adding an endpoint is one row here plus one
+# method below; the 401 / 404 / 500 handling stays in one place, and a missing
+# action cannot fall through to a wrong branch.
+GET_ROUTES: dict[tuple[str, str], str] = {
+    ("health", ""): "_get_health",
+    ("runs", ""): "_get_runs",
+    ("run", ""): "_get_run_status",
+    ("run", "note"): "_get_run_note",
+    ("run", "timeline"): "_get_run_timeline",
+    ("run", "playhead"): "_get_run_playhead",
+}
+
+POST_ROUTES: dict[tuple[str, str], str] = {
+    ("runs", ""): "_post_runs",
+    ("run", "explain"): "_post_run_explain",
+    ("run", "playhead"): "_post_run_playhead",
+    ("run", "cancel"): "_post_run_cancel",
+}
+
+
 class _Handler(BaseHTTPRequestHandler):
     server_version = f"ClassMateAPI/{API_VERSION}"
     protocol_version = "HTTP/1.1"
@@ -164,77 +184,93 @@ class _Handler(BaseHTTPRequestHandler):
         if not self._authorized():
             self._send_json(401, {"ok": False, "error": "bad token"})
             return
-        try:
-            if kind == "health":
-                self._send_json(200, self.service.health())
-            elif kind == "runs":
-                self._send_json(200, {"ok": True, "runs": self.service.list_runs()})
-            elif kind == "run":
-                if action == "":
-                    self._send_json(200, {"ok": True, **self.service.get_status(run_id)})
-                elif action == "note":
-                    self._send_json(200, self.service.get_note(run_id))
-                elif action == "timeline":
-                    self._send_json(200, {"ok": True, "run_id": run_id, "timeline": self.service.get_timeline(run_id)})
-                elif action == "playhead":
-                    self._send_json(200, {"ok": True, "run_id": run_id, **self.service.get_playhead(run_id)})
-                else:
-                    self._send_json(404, {"ok": False, "error": "unknown run endpoint"})
-            else:
-                self._send_json(404, {"ok": False, "error": "not found"})
-        except ServiceError as exc:
-            self._send_json(400, {"ok": False, "error": str(exc)})
-        except Exception as exc:
-            self._send_json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+        handler = GET_ROUTES.get((kind, action))
+        if handler is None:
+            self._send_json(404, {"ok": False, "error": self._not_found(kind)})
+            return
+        self._dispatch(handler, run_id)
 
     def do_POST(self) -> None:  # noqa: N802
         if not self._authorized():
             self._send_json(401, {"ok": False, "error": "bad token"})
             return
         kind, run_id, action = self._route()
-        payload = self._payload()
+        handler = POST_ROUTES.get((kind, action))
+        if handler is None:
+            self._send_json(404, {"ok": False, "error": self._not_found(kind)})
+            return
+        self._dispatch(handler, run_id, self._payload())
+
+    def _not_found(self, kind: str) -> str:
+        return "unknown run endpoint" if kind == "run" else "not found"
+
+    def _dispatch(self, handler: str, run_id: str, payload: dict[str, Any] | None = None) -> None:
         try:
-            if kind == "runs":
-                result = self.service.start_run(
-                    str(payload.get("source") or ""),
-                    subtitle=str(payload.get("subtitle") or "") or None,
-                    cookies=str(payload.get("cookies") or "") or None,
-                    cookies_from_browser=str(payload.get("cookies_from_browser") or "") or None,
-                    run_id=str(payload.get("run_id") or "") or None,
-                    background=bool(payload.get("background", True)),
-                    quick=payload.get("quick") if isinstance(payload.get("quick"), dict) else None,
-                    scenario=str(payload.get("scenario") or "") or None,
-                    progress=None,
-                )
-                self._send_json(200, result)
-                return
-            if kind == "run":
-                if action == "explain":
-                    result = self.service.explain_segment(
-                        run_id,
-                        float(payload.get("t") or 0.0),
-                        question=str(payload.get("question") or ""),
-                        video_title=str(payload.get("video_title") or ""),
-                    )
-                    self._send_json(200, result)
-                elif action == "playhead":
-                    result = self.service.set_playhead(
-                        run_id,
-                        float(payload.get("t") or 0.0),
-                        source=str(payload.get("source") or "player"),
-                        playing=bool(payload.get("playing", False)),
-                    )
-                    self._send_json(200, result)
-                elif action == "cancel":
-                    self._send_json(200, self.service.cancel(run_id))
-                else:
-                    self._send_json(404, {"ok": False, "error": "unknown run endpoint"})
-                return
-            self._send_json(404, {"ok": False, "error": "not found"})
+            getattr(self, handler)(run_id, payload or {})
         except ServiceError as exc:
             self._send_json(400, {"ok": False, "error": str(exc)})
         except Exception as exc:
             self._send_json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+
+    # -- GET handlers: read, then send. No branching on the path. ----------
+
+    def _get_health(self, _run_id: str, _payload: dict[str, Any]) -> None:
+        self._send_json(200, self.service.health())
+
+    def _get_runs(self, _run_id: str, _payload: dict[str, Any]) -> None:
+        self._send_json(200, {"ok": True, "runs": self.service.list_runs()})
+
+    def _get_run_status(self, run_id: str, _payload: dict[str, Any]) -> None:
+        self._send_json(200, {"ok": True, **self.service.get_status(run_id)})
+
+    def _get_run_note(self, run_id: str, _payload: dict[str, Any]) -> None:
+        self._send_json(200, self.service.get_note(run_id))
+
+    def _get_run_timeline(self, run_id: str, _payload: dict[str, Any]) -> None:
+        self._send_json(
+            200,
+            {"ok": True, "run_id": run_id, "timeline": self.service.get_timeline(run_id)},
+        )
+
+    def _get_run_playhead(self, run_id: str, _payload: dict[str, Any]) -> None:
+        self._send_json(200, {"ok": True, "run_id": run_id, **self.service.get_playhead(run_id)})
+
+    # -- POST handlers -----------------------------------------------------
+
+    def _post_runs(self, _run_id: str, payload: dict[str, Any]) -> None:
+        result = self.service.start_run(
+            str(payload.get("source") or ""),
+            subtitle=str(payload.get("subtitle") or "") or None,
+            cookies=str(payload.get("cookies") or "") or None,
+            cookies_from_browser=str(payload.get("cookies_from_browser") or "") or None,
+            run_id=str(payload.get("run_id") or "") or None,
+            background=bool(payload.get("background", True)),
+            quick=payload.get("quick") if isinstance(payload.get("quick"), dict) else None,
+            scenario=str(payload.get("scenario") or "") or None,
+            progress=None,
+        )
+        self._send_json(200, result)
+
+    def _post_run_explain(self, run_id: str, payload: dict[str, Any]) -> None:
+        result = self.service.explain_segment(
+            run_id,
+            float(payload.get("t") or 0.0),
+            question=str(payload.get("question") or ""),
+            video_title=str(payload.get("video_title") or ""),
+        )
+        self._send_json(200, result)
+
+    def _post_run_playhead(self, run_id: str, payload: dict[str, Any]) -> None:
+        result = self.service.set_playhead(
+            run_id,
+            float(payload.get("t") or 0.0),
+            source=str(payload.get("source") or "player"),
+            playing=bool(payload.get("playing", False)),
+        )
+        self._send_json(200, result)
+
+    def _post_run_cancel(self, run_id: str, _payload: dict[str, Any]) -> None:
+        self._send_json(200, self.service.cancel(run_id))
 
     def do_PUT(self) -> None:  # noqa: N802
         # PUT is only an alias on resource-shaped endpoints. It used to alias

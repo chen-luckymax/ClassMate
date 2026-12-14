@@ -89,6 +89,53 @@ def test_service_api_and_playhead_roundtrip(tmp_path: Path) -> None:
     assert put_runs.status_code == 405
 
 
+def test_routes_are_a_table_with_no_fallthrough(tmp_path: Path, monkeypatch) -> None:
+    """Route rows replace the old if-chains; a missed action must not fall back."""
+    data = tmp_path / "data"
+    run = data / "videos" / "run_one"
+    run.mkdir(parents=True)
+    (run / "run.json").write_text(
+        json.dumps({"run_id": "run_one", "status": "completed"}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    settings = Settings(data_dir=data, api_port=_free_port(), api_host="127.0.0.1")
+    service = TaskService(settings)
+    # ensure_server keeps one process-wide instance; a second test needs its own.
+    monkeypatch.setattr(api, "_SERVER", None)
+    base = api.ensure_server(settings, service)
+    assert base
+    token = api.load_api_token(settings)
+    headers = {"X-ClassMate-Token": token}
+
+    try:
+        unknown_action = httpx.get(f"{base}/runs/run_one/nonsense", headers=headers, timeout=5.0)
+        assert unknown_action.status_code == 404
+        assert unknown_action.json()["error"] == "unknown run endpoint"
+
+        unknown_path = httpx.get(f"{base}/nonsense", headers=headers, timeout=5.0)
+        assert unknown_path.status_code == 404
+        assert unknown_path.json()["error"] == "not found"
+
+        # `POST /runs/<id>` must not be read as "start a run".
+        post_to_run = httpx.post(
+            f"{base}/runs/run_one", headers=headers, json={"source": "x"}, timeout=5.0
+        )
+        assert post_to_run.status_code == 404
+
+        assert httpx.get(f"{base}/runs", timeout=5.0).status_code == 401
+        assert httpx.post(f"{base}/runs", json={"source": "x"}, timeout=5.0).status_code == 401
+
+        status = httpx.get(f"{base}/runs/run_one", headers=headers, timeout=5.0)
+        assert status.status_code == 200
+        assert status.json()["run_id"] == "run_one"
+    finally:
+        server = api._SERVER
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+            api._SERVER = None
+
+
 def test_service_rejects_path_traversal(tmp_path: Path) -> None:
     settings = Settings(data_dir=tmp_path / "data")
     service = TaskService(settings)
