@@ -167,7 +167,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
-        print("ClassMate doctor")
+        print(f"ClassMate doctor {result['version']}")
         for key, value in result["checks"].items():
             print(f"- {key}: {'OK' if value.get('ok') else 'MISSING'}  {value.get('detail', '')}")
     return 0
