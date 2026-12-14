@@ -77,35 +77,65 @@ def prepare_source(
     cookies_from_browser: str | None = None,
     download_sections: str | None = None,
 ) -> dict[str, Any]:
+    """Resolve a local file or a URL into the one shape the rest of the run reads."""
     work_dir = Path(work_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
     warnings: list[str] = []
-    source_path = Path(source)
-    if source_path.exists() and source_path.is_file():
-        video_id = safe_slug(source_path.stem, "local_video")
-        video_path = source_path.resolve()
-        title = source_path.stem
-        subtitles: list[Path] = []
-        if subtitle_path:
-            subtitles = [Path(subtitle_path)]
-        else:
-            for suffix in ("*.srt", "*.vtt", "*.json", "*.json3"):
-                subtitles.extend(sorted(source_path.parent.glob(source_path.stem + suffix)))
-        return {
-            "video_id": video_id,
-            "title": title,
-            "video_path": str(video_path),
-            "source_url": "",
-            "local_source": str(video_path),
-            "subtitle_files": [str(p) for p in subtitles],
-            "warnings": warnings,
-        }
-
+    local = Path(source)
+    if local.exists() and local.is_file():
+        return _local_source(local, subtitle_path, warnings)
     if not re.match(r"^https?://", source, flags=re.I):
         raise FileNotFoundError(f"找不到本地文件，也不是 http(s) 链接：{source}")
 
     download_dir = work_dir / "download"
     download_dir.mkdir(parents=True, exist_ok=True)
+    args = _ytdlp_args(
+        settings,
+        source,
+        download_dir,
+        subtitle_path=subtitle_path,
+        cookies=cookies,
+        cookies_from_browser=cookies_from_browser,
+        download_sections=download_sections,
+    )
+    log = _run_ytdlp(settings, args, download_dir)
+    return _collect_download(download_dir, source, subtitle_path, warnings, log)
+
+
+def _local_source(source_path: Path, subtitle_path: str | Path | None, warnings: list[str]) -> dict[str, Any]:
+    """A file on disk needs no download; look for sibling subtitle files."""
+    video_id = safe_slug(source_path.stem, "local_video")
+    video_path = source_path.resolve()
+    title = source_path.stem
+    subtitles: list[Path] = []
+    if subtitle_path:
+        subtitles = [Path(subtitle_path)]
+    else:
+        for suffix in ("*.srt", "*.vtt", "*.json", "*.json3"):
+            subtitles.extend(sorted(source_path.parent.glob(source_path.stem + suffix)))
+    return {
+        "video_id": video_id,
+        "title": title,
+        "video_path": str(video_path),
+        "source_url": "",
+        "local_source": str(video_path),
+        "subtitle_files": [str(p) for p in subtitles],
+        "warnings": warnings,
+    }
+
+
+def _ytdlp_args(
+    settings: Settings,
+    source: str,
+    download_dir: Path,
+    *,
+    subtitle_path: str | Path | None,
+    cookies: str | Path | None,
+    cookies_from_browser: str | None,
+    download_sections: str | None,
+) -> list[str]:
+    """Build the yt-dlp command line. One place per flag, so a new flag cannot
+    land on only one of the two call sites."""
     outtmpl = str(download_dir / "%(id)s.%(ext)s")
     format_selector = "bv*[height<=720]+ba/b[height<=720]/b" if ffmpeg_available(settings) else "b[height<=720]/b"
     args = [
@@ -150,10 +180,25 @@ def prepare_source(
     elif cookies:
         args.extend(["--cookies", str(cookies)])
     args.append(source)
+    return args
+
+
+def _run_ytdlp(settings: Settings, args: list[str], download_dir: Path) -> str:
     proc = run_command(ytdlp_cmd(settings, *args), timeout=1200)
     log = (proc.stdout or "") + "\n" + (proc.stderr or "")
     if proc.returncode != 0 and not any(download_dir.glob("*")):
         raise RuntimeError(f"yt-dlp 下载失败（退出码 {proc.returncode}）：{log[-3000:]}")
+    return log
+
+
+def _collect_download(
+    download_dir: Path,
+    source: str,
+    subtitle_path: str | Path | None,
+    warnings: list[str],
+    log: str,
+) -> dict[str, Any]:
+    """Pick the real video, the info file and the subtitles out of the download dir."""
     videos = sorted([p for p in download_dir.iterdir() if p.suffix.lower() in {".mp4", ".mkv", ".webm", ".flv"}], key=lambda p: p.stat().st_size, reverse=True)
     if not videos:
         raise RuntimeError(f"yt-dlp 没有产出视频文件：{log[-2000:]}")
