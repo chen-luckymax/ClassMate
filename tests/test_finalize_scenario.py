@@ -14,14 +14,14 @@ from classmate.orchestrator import Orchestrator
 from classmate.profile import ProfileStore
 
 
-def _finalize_once(tmp_path, scenario: str, drafts=None, warnings=None):
+def _finalize_once(tmp_path, scenario: str, drafts=None, warnings=None, llm=None, learner=None):
     settings = Settings(
         data_dir=tmp_path / "data",
         note_scenario=scenario,
         render_figures=False,
         execute_code=False,
     )
-    orchestrator = Orchestrator(settings, llm=None, profile=ProfileStore(settings))
+    orchestrator = Orchestrator(settings, llm=llm, profile=ProfileStore(settings))
     work = tmp_path / "run"
     work.mkdir()
     if drafts is None:
@@ -61,6 +61,7 @@ def _finalize_once(tmp_path, scenario: str, drafts=None, warnings=None):
         metrics,
         warning_list,
         0.0,
+        learner=learner,
     )
     return json.loads(report_path.read_text(encoding="utf-8"))
 
@@ -149,3 +150,111 @@ def test_sectioned_course_does_not_collect_checkboxes(tmp_path):
     data = _finalize_once(tmp_path, "course", drafts=drafts)
     assert data["actions"] is None
     assert data["files"]["actions"] == ""
+
+
+class _ReadyLLM:
+    def available(self) -> bool:
+        return True
+
+
+def _pitfall_draft(draft_id: str, index: int, text: str) -> SectionDraft:
+    return _section_draft(
+        draft_id,
+        index,
+        f"**会踩的坑**\n{text}\n\n**试一试**\n基于本节改一次。",
+    )
+
+
+def test_long_course_aggregates_pitfalls_without_llm(tmp_path):
+    drafts = [
+        _pitfall_draft("s1", 1, "声明了变量却不用会编译失败。"),
+        _pitfall_draft("s2", 2, "并发读写 map 会触发 fatal error。"),
+    ]
+    data = _finalize_once(tmp_path, "course", drafts=drafts, learner={})
+
+    assert data["note_mode"] == "sections"
+    closing = data["section_closing"]
+    assert closing["pitfalls"] == 2
+    # No model in this test: exercise generation is explicitly unavailable,
+    # not a fake "generated" success.
+    assert closing["exercise"] == "unavailable"
+    note = Path(data["files"]["note"]).read_text(encoding="utf-8")
+    assert "## 易错点" in note
+    assert "声明了变量却不用" in note
+    assert "fatal error" in note
+    assert "来源：议题1 · 05:00" in note
+    # Reader summary goes before the machine appendix.
+    assert note.index("## 易错点") < note.index("## 自动质检与边界")
+
+
+def test_long_course_dedupes_same_pitfall_across_slices(tmp_path):
+    drafts = [
+        _pitfall_draft("s1", 1, "append 可能复用底层数组，改了会影响原切片。"),
+        _pitfall_draft("s2", 2, "append 可能复用底层数组，修改会影响原来的切片。"),
+    ]
+    data = _finalize_once(tmp_path, "course", drafts=drafts, learner={})
+    assert data["section_closing"]["pitfalls"] == 1
+
+
+def test_long_course_skips_pitfall_aggregation_when_summary_exists(tmp_path):
+    drafts = [
+        _section_draft("s1", 1, "## 易错点\n\n模型已经在稿子里汇总过。"),
+    ]
+    data = _finalize_once(tmp_path, "course", drafts=drafts, learner={})
+    note = Path(data["files"]["note"]).read_text(encoding="utf-8")
+    assert note.count("## 易错点") == 1
+    assert data["section_closing"]["pitfalls"] == 0
+
+
+def test_long_course_generates_cross_section_exercise(tmp_path, monkeypatch):
+    class FakeTeacher:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def synthesize_exercise(self, **kwargs):
+            assert "append" in kwargs["material"]
+            assert kwargs["scenario"].key == "course"
+            return "## 练习\n\n只改一处：把 append 的结果接回新切片。\n"
+
+    monkeypatch.setattr("classmate.orchestrator.Teacher", FakeTeacher)
+    drafts = [_pitfall_draft("s1", 1, "append 复用底层数组。")]
+    data = _finalize_once(tmp_path, "course", drafts=drafts, llm=_ReadyLLM(), learner={})
+
+    assert data["section_closing"]["exercise"] == "generated"
+    note = Path(data["files"]["note"]).read_text(encoding="utf-8")
+    assert "## 练习" in note
+    assert "append 的结果接回新切片" in note
+    # Exactly one exercise heading even though the model emitted one itself.
+    assert note.count("## 练习") == 1
+
+
+def test_exercise_failure_does_not_fail_the_run(tmp_path, monkeypatch):
+    class BrokenTeacher:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def synthesize_exercise(self, **kwargs):
+            raise RuntimeError("model timeout")
+
+    monkeypatch.setattr("classmate.orchestrator.Teacher", BrokenTeacher)
+    warnings: list[str] = []
+    drafts = [_pitfall_draft("s1", 1, "某个真实的坑。")]
+    data = _finalize_once(
+        tmp_path, "course", drafts=drafts, warnings=warnings, llm=_ReadyLLM(), learner={}
+    )
+
+    assert data["status"] == "completed"
+    assert data["section_closing"]["exercise"] == "failed"
+    assert any("综合练习生成失败" in message for message in warnings)
+    # Per-section 试一试 is still on disk.
+    note = Path(data["files"]["note"]).read_text(encoding="utf-8")
+    assert "试一试" in note
+
+
+def test_meeting_sections_do_not_run_course_closing(tmp_path):
+    drafts = [
+        _section_draft("s1", 1, "**这一段认领了什么**\n- [ ] 灰度 — 张伟 — 周五"),
+    ]
+    data = _finalize_once(tmp_path, "meeting", drafts=drafts)
+    assert data["section_closing"] is None
+    assert "## 易错点" not in Path(data["files"]["note"]).read_text(encoding="utf-8")

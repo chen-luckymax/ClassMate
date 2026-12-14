@@ -11,6 +11,14 @@ from typing import Any, Callable
 from .config import Settings
 from .archive import Archive, teaching_context
 from .critic import Critic, summary_checks
+from .closing import (
+    collect_labeled_blocks,
+    has_section_containing,
+    insert_before_heading,
+    render_labeled_section,
+    strip_section_heading,
+    synthesis_material,
+)
 from .curator import Curator, curation_metrics, save_curation
 from .llm import LLMError, OpenAICompatibleClient
 from .models import CurationDecision, FrameCandidate, RunResult, SectionDraft, SectionSpec
@@ -265,7 +273,7 @@ class Orchestrator:
                 drafts, critic_reports = self._generate_sections(sections, approved, learner, work_dir)
             self._report("汇总笔记与质检报告", 0.93)
             self._record_archive(video_info, sections)
-            note_path, timeline_path, report_path = self._finalize(work_dir, video_info, cues, sections, drafts, critic_reports, decisions, approved, metrics, warnings, started)
+            note_path, timeline_path, report_path = self._finalize(work_dir, video_info, cues, sections, drafts, critic_reports, decisions, approved, metrics, warnings, started, learner=learner)
             # The note is on disk now; cleaning must never be able to lose it.
             # Only rebuildable intermediates and old run caches are touched.
             try:
@@ -462,6 +470,7 @@ class Orchestrator:
         metrics: dict[str, Any],
         warnings: list[str],
         started: float,
+        learner: dict[str, Any] | None = None,
     ) -> tuple[Path, Path, Path]:
         scenario = scenario_for(self.settings)
         note_path = work_dir / "note.md"
@@ -488,6 +497,20 @@ class Orchestrator:
 
             if not has_section(note):
                 note = note.rstrip() + "\n\n" + render_actions_section(section_actions) + "\n"
+        # Long course runs are per-section slices and otherwise end without the
+        # compact note's final 易错点/练习. Aggregate traps deterministically and
+        # synthesize one cross-section exercise; failures degrade to a warning.
+        closing_info: dict[str, Any] | None = None
+        closing_spec = getattr(scenario, "closing", None)
+        if closing_spec is not None and note_mode(drafts) == "sections":
+            note, closing_info = self._apply_section_closing(
+                note,
+                drafts,
+                video_info=video_info,
+                learner=learner or {},
+                warnings=warnings,
+                scenario=scenario,
+            )
         atomic_write_text(note_path, note)
         # Running and rendering code is a course-only step. A minute that happened
         # to contain a pasted command should not spawn a go run or a code picture.
@@ -511,7 +534,7 @@ class Orchestrator:
         final = note_path.read_text(encoding="utf-8")
         visible = len(re.findall(r"!\[.*?\]\(([^)\n]+)\)", final))
         if "__FIGURES__" in final:
-            note_path.write_text(final.replace("__FIGURES__", str(visible)), encoding="utf-8")
+            atomic_write_text(note_path, final.replace("__FIGURES__", str(visible)))
         # The note is readable prose; this is the same content as data. Only the
         # meeting scenario declares a 待办 section, so only it gets an action list:
         # training's 上手练习 is an exercise, not something someone owes you.
@@ -569,6 +592,9 @@ class Orchestrator:
             # ``null`` means "this document type has no action list", which is
             # different from a meeting that ended with zero action items.
             "actions": len(actions) if scenario.wants_actions else None,
+            # What the long-note closing aggregation did; null for compact runs
+            # and scenarios without a closing spec (meetings/training).
+            "section_closing": closing_info,
             "note_docx": str(docx_path) if docx_path.exists() else "",
             "note_docx_named": str(named_docx) if named_docx and named_docx.exists() else "",
             "note_docx_error": docx_error,
@@ -696,6 +722,67 @@ class Orchestrator:
             except ValueError:
                 return str(matches[0])
         return ""
+
+    def _apply_section_closing(
+        self,
+        note: str,
+        drafts: list[SectionDraft],
+        *,
+        video_info: dict[str, Any],
+        learner: dict[str, Any],
+        warnings: list[str],
+        scenario: Any,
+    ) -> tuple[str, dict[str, Any]]:
+        """Append cross-section reader summaries to an assembled long note."""
+        spec = scenario.closing
+        info: dict[str, Any] = {"pitfalls": 0, "exercise": "skipped"}
+
+        if spec.aggregate_title and spec.aggregate_labels:
+            # A model that already emitted a top-level summary means do not duplicate.
+            if not has_section_containing(note, spec.aggregate_title):
+                items = collect_labeled_blocks(drafts, spec.aggregate_labels)
+                if items:
+                    section_md = render_labeled_section(items, spec.aggregate_title)
+                    note = insert_before_heading(note, section_md)
+                    info["pitfalls"] = len(items)
+
+        if not spec.synthesize_title:
+            return note, info
+
+        if has_section_containing(note, spec.synthesize_title):
+            info["exercise"] = "present"
+            return note, info
+
+        if self.llm is None or not self.llm.available():
+            # Unit tests and offline runs reach this; the per-section 试一试 blocks remain.
+            info["exercise"] = "unavailable"
+            return note, info
+
+        try:
+            material = synthesis_material(drafts)
+            hints = tuple(str(getattr(draft, "title", "") or "") for draft in drafts[:6])
+            style_context = self._style_context(learner, hints)
+            teacher = Teacher(self.settings, self.llm, self.vision_llm)
+            body = teacher.synthesize_exercise(
+                video_title=short_course_title(str(video_info.get("title") or "")),
+                material=material,
+                learner=learner,
+                style_context=style_context,
+                scenario=scenario,
+            )
+            body = strip_section_heading(body, spec.synthesize_title)
+            if not body:
+                info["exercise"] = "empty"
+                return note, info
+            section_md = f"## {spec.synthesize_title}\n\n{body}"
+            note = insert_before_heading(note, section_md)
+            info["exercise"] = "generated"
+        except Exception as exc:
+            info["exercise"] = "failed"
+            warnings.append(
+                f"综合练习生成失败：{type(exc).__name__}: {exc}；各节“试一试”仍保留。"
+            )
+        return note, info
 
     def _audit_note_images(self, note: str, approved: list[dict[str, Any]]) -> str:
         allowed = {str(f.get("markdown_path", "")) for f in approved if f.get("markdown_path")}

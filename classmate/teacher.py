@@ -7,7 +7,12 @@ from typing import Any
 from .config import Settings
 from .llm import LLMError, OpenAICompatibleClient, vision_message_with_images
 from .models import CurationDecision, SectionDraft, SectionSpec
-from .prompts import compact_teacher_user_prompt, teacher_user_prompt
+from .prompts import (
+    COURSE_EXERCISE_SYNTH_SYSTEM,
+    compact_teacher_user_prompt,
+    exercise_synthesis_user_prompt,
+    teacher_user_prompt,
+)
 from .scenarios import NoteScenario, scenario_for
 from .utils import apply_term_fixes, format_timestamp, short_course_title
 
@@ -183,6 +188,42 @@ class Teacher:
             frames=used_frames,
             revisions=len(revision_notes or []),
         )
+
+
+    def synthesize_exercise(
+        self,
+        *,
+        video_title: str,
+        material: str,
+        learner: dict[str, Any] | None = None,
+        style_context: str = "",
+        scenario: NoteScenario | None = None,
+    ) -> str:
+        """One cross-section exercise for a long per-section course note."""
+        if not self.llm or not self.llm.available():
+            raise LLMError("综合练习生成需要文本模型。")
+        scenario = scenario or scenario_for(self.settings)
+        if not scenario.uses_learner:
+            learner = {}
+            style_context = ""
+        prompt = exercise_synthesis_user_prompt(
+            video_title=video_title,
+            material=material,
+            learner=learner,
+            style_context=style_context,
+        )
+        text = self._chat(
+            COURSE_EXERCISE_SYNTH_SYSTEM,
+            {"role": "user", "content": prompt},
+            used_images=0,
+            max_tokens=int(self.settings.teacher_max_tokens),
+            temperature=0.3,
+        )
+        text = (text or "").strip()
+        # Models sometimes wrap a markdown document in a single outer fence.
+        text = re.sub(r"^```(?:markdown|md)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+        return text.strip()
 
 
 def normalize_teacher_markdown(text: str, section: SectionSpec, approved_frames: list[dict[str, Any]]) -> tuple[str, str]:

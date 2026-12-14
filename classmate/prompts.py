@@ -357,3 +357,44 @@ def vlm_curator_user_prompt(*, t: float, subtitle_window: str) -> str:
     return f"时间：{format_timestamp(t)}\n前后字幕：{subtitle_window or '（无字幕）'}\n请审核这张截图。"
 
 
+COURSE_EXERCISE_SYNTH_SYSTEM = """你是这门课的主编，要把一节节的笔记收成一道期末式的综合练习。
+
+你会拿到这节课各段已经写好的笔记（含每节的“会踩的坑”和“试一试”）。请出**一道**能串起至少两节内容的动手改错题，而不是再抄一遍某一节的原题。
+
+硬性要求：
+- 只能使用材料里真实出现过的类型、方法、字段和报错；不要引入这节课没讲的标准库 API 或第三方包。
+- 先给一段完整可运行的 Go 程序（package main，5-14 行），它能编译运行，但行为不符合预期。不要给伪代码。
+- 然后用列表写清：
+  - 改这里：只改一处，给出要替换成的代码片段；不要同时改多处，也不要用“第 N 行”这种会随代码图重排的行号。
+  - 改完会看到：预期输出的变化；只写能由这一处改动直接推出的结果，不要编造运行输出（程序会被真实执行并补上结果）。
+  - 为什么：用一两句人话解释这一处改动对应的机制。
+- 如果各节内容无法串成一道题（例如主题彼此无关），就选其中最核心的一节出一道改错题，不要硬凑跨节联系。
+- 不要输出一级标题、前言、解题过程或多个备选题目；可以从 `## 练习` 二级标题开始。
+- 不出现“首先、其次、综上所述、值得注意的是”这类套话。"""
+
+
+def exercise_synthesis_user_prompt(
+    *,
+    video_title: str,
+    material: str,
+    learner: dict[str, Any] | None = None,
+    style_context: str = "",
+) -> str:
+    learner_block = (
+        json.dumps(learner or {}, ensure_ascii=False, indent=2)
+        if learner
+        else "（本次不注入学习画像）"
+    )
+    archive_block = f"\n{style_context.strip()}\n" if (style_context or "").strip() else ""
+    return f"""课程标题：{video_title}
+
+学生画像：
+{learner_block}
+{archive_block}
+各节笔记材料：
+{material or "（没有可用的分节笔记）"}
+
+请基于以上材料出一道综合练习。"""
+
+
+

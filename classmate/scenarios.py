@@ -31,6 +31,23 @@ from typing import Any
 
 
 @dataclass(frozen=True, slots=True)
+class ClosingSpec:
+    """Cross-section summary appended to a long per-section note.
+
+    ``aggregate_labels`` are bold/heading labels inside each slice whose bodies
+    are collected deterministically (course traps, training FAQs). When
+    ``synthesize_title`` is set, one extra model call writes a final cross-slice
+    exercise; ``synthesize_kind`` selects the prompt family. Empty/``None``
+    parts are skipped, so a scenario can aggregate without generating.
+    """
+
+    aggregate_title: str = ""
+    aggregate_labels: tuple[str, ...] = ()
+    synthesize_title: str = ""
+    synthesize_kind: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class NoteScenario:
     key: str
     label: str
@@ -80,6 +97,9 @@ class NoteScenario:
     # Only the course compares against the learner's other languages. Minutes and
     # manuals have nothing to compare against.
     section_comparison: bool = False
+    # Optional final aggregation for long per-section runs. Meetings keep their
+    # own structured actions.json path; this is for reader-facing summary blocks.
+    closing: ClosingSpec | None = None
 
     def __post_init__(self) -> None:
         if not self.section_system_prompt.strip():
@@ -379,6 +399,12 @@ COURSE = NoteScenario(
     section_system_prompt=COURSE_SECTION_SYSTEM,
     section_headings=("这一节解决什么问题", "先跑起来", "逐行拆解", "会踩的坑", "试一试"),
     section_comparison=True,
+    closing=ClosingSpec(
+        aggregate_title="易错点",
+        aggregate_labels=("会踩的坑", "易错点", "易错"),
+        synthesize_title="练习",
+        synthesize_kind="go_exercise",
+    ),
 )
 
 MEETING = NoteScenario(

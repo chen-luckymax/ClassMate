@@ -1,5 +1,8 @@
-﻿from classmate.models import SectionSpec
-from classmate.teacher import normalize_compact_note, normalize_teacher_markdown
+﻿from classmate.config import Settings
+from classmate.llm import LLMError
+from classmate.models import SectionSpec
+from classmate.scenarios import COURSE
+from classmate.teacher import Teacher, normalize_compact_note, normalize_teacher_markdown
 from classmate.utils import apply_term_fixes, short_course_title
 
 
@@ -34,4 +37,47 @@ def test_normalize_compact_note_forces_numbered_short_title():
 
 def test_term_fixes_correct_asr_names():
     assert apply_term_fixes("学生丰丰在吃饭", {"丰丰": "枫枫"}) == "学生枫枫在吃饭"
+
+
+class _FakeChatClient:
+    def __init__(self, reply: str, available: bool = True):
+        self.reply = reply
+        self._available = available
+        self.messages = None
+
+    def available(self) -> bool:
+        return self._available
+
+    def chat(self, messages, **kwargs):
+        self.messages = messages
+        return self.reply
+
+
+def test_synthesize_exercise_strips_outer_fence_and_passes_material(tmp_path):
+    client = _FakeChatClient("```markdown\n## 练习\n\n只改一处。\n```")
+    teacher = Teacher(Settings(data_dir=tmp_path / "d"), client)
+
+    result = teacher.synthesize_exercise(
+        video_title="15.结构体",
+        material="### 结构体\nappend 复用底层数组。",
+        learner={"known_languages": ["python"]},
+        style_context="规则：每节短一点",
+        scenario=COURSE,
+    )
+
+    assert result.startswith("## 练习")
+    assert not result.startswith("```")
+    user_content = client.messages[1]["content"]
+    assert "append 复用底层数组" in user_content
+    assert "每节短一点" in user_content
+
+
+def test_synthesize_exercise_requires_a_model(tmp_path):
+    teacher = Teacher(Settings(data_dir=tmp_path / "d"), None)
+    try:
+        teacher.synthesize_exercise(video_title="x", material="m", scenario=COURSE)
+    except LLMError:
+        pass
+    else:  # pragma: no cover - defensive failure message
+        raise AssertionError("expected LLMError when no client is configured")
 
