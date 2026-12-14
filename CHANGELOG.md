@@ -29,6 +29,7 @@
 - `wants_code=False` 以前只是场景文件里的一句注释，没有代码读它：会议里出现 Go 代码块仍会被执行、被渲染成图。现在会议/培训出现代码块直接判 `revise`，`_finalize` 的 `execute_code` / `render_figures` 都加了 `scenario.wants_code`。
 - `note_supervisor` 的 `go_example` / `code_compact` 只在 `wants_code` 时进 `checks`；会议报告从 8 项降到 6 项，不再把恒真的检查算成“自动化通过”。
 - `report.json` 新增 `scenario` / `scenario_label`；产物兜底名从写死的“课堂笔记”改成 `scenario.label`。
+- 会议纪要的 `## 待办` 另存 `actions.json`（item / owner / due）。只认 checkbox 行，负责人或截止没写就保留模型写的「待确认」，不从正文里猜；课程和培训不生成这个文件。
 
 ### 修复
 

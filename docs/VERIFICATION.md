@@ -353,10 +353,13 @@ go vet ./...              ok
 | `orchestrator._finalize` | 只要 `execute_code` 开就执行所有 Go 块 | 加 `scenario.wants_code`，会议/培训不执行、不渲染 |
 | `report.json` | 没有场景字段，只能从正文猜 | 新增 `scenario` / `scenario_label` |
 | 产物命名 | 兜底名写死“课堂笔记” | 用 `scenario.label` |
+| 会议待办 | 只有 Markdown checkbox，程序读不到 | 同一内容另写 `actions.json`（item / owner / due），课程与培训不生成 |
 
 证据：`test_meeting_note_with_go_code_is_rejected`（会议笔记插一个可编译的 Go 块 → `revise`，`issues` 含“不该出现代码块”）；`test_meeting_report_only_counts_checks_that_apply`（会议 6 项，不含 `go_example`/`code_compact`）；`test_finalize_scenario.py` 真跑 `_finalize`，读回 `report.json` 断言 `scenario=meeting`、`scenario_label=会议纪要`、docx 名不含“课堂笔记”。
 
 全套从 228 升到 234，0 失败。
+
+`actions.json` 单独一层：`test_actions.py` 五条（三段解析、无小节不生成、普通 bullet 不算待办、未带空格的连字符留在事项里、写盘是合法 JSON），会议报告里 `actions` 是数字、课程报告里是 `null`（“这种文档没有待办”与“会议没有待办”必须能区分）。全套 240 项，0 失败。
 
 ### 这轮仍然没做到的
 
