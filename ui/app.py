@@ -471,10 +471,11 @@ def hero() -> None:
         """<div class="hero">
         <div class="hero-kicker">Evidence-grounded video notes</div>
         <h1>不是把视频压成摘要，<br/>是把一节课写成你的笔记。</h1>
-        <p>ClassMate 先把字幕切成节，再用“截图审核员”逐帧判断 keep / drop / retry；通过的图才进笔记。讲师按固定骨架写，质检员核对代码、报错原文和图注。配图有用率、误杀率不做假，留给第一质检员人工测量。</p>
-        <span class="badge badge-ok">截图审核-重抽循环</span>
+        <p>ClassMate 先把字幕切成节；打开抽帧后，再由“截图审核员”逐帧判断 keep / drop / retry，通过的图才进笔记。讲师按所选骨架写（课程笔记 / 会议纪要 / 培训手册），质检员核对代码、报错原文和图注。配图有用率、误杀率不做假，留给第一质检员人工测量。</p>
+        <p style="opacity:.75">注意：抽帧默认关闭（<code>CLASSMATE_CAPTURE_FRAMES=true</code> 才启用）。默认配置下，图由笔记内容渲染，不读视频画面。</p>
+        <span class="badge badge-ok">截图审核（需手动开启）</span>
         <span class="badge badge-ok">学习者画像</span>
-        <span class="badge badge-ok">固定教学骨架</span>
+        <span class="badge badge-ok">三种产出骨架</span>
         <span class="badge badge-ok">可审计的降级</span>
         </div>""",
         unsafe_allow_html=True,
@@ -485,8 +486,8 @@ def hero() -> None:
         st.markdown("### 1 · 粘链接或本地视频")
         st.caption("支持 B 站链接、本地 mp4，以及 srt/vtt/json 字幕。没字幕时会尝试 faster-whisper。")
     with c2:
-        st.markdown("### 2 · 审图，不碰运气")
-        st.caption("场景抽帧 + 每分钟保底 + 清晰度/亮度预筛 + 16×16 去重；retry 在附近重新抽。")
+        st.markdown("### 2 · 审图（可选，默认关闭）")
+        st.caption("开启后：场景抽帧 + 每分钟保底 + 清晰度/亮度预筛 + 16×16 去重；retry 在附近重新抽。")
     with c3:
         st.markdown("### 3 · 写成你的课")
         st.caption("笔记引用你学过的概念和踩过的坑；每节带时间戳、图注、坑和改造题。")

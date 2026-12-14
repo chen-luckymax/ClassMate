@@ -74,7 +74,9 @@ def _probe_vision(settings: Settings) -> dict[str, Any]:
 
 def cmd_doctor(args: argparse.Namespace) -> int:
     settings = Settings.from_env()
-    result: dict[str, Any] = {"settings": settings.public_dict(), "checks": {}}
+    from . import __version__
+
+    result: dict[str, Any] = {"version": __version__, "settings": settings.public_dict(), "checks": {}}
     ffmpeg = [settings.ffmpeg] if isinstance(settings.ffmpeg, str) else list(settings.ffmpeg)
     result["checks"]["ffmpeg"] = _check_command(ffmpeg + ["-version"], 15)
     ytdlp = [settings.ytdlp] if isinstance(settings.ytdlp, str) else list(settings.ytdlp)

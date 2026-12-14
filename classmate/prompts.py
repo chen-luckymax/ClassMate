@@ -86,28 +86,6 @@ TEACHER_SYSTEM = """你是一位教编程的老师，正在给一个学生写某
 - 只输出 Markdown 正文，不要输出解释、前言、结尾或整段代码围栏"""
 
 
-CRITIC_SYSTEM = """你是学习笔记的质检员。给你一节笔记草稿、它的字幕原文、截图 OCR/说明。检查 6 项，输出 JSON。
-
-{
-  "code_compiles": true/false/null,
-  "errors_are_real": true/false,
-  "images_match_text": true/false,
-  "no_spoiler_beyond_section": true/false,
-  "no_ai_boilerplate": true/false,
-  "respects_learner_profile": true/false,
-  "verdict": "pass" | "revise",
-  "issues": ["具体哪里不对，怎么改"]
-}
-
-规则：
-- code_compiles 由外部程序跑编译器得出，你只负责填写外部结果
-- errors_are_real：草稿里每个报错原文，在字幕或截图 OCR 里逐字找。找不到就 false
-- no_ai_boilerplate 黑名单：首先、其次、总而言之、综上所述、值得注意的是、不难发现、众所周知
-- 两个相邻段落如果句式完全一样（比如都是“X 是 Y，Z 是 W”）也算 false
-- issues 每条要具体到句子，不要写“整体可以更好”
-- 任何一项 false → verdict 是 revise"""
-
-
 CHAT_SYSTEM = """你是这一节笔记的助教。学生正在看这一节时提问。你可以用：这一节的字幕、截图、笔记本身、学生画像。
 
 回答规则：

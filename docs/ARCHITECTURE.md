@@ -1,4 +1,4 @@
-# ClassMate v0.1 架构与失败模式
+# ClassMate 架构与失败模式（v0.4.2）
 
 ## 1. 设计目标
 
@@ -122,3 +122,20 @@ candidate
 3. 用 SQLite 存历史运行的跨视频索引（未实现；当前是每个 run 一份 JSON）。
 4. 图注检查已从纯字符重合升级为 VLM 语义核对；未配置视觉模型时仍退回启发式并在报告标注。
 5. 给 ASR 加模型下载进度和本地缓存管理。
+
+## 9. 模块地图（v0.4.2 现状）
+
+前八节写于 v0.1，描述的是单条视频链路。到 v0.4.2，实际代码分成五层，改动前先确认自己站在哪一层：
+
+| 层 | 模块 | 职责 | 不该做什么 |
+| --- | --- | --- | --- |
+| 入口 | `cli.py`、`api.py`、`ui/app.py`、`desktop.py` | 参数解析、HTTP 路由、Streamlit 界面、热键悬浮窗 | 不写业务判断，不碰 `note.md` 内容 |
+| 编排 | `orchestrator.py`、`service.py`、`runner.py`、`live.py` | 阶段推进、子进程任务、旁听循环 | 不直接拼提示词，不写文件格式细节 |
+| 生成 | `teacher.py`、`note_supervisor.py`、`scenarios.py`、`prompts.py`、`critic.py`、`segment_help.py` | 系统提示词、校验规则、有界修订 | 不读 `run.json`，不决定抽帧 |
+| 取材 | `scanner.py`、`curator.py`、`visual.py`、`asr_worker.py` | 下载、字幕、切节、抽帧、OCR、审图 | 不写笔记正文 |
+| 基础 | `config.py`、`models.py`、`utils.py`、`archive.py`、`profile.py`、`maintenance.py`、`code_runner.py` | 配置、数据结构、原子写、画像、清理、代码沙箱 | 不含业务分支 |
+
+两条产物路径的差别只有一处：`note_supervisor`（整课紧凑笔记，默认路径）和 `orchestrator._generate_sections`（逐节，用于超过 `compact_note_max_seconds` 的输入）。场景分化目前只覆盖前者；落到后者时会写一条 warning，不会静默套课程骨架。
+
+场景层的约定见 `classmate/scenarios.py` 顶部说明：新增场景 = 新增实例；新增字段只在差异是一个值时允许。
+
