@@ -3,6 +3,14 @@
 The Markdown is the source of truth; this module only renders it. Nothing is
 re-generated here, so a Word file can never disagree with the note it came from.
 
+The work is split in two, because they have different failure modes:
+
+* ``parse_note`` reads Markdown into a flat list of ``Block`` values. It touches
+  no docx object, so it can be tested without Word, and a parsing bug shows up
+  as a wrong block rather than a weird-looking file.
+* ``render_blocks`` walks those blocks and writes paragraphs. Every branch here
+  is about appearance; if a block looks wrong, the bug is in one of these.
+
 Layout choices that matter for reading on paper:
 - 中文字体用宋体，英文 Times New Roman，正文小四（12pt），行距 1.5
 - 代码块用等宽字体 + 灰底 + 不换行缩进，一眼能和正文分开
@@ -13,6 +21,7 @@ Layout choices that matter for reading on paper:
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +38,19 @@ ACCENT = RGBColor(0xB4, 0x3C, 0x1E)
 CODE_BG = "F4F2ED"
 BODY_CN = "宋体"
 BODY_EN = "Times New Roman"
+
+# Widths are decided by what the picture is: a full code listing needs the text
+# width, a before/after pair shares it, a screenshot sits in between.
+WIDE_IMAGE_IN = 6.0
+PAIR_IMAGE_IN = 2.85
+DEFAULT_IMAGE_IN = 4.7
+
+FENCE = "```"
+
+
+# --------------------------------------------------------------------------
+# docx primitives
+# --------------------------------------------------------------------------
 
 
 def _set_cjk(run, font_name: str = BODY_CN) -> None:
@@ -77,7 +99,7 @@ def _inline_runs(paragraph, text: str) -> None:
             _set_cjk(run)
 
 
-def _add_code(doc: Document, code: str, lang: str = "") -> None:
+def _add_code(doc: Document, code: str) -> None:
     lines = code.rstrip("\n").split("\n")
     for position, line in enumerate(lines):
         p = doc.add_paragraph()
@@ -102,7 +124,7 @@ def _add_code(doc: Document, code: str, lang: str = "") -> None:
     tail.paragraph_format.space_after = Pt(6)
 
 
-def _add_image(doc: Document, path: Path, caption: str = "", width_in: float = 4.7) -> None:
+def _add_image(doc: Document, path: Path, caption: str = "", width_in: float = DEFAULT_IMAGE_IN) -> None:
     if not path.exists():
         return
     # A tall code figure at full text width overflows the page and gets pushed to
@@ -181,13 +203,160 @@ def _add_image_table(doc: Document, left: Path, right: Path) -> None:
     trPr.append(cant)
 
 
-def note_to_docx(note_path: str | Path, out_path: str | Path | None = None) -> Path:
-    """Render note.md beside itself as note.docx. Returns the written path."""
-    note_path = Path(note_path)
-    text = note_path.read_text(encoding="utf-8")
-    out = Path(out_path) if out_path else note_path.with_suffix(".docx")
+# --------------------------------------------------------------------------
+# parse: Markdown -> blocks (no docx objects, so this is testable on its own)
+# --------------------------------------------------------------------------
 
-    doc = Document()
+
+@dataclass(frozen=True)
+class Block:
+    kind: str
+    text: str = ""
+    caption: str = ""
+    rel: str = ""
+    left_rel: str = ""
+    right_rel: str = ""
+    number: str = ""
+    lang: str = ""
+
+
+def _closing_fence(lines: list[str], start: int) -> int | None:
+    for j in range(start + 1, len(lines)):
+        if lines[j].strip().startswith(FENCE):
+            return j
+    return None
+
+
+def _image_after(lines: list[str], start: int, marker: str, window: int) -> tuple[int | None, str]:
+    for j in range(start, min(len(lines), start + window)):
+        match = re.match(r"!\[.*?\]\(([^)\n]+)\)", lines[j].strip())
+        if match and marker in match.group(1).replace("\\", "/"):
+            return j, match.group(1)
+    return None, ""
+
+
+def parse_note(text: str) -> list[Block]:
+    """Read the note into blocks. Order and content only; no styling decisions."""
+    lines = text.split("\n")
+    blocks: list[Block] = []
+    i = 0
+    total = len(lines)
+
+    while i < total:
+        raw = lines[i]
+        line = raw.rstrip()
+
+        if line.startswith(FENCE):
+            lang = line.strip("`").strip()
+            close = _closing_fence(lines, i)
+            body_end = total if close is None else close
+            body = "\n".join(lines[i + 1 : body_end])
+            next_i = total if close is None else close + 1
+            # The changed example is a two-column row: changed code and its real
+            # output. Emit one block so the renderer cannot split them.
+            if lang == "go-change" and close is not None:
+                left_line, left_rel = _image_after(lines, close + 1, "figures/change_code_", 10)
+                right_line, right_rel = _image_after(lines, close + 1, "figures/change_run_", 20)
+                if left_line is not None and right_line is not None:
+                    blocks.append(Block("figure_pair", left_rel=left_rel, right_rel=right_rel))
+                    next_i = right_line + 1
+                    i = next_i
+                    continue
+            # A rendered code figure replaces the copyable text in Word: the
+            # picture is the thing the example asks the reader to look at.
+            skip_text = False
+            lowered = lang.lower()
+            if lowered in {"go", "golang"}:
+                skip_text = _image_after(lines, next_i, "figures/code_", 6)[1] != ""
+            elif lowered in {"text", ""}:
+                skip_text = _image_after(lines, next_i, "figures/run_", 6)[1] != ""
+            if not skip_text:
+                blocks.append(Block("code", text=body, lang=lang))
+            i = next_i
+            continue
+
+        if not line.strip():
+            i += 1
+            continue
+
+        if line.startswith("# "):
+            blocks.append(Block("h1", text=line[2:].strip()))
+            i += 1
+            continue
+
+        if line.startswith("### "):
+            blocks.append(Block("h3", text=line[4:].strip()))
+            i += 1
+            continue
+
+        if line.startswith("## "):
+            blocks.append(Block("h2", text=line[3:].strip()))
+            i += 1
+            continue
+
+        # A standalone bold line is a section heading, not emphasis.
+        standalone_bold = re.fullmatch(r"\*\*(.+?)\*\*", line.strip())
+        if standalone_bold:
+            blocks.append(Block("bold_heading", text=standalone_bold.group(1).strip()))
+            i += 1
+            continue
+
+        if line.strip() in {"运行结果：", "改后运行结果："}:
+            # The image already carries this label in its title bar.
+            marker = "figures/run_" if line.strip() == "运行结果：" else "figures/change_run_"
+            if _image_after(lines, i + 1, marker, 8)[0] is not None:
+                i += 1
+                continue
+
+        image = re.match(r"!\[(.*?)\]\(([^)\n]+)\)", line.strip())
+        if image:
+            caption, rel = image.group(1), image.group(2)
+            normalized = rel.replace("\\", "/")
+            if "figures/code_" in normalized or "figures/run_" in normalized:
+                width = WIDE_IMAGE_IN
+            elif "figures/change_code_" in normalized or "figures/change_run_" in normalized:
+                width = PAIR_IMAGE_IN
+            else:
+                width = DEFAULT_IMAGE_IN
+            blocks.append(Block("image", text=str(width), caption=caption, rel=rel))
+            i += 1
+            continue
+
+        if line.lstrip().startswith(">"):
+            blocks.append(Block("quote", text=line.lstrip("> ").strip()))
+            i += 1
+            continue
+
+        if re.match(r"^\s*[-*]\s+", line):
+            blocks.append(Block("bullet", text=re.sub(r"^\s*[-*]\s+", "", line)))
+            i += 1
+            continue
+
+        numbered = re.match(r"^\s*(\d+)\.\s+", line)
+        if numbered:
+            blocks.append(
+                Block("number", text=re.sub(r"^\s*\d+\.\s+", "", line), number=numbered.group(1))
+            )
+            i += 1
+            continue
+
+        if line.strip() in {"---", "***"}:
+            blocks.append(Block("rule"))
+            i += 1
+            continue
+
+        blocks.append(Block("paragraph", text=line))
+        i += 1
+
+    return blocks
+
+
+# --------------------------------------------------------------------------
+# render: blocks -> docx (appearance only)
+# --------------------------------------------------------------------------
+
+
+def _configure_styles(doc: Document) -> None:
     style = doc.styles["Normal"]
     style.font.name = BODY_EN
     style.font.size = Pt(12)
@@ -197,196 +366,128 @@ def note_to_docx(note_path: str | Path, out_path: str | Path | None = None) -> P
     for name in ("Heading 1", "Heading 2", "Heading 3"):
         _set_style_fonts(doc.styles[name])
 
-    lines = text.split("\n")
-    i = 0
-    in_code = False
-    code_buf: list[str] = []
-    code_lang = ""
-    skip_code_text = False
 
-    def closing_fence(start: int) -> int:
-        for j in range(start + 1, len(lines)):
-            if lines[j].strip().startswith("```"):
-                return j
-        return len(lines) - 1
+def _render_block(doc: Document, block: Block, base_dir: Path) -> None:
+    kind = block.kind
 
-    def image_after(start: int, marker: str, window: int = 8) -> tuple[int, str] | tuple[None, None]:
-        for j in range(start, min(len(lines), start + window)):
-            match = re.match(r"!\[.*?\]\(([^)\n]+)\)", lines[j].strip())
-            if match and marker in match.group(1).replace("\\", "/"):
-                return j, match.group(1)
-        return None, None
+    if kind == "h1":
+        # Real Heading style, not a big normal paragraph: without it Word's
+        # navigation pane is empty, headings can't collapse, and no TOC can be
+        # inserted. The look is then overridden on the run.
+        p = doc.add_paragraph(style="Heading 1")
+        p.paragraph_format.space_before = Pt(0)
+        p.paragraph_format.space_after = Pt(14)
+        run = p.add_run(block.text)
+        run.bold = True
+        run.font.size = Pt(18)
+        run.font.color.rgb = INK
+        _set_cjk(run)
+        return
 
-    while i < len(lines):
-        raw = lines[i]
-        line = raw.rstrip()
+    if kind == "h2":
+        # Sections carry the lecture's structure: one per technique.
+        p = doc.add_paragraph(style="Heading 2")
+        p.paragraph_format.space_before = Pt(18)
+        p.paragraph_format.space_after = Pt(6)
+        p.paragraph_format.keep_with_next = True
+        run = p.add_run(block.text)
+        run.bold = True
+        run.font.size = Pt(14)
+        run.font.color.rgb = ACCENT
+        _set_cjk(run)
+        return
 
-        if line.startswith("```"):
-            if in_code:
-                if not skip_code_text:
-                    _add_code(doc, "\n".join(code_buf), code_lang)
-                code_buf = []
-                in_code = False
-                skip_code_text = False
-            else:
-                lang = line.strip("`").strip()
-                close = closing_fence(i)
-                code = "\n".join(lines[i + 1 : close])
-                # The changed example is a two-column row: changed code and its
-                # real output. Render it as one unit instead of two loose pictures.
-                if lang == "go-change":
-                    left_line, left_rel = image_after(close + 1, "figures/change_code_", 10)
-                    right_line, right_rel = image_after(close + 1, "figures/change_run_", 20)
-                    if left_line is not None and right_line is not None:
-                        _add_image_table(doc, note_path.parent / left_rel, note_path.parent / right_rel)
-                        i = right_line + 1
-                        continue
-                code_lang = lang
-                in_code = True
-                # A rendered code figure replaces the copyable text in Word: the
-                # picture is the thing the example asks the reader to look at.
-                if lang.lower() in {"go", "golang"}:
-                    _, rel = image_after(close + 1, "figures/code_", 6)
-                    skip_code_text = rel is not None
-                elif lang.lower() in {"text", ""}:
-                    _, rel = image_after(close + 1, "figures/run_", 6)
-                    skip_code_text = rel is not None
-            i += 1
-            continue
-        if in_code:
-            code_buf.append(raw)
-            i += 1
-            continue
+    if kind == "h3":
+        p = doc.add_paragraph(style="Heading 3")
+        p.paragraph_format.space_before = Pt(10)
+        p.paragraph_format.space_after = Pt(3)
+        p.paragraph_format.keep_with_next = True
+        run = p.add_run(block.text)
+        run.bold = True
+        run.font.size = Pt(12.5)
+        run.font.color.rgb = INK
+        _set_cjk(run)
+        return
 
-        if not line.strip():
-            i += 1
-            continue
+    if kind == "bold_heading":
+        p = doc.add_paragraph(style="Heading 2")
+        p.paragraph_format.space_before = Pt(14)
+        p.paragraph_format.space_after = Pt(4)
+        # A heading must never be the last thing on a page.
+        p.paragraph_format.keep_with_next = True
+        run = p.add_run(block.text)
+        run.bold = True
+        run.font.size = Pt(12.5)
+        run.font.color.rgb = ACCENT
+        _set_cjk(run)
+        return
 
-        if line.startswith("# "):
-            # Real Heading style, not a big normal paragraph: without it Word's
-            # navigation pane is empty, headings can't collapse, and no TOC can
-            # be inserted. The look is then overridden on the run.
-            p = doc.add_paragraph(style="Heading 1")
-            p.paragraph_format.space_before = Pt(0)
-            p.paragraph_format.space_after = Pt(14)
-            run = p.add_run(line[2:].strip())
-            run.bold = True
-            run.font.size = Pt(18)
-            run.font.color.rgb = INK
-            _set_cjk(run)
-            i += 1
-            continue
+    if kind == "code":
+        _add_code(doc, block.text)
+        return
 
-        if line.startswith("### "):
-            p = doc.add_paragraph(style="Heading 3")
-            p.paragraph_format.space_before = Pt(10)
-            p.paragraph_format.space_after = Pt(3)
-            p.paragraph_format.keep_with_next = True
-            run = p.add_run(line[4:].strip())
-            run.bold = True
-            run.font.size = Pt(12.5)
-            run.font.color.rgb = INK
-            _set_cjk(run)
-            i += 1
-            continue
+    if kind == "figure_pair":
+        _add_image_table(doc, base_dir / block.left_rel, base_dir / block.right_rel)
+        return
 
-        if line.startswith("## "):
-            # Sections carry the lecture's structure: one per technique.
-            p = doc.add_paragraph(style="Heading 2")
-            p.paragraph_format.space_before = Pt(18)
-            p.paragraph_format.space_after = Pt(6)
-            p.paragraph_format.keep_with_next = True
-            run = p.add_run(line[3:].strip())
-            run.bold = True
-            run.font.size = Pt(14)
-            run.font.color.rgb = ACCENT
-            _set_cjk(run)
-            i += 1
-            continue
+    if kind == "image":
+        _add_image(doc, base_dir / block.rel, block.caption, width_in=float(block.text or DEFAULT_IMAGE_IN))
+        return
 
-        # A standalone bold line is a section heading, not emphasis.
-        m = re.fullmatch(r"\*\*(.+?)\*\*", line.strip())
-        if m:
-            p = doc.add_paragraph(style="Heading 2")
-            p.paragraph_format.space_before = Pt(14)
-            p.paragraph_format.space_after = Pt(4)
-            # A heading must never be the last thing on a page.
-            p.paragraph_format.keep_with_next = True
-            run = p.add_run(m.group(1).strip())
-            run.bold = True
-            run.font.size = Pt(12.5)
-            run.font.color.rgb = ACCENT
-            _set_cjk(run)
-            i += 1
-            continue
-
-        if line.strip() in {"运行结果：", "改后运行结果："}:
-            # The image already carries this label in its title bar.
-            if image_after(i + 1, "figures/run_" if line.strip() == "运行结果：" else "figures/change_run_", 8)[0] is not None:
-                i += 1
-                continue
-
-        m = re.match(r"!\[(.*?)\]\(([^)\n]+)\)", line.strip())
-        if m:
-            caption, rel = m.group(1), m.group(2)
-            normalized = rel.replace("\\", "/")
-            image_path = note_path.parent / rel
-            if "figures/code_" in normalized or "figures/run_" in normalized:
-                _add_image(doc, image_path, caption, width_in=6.0)
-            elif "figures/change_code_" in normalized or "figures/change_run_" in normalized:
-                _add_image(doc, image_path, caption, width_in=2.85)
-            else:
-                _add_image(doc, image_path, caption)
-            i += 1
-            continue
-
-        if line.lstrip().startswith(">"):
-            p = doc.add_paragraph()
-            p.paragraph_format.left_indent = Pt(14)
-            run = p.add_run(line.lstrip("> ").strip())
-            run.italic = True
-            run.font.size = Pt(10)
-            run.font.color.rgb = MUTED
-            _set_cjk(run)
-            i += 1
-            continue
-
-        if re.match(r"^\s*[-*]\s+", line):
-            p = doc.add_paragraph(style="List Bullet")
-            p.paragraph_format.space_after = Pt(3)
-            _inline_runs(p, re.sub(r"^\s*[-*]\s+", "", line))
-            i += 1
-            continue
-
-        if re.match(r"^\s*\d+\.\s+", line):
-            # Numbered by hand instead of with List Number: python-docx shares one
-            # numbering definition across the document, so five separate lists
-            # would run 1,2,3,4,5,6...16 instead of restarting at 1 each time.
-            number = re.match(r"^\s*(\d+)\.\s+", line).group(1)
-            p = doc.add_paragraph()
-            p.paragraph_format.left_indent = Pt(21)
-            p.paragraph_format.first_line_indent = Pt(-21)
-            p.paragraph_format.space_after = Pt(3)
-            p.add_run(f"{number}. ").bold = True
-            _inline_runs(p, re.sub(r"^\s*\d+\.\s+", "", line))
-            i += 1
-            continue
-
-        if line.strip() in {"---", "***"}:
-            doc.add_paragraph()
-            i += 1
-            continue
-
+    if kind == "quote":
         p = doc.add_paragraph()
-        _inline_runs(p, line)
-        # "什么时候用" introduces the figure right below it; splitting them is
-        # what makes a note feel like loose fragments.
-        if line.startswith("什么时候用"):
-            p.paragraph_format.keep_with_next = True
-        i += 1
+        p.paragraph_format.left_indent = Pt(14)
+        run = p.add_run(block.text)
+        run.italic = True
+        run.font.size = Pt(10)
+        run.font.color.rgb = MUTED
+        _set_cjk(run)
+        return
 
-    if in_code and code_buf:
-        _add_code(doc, "\n".join(code_buf), code_lang)
+    if kind == "bullet":
+        p = doc.add_paragraph(style="List Bullet")
+        p.paragraph_format.space_after = Pt(3)
+        _inline_runs(p, block.text)
+        return
+
+    if kind == "number":
+        # Numbered by hand instead of with List Number: python-docx shares one
+        # numbering definition across the document, so five separate lists
+        # would run 1,2,3,4,5,6...16 instead of restarting at 1 each time.
+        p = doc.add_paragraph()
+        p.paragraph_format.left_indent = Pt(21)
+        p.paragraph_format.first_line_indent = Pt(-21)
+        p.paragraph_format.space_after = Pt(3)
+        p.add_run(f"{block.number}. ").bold = True
+        _inline_runs(p, block.text)
+        return
+
+    if kind == "rule":
+        doc.add_paragraph()
+        return
+
+    p = doc.add_paragraph()
+    _inline_runs(p, block.text)
+    # "什么时候用" introduces the figure right below it; splitting them is
+    # what makes a note feel like loose fragments.
+    if block.text.startswith("什么时候用"):
+        p.paragraph_format.keep_with_next = True
+
+
+def render_blocks(doc: Document, blocks: list[Block], base_dir: Path) -> None:
+    for block in blocks:
+        _render_block(doc, block, base_dir)
+
+
+def note_to_docx(note_path: str | Path, out_path: str | Path | None = None) -> Path:
+    """Render note.md beside itself as note.docx. Returns the written path."""
+    note_path = Path(note_path)
+    text = note_path.read_text(encoding="utf-8")
+    out = Path(out_path) if out_path else note_path.with_suffix(".docx")
+
+    doc = Document()
+    _configure_styles(doc)
+    render_blocks(doc, parse_note(text), note_path.parent)
 
     out.parent.mkdir(parents=True, exist_ok=True)
     doc.save(str(out))
