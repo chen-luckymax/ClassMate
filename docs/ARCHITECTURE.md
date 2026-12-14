@@ -132,6 +132,7 @@ candidate
 | 入口 | `cli.py`、`api.py`、`ui/app.py`、`desktop.py` | 参数解析、HTTP 路由、Streamlit 界面、热键悬浮窗 | 不写业务判断，不碰 `note.md` 内容 |
 | 编排 | `orchestrator.py`、`service.py`、`runner.py`、`live.py` | 阶段推进、子进程任务、旁听循环 | 不直接拼提示词，不写文件格式细节 |
 | 生成 | `teacher.py`、`note_supervisor.py`、`scenarios.py`、`prompts.py`、`critic.py`、`segment_help.py` | 系统提示词、校验规则、有界修订 | 不读 `run.json`，不决定抽帧 |
+| 产出 | `docx_export.py`、`figures.py`、`output_image.py`、`reporting.py` | Word 渲染（解析与排版分开）、图渲染、报告判定 | 不改笔记内容，不做校验 |
 | 取材 | `scanner.py`、`curator.py`、`visual.py`、`asr_worker.py` | 下载、字幕、切节、抽帧、OCR、审图 | 不写笔记正文 |
 | 基础 | `config.py`、`models.py`、`utils.py`、`archive.py`、`profile.py`、`maintenance.py`、`code_runner.py` | 配置、数据结构、原子写、画像、清理、代码沙箱 | 不含业务分支 |
 

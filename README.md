@@ -378,9 +378,14 @@ classmate/
 │   ├── scanner.py            视频/字幕/切片/抽帧/预筛/去重
 │   ├── visual.py             RapidOCR + OpenCV 特征 + 本地审图
 │   ├── curator.py            VLM / OCR-LLM / 本地 CV + retry
-│   ├── teacher.py            固定骨架 + 画像
-│   ├── critic.py             自动质检
+│   ├── teacher.py            所选骨架 + 画像
+│   ├── scenarios.py          课程 / 会议 / 培训三套骨架与校验阈值
+│   ├── note_supervisor.py    整课笔记校验 + 有界修订
+│   ├── critic.py             逐节自动质检
+│   ├── docx_export.py        Markdown -> Word（parse_note + render_blocks）
+│   ├── reporting.py          report.json 的判定口径（pass / grounding / 模式）
 │   ├── orchestrator.py       编排、降级、汇总
+│   ├── api.py                本地 HTTP 接口（路由表分发）
 │   ├── desktop.py            全局热键、悬浮窗、窗口/URL 匹配
 │   ├── profile.py            画像读写 + Go 服务客户端
 │   └── cli.py                命令行
