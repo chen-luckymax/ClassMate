@@ -461,20 +461,23 @@ class Orchestrator:
         warnings: list[str],
         started: float,
     ) -> tuple[Path, Path, Path]:
+        scenario = scenario_for(self.settings)
         note_path = work_dir / "note.md"
         timeline_path = work_dir / "timeline.json"
         report_path = work_dir / "report.json"
         note = self._build_note(video_info, sections, drafts, critic_reports, metrics, warnings)
         note = self._audit_note_images(note, approved)
         atomic_write_text(note_path, note)
-        if self.settings.execute_code:
+        # Running and rendering code is a course-only step. A minute that happened
+        # to contain a pasted command should not spawn a go run or a code picture.
+        if self.settings.execute_code and scenario.wants_code:
             try:
                 from .code_runner import append_go_outputs
 
                 warnings.extend(append_go_outputs(note_path))
             except Exception as exc:
                 warnings.append(f"示例代码运行失败：{type(exc).__name__}: {exc}")
-        if self.settings.render_figures:
+        if self.settings.render_figures and scenario.wants_code:
             try:
                 from .figures import render_note_figures
 
@@ -504,7 +507,7 @@ class Orchestrator:
         course_title = short_course_title(str(video_info.get("title") or ""))
         if docx_path.exists() and course_title:
             try:
-                named_docx = work_dir / f"{safe_filename(course_title, '课堂笔记')[:60]}.docx"
+                named_docx = work_dir / f"{safe_filename(course_title, scenario.label)[:60]}.docx"
                 shutil.copy2(docx_path, named_docx)
             except OSError as exc:
                 warnings.append(f"课堂名副本导出失败：{type(exc).__name__}: {exc}")
@@ -514,6 +517,10 @@ class Orchestrator:
         report = {
             "run_id": work_dir.name,
             "status": "completed",
+            # Which document shape produced this run. Without it a reader can only
+            # guess from the prose, and the UI cannot group runs by type.
+            "scenario": scenario.key,
+            "scenario_label": scenario.label,
             "quality_status": quality_status(critic_summary, metrics),
             # A pass is a structural/code/explicit-error verdict, not proof that
             # every conceptual sentence is true. Keep the scope visible.

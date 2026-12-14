@@ -77,7 +77,7 @@ TRAINING_NOTE = """# Scion 工作台使用培训
 def test_meeting_scenario_passes_without_code_or_exercises():
     report = validate_compact_note(MEETING_NOTE, [], DEFAULT_PROFILE, scenario=MEETING)
     assert report["verdict"] == "pass", report
-    assert report["checks"]["go_example"] is True
+    assert "go_example" not in report["checks"]
     assert report["checks"]["required_labels"] is True
 
 
@@ -139,7 +139,40 @@ def test_meeting_skips_lecture_only_checks():
     assert not any("易错" in item for item in report["warnings"])
 
 
-def test_course_still_declares_lecture_only_checks():
+def test_meeting_note_with_go_code_is_rejected():
+    """`wants_code=False` was declared but never read; a pasted example still ran."""
+    note = MEETING_NOTE.replace(
+        "## 待办",
+        "## 待办\n\n```go\npackage main\n\nfunc main() {}\n```",
+    )
+    report = validate_compact_note(note, [], DEFAULT_PROFILE, scenario=MEETING)
+    assert report["verdict"] == "revise"
+    assert any("不该出现代码块" in item for item in report["issues"])
+    assert "go_example" not in report["checks"]
+
+
+def test_meeting_report_only_counts_checks_that_apply():
+    report = validate_compact_note(MEETING_NOTE, [], DEFAULT_PROFILE, scenario=MEETING)
+    assert "code_compact" not in report["checks"]
+    assert len(report["checks"]) == 6
+
+
+def test_training_report_only_counts_checks_that_apply():
+    report = validate_compact_note(TRAINING_NOTE, [], DEFAULT_PROFILE, scenario=TRAINING)
+    assert "go_example" not in report["checks"]
+    # Six shared checks plus the learner reference, which training does use.
+    assert len(report["checks"]) == 7
+
+
+def test_course_note_with_code_still_gets_code_checks():
+    report = validate_compact_note(
+        "# 标题\n\n## 一\n\n## 二\n\n## 三\n\n易错 练习\n\n```go\npackage main\n\nfunc main() {}\n```",
+        [],
+        DEFAULT_PROFILE,
+        scenario=COURSE,
+    )
+    assert "go_example" in report["checks"]
+    assert "code_compact" in report["checks"]
     report = validate_compact_note(
         "# 标题\n\n## 一\n\n## 二\n\n## 三\n\n易错 练习",
         [],

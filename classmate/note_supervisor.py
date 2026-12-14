@@ -55,11 +55,6 @@ def validate_compact_note(
     code_blocks = re.findall(r"```([A-Za-z0-9_+-]*)\s*\n(.*?)```", text, flags=re.S)
     go_blocks = [code for lang, code in code_blocks if (lang or "").lower() in {"go", "golang"}]
     compile_ok, compile_detail = check_code_blocks(text)
-    # Only judge code when the lecture actually showed code. Demanding a Go block
-    # from a lecture about algorithms was the reason every non-code lesson failed.
-    code_ok = (bool(go_blocks) and compile_ok is not False) or not go_blocks
-    if go_blocks and compile_ok is False:
-        issues.append("代码块检查失败：" + compile_detail[:500])
     code_chars = sum(len(re.sub(r"\s+", "", code)) for code in go_blocks)
     code_lines = sum(len([line for line in code.splitlines() if line.strip()]) for code in go_blocks)
     # Three limits, two of them whole-document: one short block per technique is
@@ -74,11 +69,23 @@ def validate_compact_note(
         and code_lines <= scenario.max_code_lines
         and longest <= scenario.max_block_lines
     )
-    if not code_compact:
-        issues.append(
-            f"代码太长（最长一块 {longest} 行，全部 {code_lines} 行 / {code_chars} 字符）。"
-            f"每种写法单独一个块，每块不超过 {scenario.max_block_lines} 行"
-        )
+    if scenario.wants_code:
+        # Only judge code when the lecture actually showed code. Demanding a Go block
+        # from a lecture about algorithms was the reason every non-code lesson failed.
+        code_ok = (bool(go_blocks) and compile_ok is not False) or not go_blocks
+        if go_blocks and compile_ok is False:
+            issues.append("代码块检查失败：" + compile_detail[:500])
+        if not code_compact:
+            issues.append(
+                f"代码太长（最长一块 {longest} 行，全部 {code_lines} 行 / {code_chars} 字符）。"
+                f"每种写法单独一个块，每块不超过 {scenario.max_block_lines} 行"
+            )
+    else:
+        # `wants_code=False` used to be a comment in the scenario file that nothing
+        # read: a meeting whose model pasted a Go block was still run and rendered.
+        code_ok = not go_blocks
+        if go_blocks:
+            issues.append(f"这份产出（{scenario.label}）不该出现代码块：删掉，或改成一句说明")
     # The note kept using Info() in 易错点 even when no section defined it, which
     # leaves the reader hunting for a method that does not exist. Only a code
     # course can be graded on this at all.
@@ -130,12 +137,16 @@ def validate_compact_note(
         "single_title": len(h1) == 1,
         "required_labels": labels_ok,
         "enough_sections": enough_sections,
-        "go_example": code_ok,
-        "code_compact": code_compact,
         "images_match_text": images_ok,
         "length_ok": length_ok,
         "no_ai_boilerplate": boilerplate_ok,
     }
+    # A check only enters the report when this scenario is actually graded on it.
+    # `go_example`/`code_compact` used to be present for meetings too, where they
+    # were always true and inflated "checks automated" by two.
+    if scenario.wants_code:
+        checks["go_example"] = code_ok
+        checks["code_compact"] = code_compact
     # Only declare the checks this scenario is actually graded on, so
     # report.json cannot claim a meeting note failed on a lecture rule.
     if scenario.checks_error_claims:

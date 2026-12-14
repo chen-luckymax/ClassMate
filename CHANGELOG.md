@@ -24,6 +24,12 @@
 - `scanner.py`：`prepare_source()` 135 行拆成 `_local_source` / `_ytdlp_args` / `_run_ytdlp` / `_collect_download`。
 - `live.py`：四处重复的“失败收尾”收成 `_fail_state`；模型加载抽成 `_load_asr_model`，失败时保留每一组设备的错误。
 
+### 场景字段真正生效
+
+- `wants_code=False` 以前只是场景文件里的一句注释，没有代码读它：会议里出现 Go 代码块仍会被执行、被渲染成图。现在会议/培训出现代码块直接判 `revise`，`_finalize` 的 `execute_code` / `render_figures` 都加了 `scenario.wants_code`。
+- `note_supervisor` 的 `go_example` / `code_compact` 只在 `wants_code` 时进 `checks`；会议报告从 8 项降到 6 项，不再把恒真的检查算成“自动化通过”。
+- `report.json` 新增 `scenario` / `scenario_label`；产物兜底名从写死的“课堂笔记”改成 `scenario.label`。
+
 ### 修复
 
 - `go run` 临时目录删除加了重试：Windows 上子进程刚退出仍持有句柄，`TemporaryDirectory.__exit__` 抛 `PermissionError` 会让整次运行失败。现在最多退避重试 4 次，最后静默放弃——留一个临时目录比丢一份笔记便宜。

@@ -343,6 +343,21 @@ go vet ./...              ok
 
 `_run_go` 的临时目录删除加了退避重试（最多 4 次，最后静默放弃）。修前全量跑过一次 `PermissionError: [WinError 32] 另一个程序正在使用此文件 … classmate_go_run_*`，单跑该项 15 项全过，属于 Windows 上子进程句柄未及时释放的竞争；修后连续 3 次全量均通过。
 
+### 场景字段真的被消费（同一轮追加）
+
+上面那轮只把“形状”分化了，`wants_code` 写进场景却没人读：会议里出现 Go 代码块仍会被 `_finalize` 真跑 `go run`、真渲染代码图。本轮把它接上：
+
+| 位置 | 修前 | 修后 |
+| --- | --- | --- |
+| `note_supervisor` | `go_example` / `code_compact` 对会议也声明，恒为真，虚增两项 | 只在 `wants_code` 时进 `checks`；会议出现代码块直接判 `revise` |
+| `orchestrator._finalize` | 只要 `execute_code` 开就执行所有 Go 块 | 加 `scenario.wants_code`，会议/培训不执行、不渲染 |
+| `report.json` | 没有场景字段，只能从正文猜 | 新增 `scenario` / `scenario_label` |
+| 产物命名 | 兜底名写死“课堂笔记” | 用 `scenario.label` |
+
+证据：`test_meeting_note_with_go_code_is_rejected`（会议笔记插一个可编译的 Go 块 → `revise`，`issues` 含“不该出现代码块”）；`test_meeting_report_only_counts_checks_that_apply`（会议 6 项，不含 `go_example`/`code_compact`）；`test_finalize_scenario.py` 真跑 `_finalize`，读回 `report.json` 断言 `scenario=meeting`、`scenario_label=会议纪要`、docx 名不含“课堂笔记”。
+
+全套从 228 升到 234，0 失败。
+
 ### 这轮仍然没做到的
 
 - 会议/培训的逐节骨架是按场景定义写的，**没有真实会议录音验收**。目前只证明链路正确（同一份会议骨架在 `MEETING` 下 pass、在 `COURSE` 下被判结构缺失），不证明模型写出来的纪要质量。
