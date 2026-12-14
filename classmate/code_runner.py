@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -202,18 +203,39 @@ def _safe_env() -> dict[str, str]:
     return keep
 
 
+def _remove_tree_quietly(path: Path, attempts: int = 4) -> None:
+    """Remove a temp dir that a just-exited child process may still hold open.
+
+    On Windows ``go run`` keeps a handle on the compiled binary for a moment
+    after exit, so ``TemporaryDirectory.__exit__`` raises PermissionError and
+    fails the whole run over a cache directory. Retry briefly, then give up:
+    a leftover temp dir is cheaper than a lost note.
+    """
+    for attempt in range(attempts):
+        try:
+            shutil.rmtree(path)
+            return
+        except FileNotFoundError:
+            return
+        except PermissionError:
+            if attempt == attempts - 1:
+                shutil.rmtree(path, ignore_errors=True)
+                return
+            time.sleep(0.15 * (attempt + 1))
+
+
 def _run_go(code: str, timeout: float = TIMEOUT_SECONDS) -> tuple[int, str, str]:
     go = shutil.which("go")
     if not go:
         return 127, "", "找不到 go 命令"
-    with tempfile.TemporaryDirectory(prefix="classmate_go_run_") as tmp:
-        root = Path(tmp)
-        (root / "main.go").write_text(code, encoding="utf-8")
+    tmp = Path(tempfile.mkdtemp(prefix="classmate_go_run_"))
+    try:
+        (tmp / "main.go").write_text(code, encoding="utf-8")
         env = _safe_env()
         try:
             proc = subprocess.run(
                 [go, "run", "main.go"],
-                cwd=root,
+                cwd=tmp,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -224,6 +246,8 @@ def _run_go(code: str, timeout: float = TIMEOUT_SECONDS) -> tuple[int, str, str]
         except subprocess.TimeoutExpired:
             return 124, "", f"运行超过 {timeout:g} 秒，可能有死循环"
         return proc.returncode, proc.stdout or "", proc.stderr or ""
+    finally:
+        _remove_tree_quietly(tmp)
 
 
 def append_go_outputs(note_path: str | Path) -> list[str]:
