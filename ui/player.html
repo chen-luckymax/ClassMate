@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin:0; padding:0; background:#f6f2e9; font-family:"Microsoft YaHei UI",sans-serif; }
+  .wrap { border:1px solid #ded7c8; border-radius:12px; overflow:hidden; background:#111; }
+  video { display:block; width:100%; aspect-ratio:16/9; max-height:320px; background:#111; }
+  .bar { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 9px; background:#fffdf7; color:#6d7771; font-size:12px; }
+  .clock { font-family:Consolas,monospace; color:#18201e; font-weight:700; }
+  .hint { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+  .dot { color:#9a5b16; }
+  .dot.ok { color:#116b63; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <video id="player" controls preload="metadata" playsinline></video>
+  <div class="bar">
+    <span><span id="dot" class="dot">●</span> <span id="status">等待视频加载</span></span>
+    <span class="clock" id="clock">00:00</span>
+  </div>
+</div>
+<script>
+  const API = __API__;
+  const TOKEN = __TOKEN__;
+  const RUN_ID = __RUN_ID__;
+  const START = __START__;
+  const MEDIA = __MEDIA__;
+  const video = document.getElementById('player');
+  video.src = MEDIA;
+  const statusEl = document.getElementById('status');
+  const clockEl = document.getElementById('clock');
+  const dotEl = document.getElementById('dot');
+  let lastSent = 0;
+  let lastStatus = '';
+
+  function fmt(value) {
+    const total = Math.max(0, Math.floor(Number(value) || 0));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    const mm = String(m).padStart(2, '0');
+    const ss = String(s).padStart(2, '0');
+    return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+  }
+
+  function setStatus(text, ok) {
+    if (text === lastStatus) return;
+    lastStatus = text;
+    statusEl.textContent = text;
+    dotEl.classList.toggle('ok', !!ok);
+  }
+
+  async function send(force) {
+    const now = Date.now();
+    if (!force && now - lastSent < 1000) return;
+    lastSent = now;
+    const t = Number(video.currentTime || 0);
+    clockEl.textContent = fmt(t);
+    try {
+      const response = await fetch(`${API}/runs/${encodeURIComponent(RUN_ID)}/playhead`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-ClassMate-Token': TOKEN},
+        body: JSON.stringify({t: t, source: 'player', playing: !video.paused}),
+        keepalive: true
+      });
+      if (!response.ok) throw new Error(String(response.status));
+      setStatus('播放头已同步', true);
+    } catch (err) {
+      setStatus('播放头未连接（视频仍可播放）', false);
+    }
+  }
+
+  video.addEventListener('loadedmetadata', () => {
+    const target = Number(START) || 0;
+    if (target > 0 && target < (video.duration || Infinity)) {
+      try { video.currentTime = target; } catch (_) {}
+    }
+    clockEl.textContent = fmt(video.currentTime);
+    setStatus('已加载，点播放', true);
+    send(true);
+  });
+  ['timeupdate', 'seeked', 'play', 'pause', 'ended'].forEach((name) => {
+    video.addEventListener(name, () => send(name !== 'timeupdate'));
+  });
+  video.addEventListener('error', () => setStatus('视频加载失败，检查文件/编码', false));
+  setInterval(() => send(false), 1000);
+</script>
+</body>
+</html>

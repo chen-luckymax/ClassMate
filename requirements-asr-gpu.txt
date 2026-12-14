@@ -1,0 +1,7 @@
+# Optional: NVIDIA CUDA 12 runtime for faster-whisper GPU.
+# Install only on a machine with an NVIDIA GPU: these wheels are large (~1.3 GB).
+# ClassMate auto-detects CUDA and adds these DLL directories before loading.
+nvidia-cublas-cu12>=12,<13
+nvidia-cudnn-cu12>=9,<10
+nvidia-cuda-runtime-cu12>=12,<13
+nvidia-cuda-nvrtc-cu12>=12,<13

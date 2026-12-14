@@ -1,0 +1,37 @@
+﻿from classmate.models import SectionSpec
+from classmate.teacher import normalize_compact_note, normalize_teacher_markdown
+from classmate.utils import apply_term_fixes, short_course_title
+
+
+def test_teacher_removes_images_when_no_frames_approved():
+    section = SectionSpec(id="s", index=1, start=0, end=10, title_hint="t")
+    md, _ = normalize_teacher_markdown("## T [00:00]\n\n![fake](images/fake.jpg)\n", section, [])
+    assert "![fake]" not in md
+    assert "images/fake.jpg" not in md
+
+
+def test_compact_note_uses_short_lesson_title():
+    md, title = normalize_compact_note("# 这节课在讲什么 课堂笔记\n\n## 1. 造对象\n", "15.结构体", [])
+    assert title == "15.结构体"
+    assert md.startswith("# 15.结构体")
+
+
+def test_short_course_title_takes_numbered_lesson():
+    assert short_course_title("8小时带你快速入门Go语言 p15 15.结构体") == "15.结构体"
+
+
+def test_normalize_compact_note_forces_numbered_short_title():
+    from classmate.teacher import normalize_compact_note
+
+    md, title = normalize_compact_note(
+        "# 16.结构体（继承和结构体指针干什么用的）\n\n## 1. 组合\n\n正文",
+        "16.结构体（继承和结构体指针干什么用的）",
+        [],
+    )
+    assert title == "16.结构体"
+    assert md.startswith("# 16.结构体")
+
+
+def test_term_fixes_correct_asr_names():
+    assert apply_term_fixes("学生丰丰在吃饭", {"丰丰": "枫枫"}) == "学生枫枫在吃饭"
+

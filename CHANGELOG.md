@@ -1,0 +1,310 @@
+# Changelog
+
+## 0.4.2 — 2026-12-08
+
+这一版把“没懂”从页面里搬出来：不切回 ClassMate，也能在视频旁边按一下。比赛 demo 先删掉，等桌面助手在几个真实视频上跑顺再录。
+
+### 桌面助手
+
+- 新增 `classmate/desktop.py`：Windows 前台窗口标题/进程名、浏览器地址栏（`uiautomation`）、`RegisterHotKey` 全局热键、Tkinter 悬浮窗。
+- 默认热键 `Ctrl+Alt+C`；`--hidden` 启动时隐藏，按热键呼出；`CLASSMATE_HOTKEY` 可改。
+- 自动匹配 `data/videos/*/timeline.json`：BVID 优先，其次链接、标题、本地文件名；匹配结果显示在悬浮窗，接错可以手动改秒数。
+- 悬浮窗按钮：`这里没懂`（只读当前段，写回 `note.md` / Word）、`打开笔记`、`为这个视频建笔记`（只对 B 站/YouTube 等视频链接显示）。
+- UI 侧栏新增“桌面助手 · 全局热键”：查看运行状态、当前识别窗口、已接入 run，支持启动/停止。
+- `start.ps1` 默认启动桌面助手（`-NoDesktop` 可跳过），`stop.ps1` 一起停；`setup.ps1` 优先用 Python 3.12 建 venv，避开打包运行时没有 Tcl/Tk 的问题。
+- `ui_state.json`：视频页点章节/精确跳转时写入最后定位，桌面助手读它；`st.video` 仍不提供实时播放秒数。
+
+### 测试
+
+- 新增 `tests/test_desktop.py`：热键解析、BVID/链接/标题/本地文件名匹配、多 run 优先 BVID、`ui_state` 回退、悬浮窗接入 seeded run。
+- 新增 `scripts/desktop_smoke.py`：用 3 个 seeded run（B 站 URL、本地播放器、标题匹配）跑桌面匹配 + 段落定位 + 状态回写。
+- `tests/test_ui_running.py` 增加“侧栏桌面助手运行状态”：真实进程存活时显示“运行中 / 停止桌面助手 / 已接入标题”。
+- 真实 60 秒英文课程片段实测：强制 `language=zh` 会把整段翻成中文，开头还有一句幻觉；改成 `auto` 后转写完整。新增 `CLASSMATE_ASR_LANGUAGE`（默认 `auto`），显式 `zh` 才带 Go 热词，`en` 不带中文提示。
+- 真实 12 分钟 p15 实测：CPU + large-v3 转 60 秒要 153 秒，整段约 30 分钟；装 `requirements-asr-gpu.txt` 后 CUDA + large-v3 整段 708 秒音频只要 159.8 秒（含 56 秒模型加载和语言检测，2 分 40 秒），36 条转写、6 个章节；同一网络整段下载 5.4 秒，合计约 165 秒。新增 `CLASSMATE_ASR_DEVICE=auto` / `CLASSMATE_ASR_COMPUTE_TYPE=auto`，GPU 失败自动回退 CPU。
+- 全套 143 项；Python 3.12 下全部通过；Python 3.13 下 142 通过、1 项因无 Tcl/Tk 跳过。
+- 实测 `Ctrl+Alt+C` 可呼出/收起隐藏的悬浮窗；`start.ps1` 全栈启动、`stop.ps1` 停止均跑通。
+
+## 0.4.1 — 2026-12-08
+
+这一版修的是“没懂”的单位：不是整节课，也不是一节标题，而是视频里具体的一段字幕。
+
+### 逐段没懂
+
+- 新增 `classmate/segment_help.py`：按当前 `t` 从 `sections.json` 找到所属节，取这一节或播放点前后 100 秒的字幕；面板先显示 `MM:SS–MM:SS`，让用户知道模型会读哪一段。
+- 新增 `SEGMENT_HELP_SYSTEM` / `segment_help_user_prompt`：输出“这一段在讲什么 / 你卡在哪 / 一句话 / 例子 / 补丁”，并明确要求所有结论能对回这个时间范围。
+- 视频页左栏新增“这段没懂 · 让助教看这一段”；中间栏出现面板，显示当前时间、只读范围、字幕摘录、问题输入和回答。
+- 回答写入 `patches.md`，并追加到 `note.md` 的“我卡住的地方（补丁）”；已有 `note.docx` 自动刷新。抽出的 `classmate/patches.py` 同时给旁听和逐段路径用，避免两套补丁格式。
+- 左栏新增“精确到秒”输入框：`st.video` 不上报播放秒数，想精确到某一秒时，先暂停再填，或点章节定位。
+
+### 测试
+
+- 新增 `tests/test_segment_help.py`：段落定位、切到下一节、补丁写回 note、缺少 sections.json 的错误、没有 note 时只写 patches。
+- `tests/test_ui_running.py` 增加“段落面板能打开并显示正确时间范围”。
+- 全套 `pytest` 通过（124 项）。
+
+## 0.4.0 — 2026-12-08
+
+这一版只做两件事：把“不用贴链接”的旁听路径修通，以及让缓存自己消失。
+
+### 旁听：从“能录”到“能出笔记”
+
+- `live.build_note` 之前调用 `compact_teacher_user_prompt(transcript=..., duration_label=...)`，但那个函数的签名是分节版，多传两个不存在的参数、少传四个必填参数，录完音必抛 `TypeError`。现在改用 `plain_note_user_prompt`，live 路径第一次真正能出 `note.md` / `note.docx`。
+- `live run` 支持 `--stop-file`：UI 写一个 `STOP` 文件，子进程每秒检查，收完当前段再出笔记。不再靠 `taskkill` 丢最后一段。
+- 新增 `live.explain_last`：按“这里没懂”时取最近三段转写，生成“一句话 / 例子 / 坑 / 补丁”，追加到 `patches.md`，并同步写进 `note.md`；已存在的 `note.docx` 会一起刷新。
+- UI 侧栏新增“模式：视频笔记 / 旁听”。旁听页有红点、段数、最近转写、“这里没懂”、“停止并出笔记”、笔记/Word 下载和补丁列表。
+- 新增 `runner.start_live_job` / `live_status` / `stop_live_job`：live 作为独立子进程跑，Streamlit rerun 不会把音频句柄带崩。
+- `cmd_live` 不再让异常直接冒泡：出笔记失败会打印 `LIVE NOTE FAILED: ...` 并返回 1，UI 能在日志里看到原因。
+
+### 空间：只删能重建的东西
+
+- 新增 `classmate.maintenance`：`cleanup_intermediates`、`cleanup_workspace`、`cleanup_after_run`、`workspace_summary`。
+- 每次成功出笔记后自动清理：候选帧、重抽帧、临时片段、旧下载、旧日志、旧 job 记录、`.bak-*`。最近 3 次运行保留候选帧和下载视频，播放器和“为什么丢这张图”还能用。
+- 永不自动删除：`note.md`、`note.docx`、`images/`、`figures/`、`timeline.json`、`curation.json`、`approved_frames.json`、`report.json`、`run.json`、`data/models/`、`learner.json`。
+- CLI 新增 `classmate clean --dry-run` / `--keep-runs N` / `--json`；UI 侧栏新增“空间清理 · 不碰笔记”。
+- `report.json` 多一个 `cleanup` 字段，记录这次释放了多少、删了哪些路径。
+
+### 笔记：Word 里的代码重新变成可复制文本
+
+- v0.3 的 `docx_export` 在代码块后面发现 `figures/code_*.png` 时，只打印图、不打印代码。结果 Word 里没有一行能复制、能搜索的代码。现在代码块始终以文本写入；同一段代码的渲染图在 Word 里跳过，避免同一段代码出现两次。截图仍然照常保留。
+- 新增回归测试 `tests/test_docx_code.py`，直接断言 `for i := 0` 出现在 `note.docx` 的段落文本里。
+
+### 测试
+
+- 新增 `tests/test_live_note.py`：空转写拒绝、正常出笔记、补丁写进 `note.md`、STOP 文件检测。
+- 新增 `tests/test_cleanup.py`：保留笔记/图片、只清旧运行的帧和下载、dry-run 不删。
+- `tests/test_runner.py` 增加 live 命令拼装和 `live_status` 读取。
+- 新增 `tests/test_docx_code.py`：Word 里代码必须是可复制文本，代码图不重复占版面。
+- 全套 `pytest` 通过（118 项）。
+
+## 0.3.0 — 2026-12-03
+
+上一版笔记被否：一堆术语挤成一坨，看不出先学哪个；五节内容只有一张图；跑一次要 40 分钟。这一版把结构、图和速度一起重做。
+
+### 笔记结构：一技一节
+
+原来按"关键概念 / 怎么写 / 怎么用 / 易错点"分块，结果是把三种循环写法揉进一段话，读者要先自己拆。现在按**课上的顺序，每种做法一节**：
+
+```
+## 1. 写三段式标准 for 循环
+什么时候用：……
+（代码，5-10 行）
+（图，由这段代码渲染）
+技巧：…… 
+```
+
+- 每节先说"什么时候用"，再给代码。先知道解决什么问题，再看它长什么样。
+- 代码块限 15 行，一个块只演示一种写法。上一版 29 行的块被质检打回，但真正的问题是它根本不该存在。
+- 提示词明令禁止"初始化语句/后置语句/作用域仅限循环内部"这类语法书腔，改成"开头写一次、中间判断、每轮结尾更新""出了这个循环就用不了"。
+
+### 图：一节一张
+
+`figures.py` 从"最多 2 张"改成"每个代码块一张，最多 6 张"，图标题取所在小节的标题，所以图和上面那行字说的是同一件事。上一版五节配一张 39 行的长图。
+
+### 速度：关掉深度思考
+
+实测同一个请求：
+
+| | 首 token | 全篇完成 |
+|---|---|---|
+| thinking 默认（开） | 121 秒 | 135 秒 |
+| `thinking: {"type":"disabled"}` | 2.4 秒 | 30 秒 |
+
+写笔记是从字幕里抽结构，不是推理题，那 121 秒买不到任何东西。现在 `disable_thinking` 默认开，可用 `CLASSMATE_DISABLE_THINKING=false` 关掉。
+
+### 端到端
+
+| | 0.2.0 | 0.3.0 |
+|---|---|---|
+| 15 分钟课总耗时 | 7 分 4 秒 | 4 分 44 秒 |
+| 其中生成 | 约 4 分钟 | 约 30 秒 |
+| 成本 | 0.5052 元 | 0.1339 元 |
+| 输出 token | 14735 | 2344 |
+| 图 | 1 张 | 5 张 |
+| 质检 | revise | pass |
+
+剩下的 4 分钟几乎全是本地转写（faster-whisper small，CPU）。要再快只能上 GPU 或换更小的模型。
+
+### Word
+
+- `##` 现在是真 Heading 2，导航窗格能折叠。
+- 图宽 4.7 英寸、高上限 5.2 英寸，一节连同代码图和技巧落在一页里，不会出现"标题在上一页、图在下一页"。
+- "什么时候用"那段设了 keep_with_next，永远跟着它的图走。
+- 代码块固定 13pt 行距（继承正文 1.55 倍会把 10 行代码撑成半页）。
+
+### 其他修正
+
+- `normalize_compact_note` 不再把 `##` 降级成加粗——那是上一版把结构压平的元凶。
+- `live.build_note` 和 `regen_from_transcript.py` 调用了不存在的 `OpenAICompatibleClient.for_text`，已修。
+- 新增 `scripts/stream_note.py`：流式生成，边写边打进度，不再出现"看起来卡死"。
+- 新增 `scripts/regen_from_transcript.py`：已有字幕时跳过下载和转写，只重写笔记。
+## 0.2.0 — 2026-12-03
+
+上一版被实测否掉：15 分钟的课只跑了 3 分钟，两张截图没用，笔记是流水账，只有 md 没有 Word，还慢。这一版按这五条逐条改，并加了一条新的输入方式。
+
+### 改了什么
+
+- **笔记改成 Word**：新增 `docx_export.py`，`note.md` 之外同时产出 `note.docx`。标题、加粗小节、代码块（灰底等宽）、引用都有样式。45 分钟以上的课，Word 是唯一能直接看的形式。
+- **笔记不再写流水账**：`COMPACT_TEACHER_SYSTEM` 重写为"复盘笔记"定位——不复述"老师讲了什么"，每句都要独立成立；15 分钟的课落 2–4 个知识点，不是按时间轴记流水。实测同一节课，笔记从"讲了 for、讲了 sum"变成覆盖三种循环形态 + 边界条件 + 四条易错点 + 带自检标准的练习。
+- **不再截视频画面**：`capture_frames` 默认关闭。截图这条路本身是错的——一帧模糊的板书既不清晰也不可检索，还得让视觉模型逐张审。现在 0 张截图。
+- **图改成渲染**：新增 `figures.py`，把笔记自己的代码块渲染成 PNG（Pygments 高亮、行号、中文注释），插在代码块上方。图和正文不可能互相矛盾，因为图是从正文生成的。代码块保留在下面，方便复制。
+- **速度**：15 分钟课从"3 分钟切片花 10 分钟"变成"整节 7 分钟"（424 秒）。省掉的是抽帧 + 逐张审图，那一步原来吃掉 7 分钟。
+- **成本**：整节 0.4715 元 / 2 次调用。上一版 3 分钟切片 0.4974 元 / 4 次调用——跑得更少反而更贵。
+- **质检不再冤杀**：`note_supervisor` 的固定标签从 7 个收到 3 个（一句话/易错/练习），新增 `MIN_BOLD_SECTIONS`；代码行数上限 22 → 45，字符 1000 → 2000。原来"覆盖五种 for 写法"的笔记会因为 29 行被判超长，白花一次 revise 调用。
+- **术语不再转嫁不确定性**：提示词改为直接用正确术语，禁止"（转写可能有误，疑为…）"。读者不需要知道录音质量。
+- **热词**：`whisper_hotwords` 注入 `initial_prompt`，Go 术语（goroutine、切片、map、defer）不再被听成"够程""切骗"。
+- **不靠链接也能听**：新增 `classmate live`。抓系统环回（WASAPI loopback），不碰麦克风，边听边切片转写，Ctrl+C 停止后直接出 `note.md` + `note.docx`，和链接路径同一套提示词、同一道质检。音频不出本机，只有文字发给模型。
+
+### 踩过的坑（都写在代码注释里）
+
+- `pyaudiowpatch` 在这台机器上能打开环回流但 `read()` 永久阻塞、零样本，换 `soundcard` 才有真实帧。
+- `soundcard.get_microphone("耳机 (N8)", include_loopback=True)` 返回的是同名**麦克风**——名字一模一样，只有 `isloopback` 字段不同。录到的是 -82dB 房间底噪，看着像"课上没人说话"。必须显式过滤 `isloopback=True`。
+- `winsound.PlaySound` 在子线程里静音，必须主线程 + `SND_ASYNC`。
+- `@dataclass(slots=True)` 下类属性变成 member_descriptor，`from_env` 里引用会 `AttributeError`。
+
+### 实测
+
+| | 0.1.3（3 分钟切片） | 0.2.0（整节 15 分钟） |
+|---|---|---|
+| 耗时 | 10 分 16 秒 | 7 分 4 秒 |
+| 成本 | 0.4974 元 | 0.4715 元 |
+| 调用 | 4 次 | 2 次 |
+| 图 | 2 张截图（判为无用） | 代码渲染图 |
+| 交付 | note.md | note.md + note.docx |
+## 0.1.3 — 2026-12-03
+
+从“一次性笔记打印机”到“记得住你的辅导者”。核心不是加了记忆，是加了**一条可撤销的、用人话写的、带出处的偏好**。
+
+### Added
+
+- **档案层 `classmate/archive.py`**（SQLite，WAL）：`videos` / `sections` / `concepts` / `pitfalls` / `submissions` / `feedback` / `style_rules` / `events`。库坏掉时全部方法返回空，一节课照跑，只是没有记忆。
+- **反馈入口**（笔记页底部）：选维度（排版/语气/深浅/重点/篇幅/配图/节奏/其他）→ 写想改成什么样 → 可选“定成长期规则”。写完立刻影响下一节生成，不用等确认。
+- **“我理解的你”面板**（侧栏）：列出每条规则是“待确认 / 已生效”，可一键定成规则或撤掉。规则文本就是你打的字，没有经过模型改写。
+- **生成时注入**：`orchestrator._style_context()` 取最近反馈 + 生效规则 + 相关坑，压成几行塞进教师提示词；长版（分节）和紧凑版（一次成稿）都接。
+- **懂了 / 没懂 回写档案**：`concepts` 表记 `learned` / `confused`，下一次生成知道哪些要少讲、哪些要补。
+- `scripts/demo_style_loop.py`：用临时库打印“注入 prompt 的那一段”，改完档案代码跑一遍就知道有没有断。
+
+### Fixed
+
+- **空档案会往 prompt 里塞一句占位提示**（“还没有积累到可用的学习档案，按默认风格写。”）。这句话对人有用，对模型是噪音，会让它开始表演“我记得你”。现在生成路径传 `placeholder=False`，空档案时提示词与没有档案时逐字节相同，有测试守着。
+
+### Tests
+
+- 新增 `test_archive.py`（16 项）与 `test_style_loop.py`（5 项）：抱怨原话逐字进 prompt、空档案不改一字、pending 不进切片、课程规则不串课、长版与紧凑版都带同一段。
+- 全量 104 项通过。
+
+### Known gaps
+
+- 豆包模型仍未开通，**没有一次真实模型下的教学验证**；以上全部是本地测试与可复现脚本的证据。
+- 自动归纳规则、复习调度、`learner.json` 与档案合并，均未做。
+
+## 0.1.2 — 2026-12-03
+
+接真实火山方舟端点时暴露的两个问题，都跟“以为已经通了”有关。
+
+### Fixed
+
+- **`/api/v3` 端点被拼成 `/api/v3/v1/chat/completions`**：`_endpoint()` 只认以 `/v1` 结尾的 base，于是文档推荐的豆包地址直接 404，且响应体为空，看起来像模型不存在。现在用 `v VERSION` 正则判断，`/api/v3`、`/v1`、无版本号三种都能拼对。
+- 错误体为空时，`LLMError` 只有一句 `LLM HTTP 404: `，看不出是路径问题还是模型问题。现在会把响应体带出来（方舟会返回 `ModelNotOpen` 或 `InvalidEndpointOrModel.NotFound`）。
+
+### Added
+
+- **每次运行的 token 记账**：`OpenAICompatibleClient` 累计 provider 返回的 `usage`，`Orchestrator._token_usage()` 合并文本与视觉两个客户端，`report.json` 和 `run.json` 写入 `token_usage`（含 `prompt_tokens` / `completion_tokens` / `total_tokens` / `calls` / `estimated_cost_cny`）。
+- 价格可配：`CLASSMATE_PRICE_INPUT` / `CLASSMATE_PRICE_OUTPUT`，默认 6 / 30 元每百万 tokens（Doubao Seed 2.1 pro 标价）。换模型时改这两项，估算才准。
+- `estimated_cost_cny` 明确是**标价算术**，不含缓存命中、免费额度、阶梯价。
+
+### Tests
+
+- 新增 `test_llm_endpoint.py`：6 组 base URL 的路径拼接、真实请求 URL 断言、视觉客户端路径。
+- 新增 `test_usage_metering.py`：跨调用累计、provider 不返回 usage 时只计次不造数、脏数据忽略、文本+视觉合并计价、无视觉客户端时正常。
+
+## 0.1.1 — 2026-12-03
+
+这轮是评审后的修复，重点是把“核心差异点”从纸面接通，并把几个会误判的算法换掉。
+
+### Added
+
+- 独立视觉端点：`CLASSMATE_VISION_BASE_URL` / `CLASSMATE_VISION_API_KEY`，空值回退文本端点。文本留本地 bridge、视觉走豆包（火山方舟）成为一条配置，不是改代码。
+- `classmate doctor --probe-vision`：生成一张写着 `CLASSMATE 2026` 的图发给视觉模型，能读出来才算接通。
+- 讲师直接看图：配置视觉模型后，Teacher 的 prompt 附带待引用截图本体（最多 3 张），图注基于真实画面而不是审核员转述。
+- 图注语义核对：Critic 在视觉可用时逐图判断图注与画面是否一致，并在 `checks.images_match_mode` 标 `vlm`；不可用时标 `heuristic` 并写警告，不再让 0.18 的字符重合冒充语义检查。
+- 后台任务：新增 `classmate/runner.py`，UI 用子进程跑流水线，轮询 `run.json` + 日志，支持取消；关浏览器不再中断任务。
+- 画像概念归一：`normalize_concept` 把“05:30 什么是 map”这类标题压成一个概念词再写入 `learned_concepts`。
+- 时间戳不确定性：场景抽帧 pts 数与文件数不一致时，`FrameCandidate.timestamp_uncertain=True` 并在报告警告，不再默默按均匀分布编时间。
+
+### Changed
+
+- 判重从“只和上一张保留帧比”改为“和全部已保留帧比”，并用 OCR 文本相似度作主证据。实测发现：版式相同但内容不同的两张幻灯片，16×16 灰度平均差只有 3.3，dHash 只差 1 位——纯视觉指纹无法区分“同一页回切”和“新的一页”，必须先 OCR 再判重。
+- 判重像素兜底从 16×16 改为 64×64：同一页加两行新字在 16×16 上只差 0.01，会被误杀；64×64 上是 1.58，能保住。
+- `check_errors_are_real` 不再整行跳过含“原因/改法”的句子：切掉解释部分后，错误原文仍要能在字幕/OCR/画像里找到。
+- Critic 报告显式写出 6 项声明检查里只有 5 项自动执行，`no_spoiler_beyond_section` 未自动化。
+- Go 画像服务接受并规范化 `confused_concepts`，与 Python 端 schema 对齐。
+- 删除 `profile_service/main.go` 末尾的 `var _ = fmt.Sprintf` 残留。
+
+### Tests
+
+- 新增 `test_dedupe_global.py`：真实画图验证 A→B→A 判重、同版式不同页不误杀、同页续写保留。
+- 新增 `test_vision_wiring.py`：用 httpx MockTransport 检查真实请求负载里的 model、image_url、data URI 和 JSON 契约。
+- 新增 `test_error_grounding_strict.py`、`test_runner.py`。
+- 全量：`pytest` 68 passed；`go test ./...`、`go vet ./...` 通过。
+- 手动验证后台任务：启动 → 3 秒内 `running → failed`，错误写进 `run.json`，日志可读。
+
+### Still not done
+
+- 本机没有视觉模型 key，VLM 审图质量、配图有用率、误杀率仍未实测。通路和载荷已验证，效果未验证。
+- `no_spoiler_beyond_section` 仍未实现。
+- 1 小时长视频未测。
+
+## 0.1.0 — 2026-12-02
+
+### Added
+
+- End-to-end Python pipeline: local video / Bilibili URL, subtitle parsing, ASR fallback, sectioning, frame extraction, prefilter, dedupe, curation, retry, teacher generation, critic, note/timeline/report.
+- Evidence-graded visual review: `vlm`, `ocr_text`, `local_cv`, `prefilter`, `unreviewed`.
+- Bounded retry state machine with per-frame cap and global budget.
+- Go learner profile service with atomic JSON writes and HTTP API.
+- Streamlit three-column UI: video, timestamped note, chat, approved/rejected frames, understood/confused feedback.
+- Windows launchers: `setup.bat`, `start.bat`, `stop.bat`, `doctor.bat`.
+- Strict quality checks: code compilation, grounded error strings, image path whitelist, AI boilerplate blacklist, learner profile reference.
+- Tests: unit tests, Go tests, synthetic-video offline pipeline, real-model live smoke, verification script.
+- Documentation: architecture, quality measurement, invention record, original source docs.
+
+### Added this revision
+
+- Code-to-image renderer (`classmate/code_image.py`, `scripts/render_code_image.py`) using Pygments + Pillow, with CJK-capable fonts and baseline-correct punctuation.
+- Process screenshot compositor (`scripts/compose_process_image.py`) for stitching multiple teaching frames into one labelled image.
+- Clean self-contained note exporter (`scripts/export_clean_note.py`).
+- This revision removes the unrelated first map screenshot, replaces the separate definition/usage frames with one stitched process image, and renders the note code block as a PNG while keeping `code/map_demo.go` copyable.
+- Added regression tests for code rendering, code-block extraction, and process compositing.
+
+### Known limitations
+
+- No vision model is configured in the current environment; fallback local CV cannot judge visual semantics.
+- Image usefulness, false-kill rate and user satisfaction are intentionally left for human measurement.
+- `no_spoiler_beyond_section` needs a course catalog and is reported as `null`.
+- Bilibili may require cookies; ASR requires optional `faster-whisper` and model download.
+- Closing a browser tab is not a reliable process-exit signal; use `stop.bat`.
+- The real 1-hour processing-time target is not measured yet.
+
+### Fixed during development
+
+- Windows non-ASCII paths for OpenCV image read/write.
+- BOM-free Go module and Python project files.
+- Go mux routes compatible across Go versions.
+- First-section failure stops the run instead of emitting a silently incomplete note.
+- Real text-model smoke test reached a generated, critic-passing section.
+- HTML rendering now uses an allowlist sanitizer, with direct regression tests for timestamp chat links.
+- Release packaging now excludes runtime data, local profiles, and user-provided source plans, writes a default learner profile, and audits the resulting archive for secrets and private profile values.
+- Fixed Bilibili/Yt-DLP merging by passing the full FFmpeg executable path, and forced UTF-8 output for readable logs.
+- Pinned PyAV to 15.x because faster-whisper 1.2.x is incompatible with PyAV 19's removed `metadata_errors` argument.
+- Bright slide/editor screenshots are no longer dropped as blank when their average brightness is high; prefilter now also checks edge density.
+- Critic now grounds errors against learner pitfalls, ignores negated "no error" prose, skips error-output blocks mislabeled as Go, and does not fail context-dependent Go fragments for omitted variables/imports.
+- Teacher prompt now requires error/output blocks to use `text` fences instead of `go` fences.
+- Added compact whole-video notes for videos up to 30 minutes: one H1, no TOC, sections for one-line summary, usage, mnemonic, pitfalls, and a short exercise.
+- Added bounded `NoteSupervisor` checks for title/labels/code/images/length/learner profile, with at most one repair and a deterministic image fallback.
+- Compact mode reduced the same 8-minute Bilibili run from 362s to 224s and from a long multi-section note to a ~1300-character recap.
+- Fixed image parsing when alt text contains `[` or `]`.
+- Added fixed type-reading section for Go maps (`map[K]V`: key type vs value type, comparable keys, swappable value types) and a code-length cap.
+- Added `classmate quick` and UI quick-clip mode for 1–15 minute windows, with Bilibili partial download and FFmpeg local clipping; quick mode uses ASR beam 1.
+- Fixed static preview image inlining so approved screenshots render in the delivered HTML instead of being escaped as text.
+
+

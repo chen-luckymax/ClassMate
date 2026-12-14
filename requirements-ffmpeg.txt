@@ -1,0 +1,2 @@
+# Optional: bundled ffmpeg binary; without it ClassMate uses OpenCV frame sampling.
+imageio-ffmpeg>=0.5,<1

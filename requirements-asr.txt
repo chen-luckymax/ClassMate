@@ -1,0 +1,4 @@
+# Optional: install only when you need local ASR for videos without subtitles.
+faster-whisper>=1.1,<2
+# faster-whisper 1.2.x calls av.open(metadata_errors=...), which PyAV 19 removed.
+av>=15,<16
