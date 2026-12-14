@@ -184,6 +184,17 @@ def test_practice_submit_endpoint(tmp_path: Path, monkeypatch) -> None:
         assert data["submission_id"] > 0
         assert data["exercise_key"]
 
+        history = httpx.get(
+            f"{base}/practice/history",
+            headers=headers,
+            params={"exercise_key": data["exercise_key"]},
+            timeout=10.0,
+        )
+        assert history.status_code == 200
+        rows = history.json()["submissions"]
+        assert len(rows) >= 1
+        assert rows[0]["verdict"] == "blocked"
+
         empty = httpx.post(
             f"{base}/practice/submit", headers=headers, json={"code": "   "}, timeout=10.0
         )

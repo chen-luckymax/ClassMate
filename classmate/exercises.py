@@ -1,0 +1,219 @@
+"""Extract answerable coding exercises from a generated note.
+
+The note is rendered as one HTML document by the UI, so a Streamlit button cannot
+be inserted under each fenced block in place. Instead this module finds the
+exercise sections (per-section "试一试" and the closing "练习"), splits out their
+runnable Go starter code, and keeps the surrounding statement as the question.
+
+It is deliberately pure: no filesystem, LLM or Streamlit, so the parsing rules are
+unit-testable and the API/UI/CLI can share one extraction.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from dataclasses import dataclass
+
+_HEADING = re.compile(r"^(?P<hashes>#{1,6})\s+(?P<title>.+?)\s*#*\s*$")
+_BOLD_LABEL = re.compile(
+    r"^\s*\*\*\s*(?P<label>.+?)\s*\*\*\s*[:：]?\s*(?P<rest>.*?)\s*$"
+)
+_FENCE_OPEN = re.compile(r"^\s*(?P<mark>```|~~~)(?P<info>[^\n]*)$")
+_SOURCE_LINE = re.compile(r"^\s*>\s*来源[:：]")
+_MULTI_BLANK = re.compile(r"\n{3,}")
+
+EXERCISE_KEYWORDS = ("试一试", "上手练习", "动手练习", "课后练习", "综合练习", "练习")
+_GO_LANG_PREFIX = "go"
+
+
+@dataclass(frozen=True, slots=True)
+class ExerciseStarter:
+    key: str
+    title: str
+    source: str
+    question: str
+    code: str
+    language: str = "go"
+    index: int = 0
+
+    @property
+    def label(self) -> str:
+        source = (self.source or "").strip()
+        if source and source != self.title:
+            return f"{self.title}｜{source}"[:90]
+        return self.title[:90]
+
+
+def exercise_key_for(question: str) -> str:
+    """Stable id for one exercise, derived from its statement (not the answer).
+
+    Whitespace is removed before hashing so reformatting the prompt does not
+    split the same exercise's submission history. Returns ``""`` only when there
+    is no statement; callers that also lack starter code use a code-derived basis.
+    """
+    normalized = re.sub(r"\s+", "", question or "")
+    if not normalized:
+        return ""
+    return hashlib.sha1(normalized.encode("utf-8")).hexdigest()[:12]
+
+
+def _is_exercise_title(text: str) -> bool:
+    normalized = (text or "").strip()
+    return any(keyword in normalized for keyword in EXERCISE_KEYWORDS)
+
+
+def _clean_question(lines: list[str]) -> str:
+    kept = [line for line in lines if not _SOURCE_LINE.match(line)]
+    text = "\n".join(kept).strip()
+    text = _MULTI_BLANK.sub("\n\n", text)
+    return text[:4000]
+
+
+def _is_go_fence(info: str) -> bool:
+    lang = (info or "").strip().lower().split()[0] if (info or "").strip() else ""
+    # ```go, ```golang and the note pipeline's ```go-change variants are all Go.
+    return lang.startswith(_GO_LANG_PREFIX)
+
+
+def extract_exercises(markdown: str) -> list[ExerciseStarter]:
+    """Return every runnable Go starter block inside an exercise section.
+
+    Sections start at an exercise heading (``### 试一试`` / ``## 练习``) or a
+    bold label (``**试一试**``). An ATX-headed section ends at a heading of the
+    same or higher level; a bold-labelled section ends at the next heading or
+    bold label. Fenced content is never interpreted as a boundary. Exercise
+    sections without a Go code block are skipped because this loop only grades
+    executable submissions.
+    """
+    lines = (markdown or "").splitlines()
+    exercises: list[ExerciseStarter] = []
+
+    heading_titles: dict[int, str] = {}
+    # Capture state. ``boundary_level`` is the ATX level that closes the block;
+    # for a bold label there is no level, so any heading closes it.
+    cap_title = ""
+    cap_source = ""
+    cap_boundary_level: int | None = None  # None => bold-label block
+    cap_prose: list[str] = []
+    cap_codes: list[tuple[str, str]] = []
+    in_fence = False
+    fence_mark = ""
+    fence_lang = ""
+    fence_body: list[str] = []
+
+    def source_for(level: int | None) -> str:
+        if level is None:
+            for deeper in (3, 2, 1):
+                if heading_titles.get(deeper):
+                    return heading_titles[deeper]
+            return ""
+        for parent_level in range(level - 1, 0, -1):
+            if heading_titles.get(parent_level):
+                return heading_titles[parent_level]
+        return ""
+
+    def flush() -> None:
+        nonlocal cap_title, cap_source, cap_boundary_level, cap_prose, cap_codes
+        if not cap_title:
+            return
+        question = _clean_question(cap_prose)
+        for index, (lang, code) in enumerate(cap_codes):
+            code = code.strip("\n")
+            if not code.strip():
+                continue
+            basis = question or f"{cap_title}\n{cap_source}\n{code}"
+            base_key = exercise_key_for(basis)
+            key = f"{base_key}-{index}" if len(cap_codes) > 1 else base_key
+            exercises.append(
+                ExerciseStarter(
+                    key=key,
+                    title=cap_title,
+                    source=cap_source,
+                    question=question,
+                    code=code,
+                    language="go",
+                    index=index,
+                )
+            )
+        cap_title = ""
+        cap_source = ""
+        cap_boundary_level = None
+        cap_prose = []
+        cap_codes = []
+
+    for raw_line in lines:
+        line = raw_line
+        fence_match = _FENCE_OPEN.match(line)
+        if fence_match:
+            mark = fence_match.group("mark")
+            if not in_fence:
+                in_fence = True
+                fence_mark = mark
+                fence_lang = fence_match.group("info")
+                fence_body = []
+            elif mark == fence_mark:
+                # Fenced code is collected separately; it must not stay in the
+                # question prose because the editable code is passed on its own.
+                if cap_title and _is_go_fence(fence_lang):
+                    cap_codes.append((fence_lang.strip(), "\n".join(fence_body)))
+                in_fence = False
+                fence_mark = ""
+                fence_lang = ""
+                fence_body = []
+            else:
+                fence_body.append(line)
+            continue
+
+        if in_fence:
+            fence_body.append(line)
+            continue
+
+        heading = _HEADING.match(line)
+        bold = _BOLD_LABEL.match(line)
+
+        if heading:
+            level = len(heading.group("hashes"))
+            title = heading.group("title").strip()
+            if cap_title and cap_boundary_level is not None and level <= cap_boundary_level:
+                flush()
+            elif cap_title and cap_boundary_level is None:
+                flush()
+
+            if not cap_title:
+                if _is_exercise_title(title) and level <= 4:
+                    cap_title = "练习" if "练习" in title and "试一试" not in title else "试一试"
+                    cap_source = source_for(level) or title
+                    cap_boundary_level = level
+                    cap_prose = []
+                    cap_codes = []
+                else:
+                    heading_titles[level] = title
+                    # A new heading invalidates deeper stale titles.
+                    for deeper in range(level + 1, 7):
+                        heading_titles.pop(deeper, None)
+            continue
+
+        if bold:
+            label = bold.group("label").strip()
+            rest = bold.group("rest").strip()
+            if cap_title and cap_boundary_level is None:
+                flush()
+            if not cap_title and _is_exercise_title(label):
+                cap_title = "试一试" if "试一试" in label else "练习"
+                cap_source = source_for(None)
+                cap_boundary_level = None
+                cap_prose = [rest] if rest else []
+                cap_codes = []
+            elif cap_title:
+                cap_prose.append(line)
+            continue
+
+        if cap_title:
+            cap_prose.append(line)
+
+    if in_fence and cap_title and _is_go_fence(fence_lang):
+        # Unterminated final fence: still recover the code rather than dropping it.
+        cap_codes.append((fence_lang.strip(), "\n".join(fence_body)))
+    flush()
+    return exercises

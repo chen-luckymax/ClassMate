@@ -281,6 +281,16 @@ class TaskService:
             if llm is not None:
                 llm.close()
 
+    def exercise_history(self, exercise_key: str, limit: int = 10) -> list[dict[str, Any]]:
+        """Recent submissions for one extracted exercise (newest first)."""
+        from .archive import Archive
+
+        exercise_key = (exercise_key or "").strip()
+        if not exercise_key:
+            return []
+        with Archive(self.settings) as archive:
+            return archive.submissions_for_exercise(exercise_key, limit=limit)
+
     # -- health --------------------------------------------------------
 
     def health(self) -> dict[str, Any]:

@@ -19,7 +19,6 @@ archive / profile) so every branch is testable without Go, an LLM, or a network.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from dataclasses import dataclass, field
@@ -27,6 +26,9 @@ from types import SimpleNamespace
 from typing import Any, Callable
 
 from .code_runner import run_go_snippet
+from .exercises import exercise_key_for
+
+__all__ = ["PracticeGrader", "GradeResult", "exercise_key_for", "normalize_error_signature", "parse_judgement"]
 
 # A compiler/location prefix such as ``./main.go:9:2:`` or
 # ``C:\tmp\classmate_go_run_x\main.go:12:5``. The leading path is consumed as
@@ -72,19 +74,6 @@ class GradeResult:
             "submission_id": self.submission_id,
             "warnings": list(self.warnings),
         }
-
-
-def exercise_key_for(question: str) -> str:
-    """Stable id for one exercise, derived from its statement (not the answer).
-
-    Whitespace is removed before hashing so reformatting the prompt does not
-    split the same exercise's submission history. Returns ``""`` when there is no
-    statement rather than inventing an id for an unknowable exercise.
-    """
-    normalized = _WHITESPACE.sub("", question or "")
-    if not normalized:
-        return ""
-    return hashlib.sha1(normalized.encode("utf-8")).hexdigest()[:12]
 
 
 def normalize_error_signature(stderr: str, stdout: str = "") -> str:

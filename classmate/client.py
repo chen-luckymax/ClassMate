@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -133,4 +134,32 @@ class ClassMateClient:
 
     def cancel(self, run_id: str) -> dict[str, Any]:
         return self._post(f"/runs/{run_id}/cancel", timeout=10.0)
+
+    def submit_exercise(
+        self,
+        *,
+        code: str,
+        question: str = "",
+        language: str = "go",
+        run_id: str = "",
+        use_llm: bool = True,
+    ) -> dict[str, Any]:
+        return self._post(
+            "/practice/submit",
+            {
+                "code": code,
+                "question": question,
+                "language": language,
+                "run_id": run_id,
+                "use_llm": use_llm,
+            },
+            timeout=180.0,
+        )
+
+    def exercise_history(self, exercise_key: str) -> list[dict[str, Any]]:
+        data = self._get(
+            f"/practice/history?exercise_key={quote(exercise_key, safe='')}", timeout=10.0
+        )
+        rows = data.get("submissions")
+        return rows if isinstance(rows, list) else []
 

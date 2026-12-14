@@ -91,6 +91,7 @@ GET_ROUTES: dict[tuple[str, str], str] = {
     ("run", "note"): "_get_run_note",
     ("run", "timeline"): "_get_run_timeline",
     ("run", "playhead"): "_get_run_playhead",
+    ("practice", "history"): "_get_practice_history",
 }
 
 POST_ROUTES: dict[tuple[str, str], str] = {
@@ -238,6 +239,11 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _get_run_playhead(self, run_id: str, _payload: dict[str, Any]) -> None:
         self._send_json(200, {"ok": True, "run_id": run_id, **self.service.get_playhead(run_id)})
+
+    def _get_practice_history(self, _run_id: str, _payload: dict[str, Any]) -> None:
+        exercise_key = self._query("exercise_key")
+        submissions = self.service.exercise_history(exercise_key)
+        self._send_json(200, {"ok": True, "exercise_key": exercise_key, "submissions": submissions})
 
     # -- POST handlers -----------------------------------------------------
 

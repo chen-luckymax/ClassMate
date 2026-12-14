@@ -20,11 +20,12 @@
 - 新增 `practice.py`：提交代码先过沙箱安全检查并真实运行，再由模型按题面判定 `correct/incorrect/uncertain`；**能运行不等于做对**，没有模型核对题意时返回 `uncertain`，不谎报通过。
 - 编译/运行/超时错误归一化（去掉临时目录、文件名行号、十六进制地址）后，仅把稳定错误签名写入 `ProfileStore.pitfalls_hit`；纯模型点评只进提交历史，避免小作文污染画像。沙箱拦截与缺少 Go 工具链属于环境/策略问题，不计为学生错题。
 - `submissions` 表增量迁移 `run_id/exercise_key/question/stdout/feedback/verdict/error_kind/pitfall_synced` 等列（旧库 `ALTER TABLE` 补列，不改动历史行），并新增按练习与最近提交的读取方法。
-- 新增 `POST /practice/submit`（经 `TaskService.submit_exercise`），空代码返回 400；模型或归档异常降级为警告，不丢失提交结果。UI 作答入口与桌面接入尚未做。
+- 新增 `POST /practice/submit`（经 `TaskService.submit_exercise`），空代码返回 400；模型或归档异常降级为警告，不丢失提交结果。
+- 新增 `exercises.py` 从笔记抽取“试一试/练习”题面与 Go 起始代码（围栏感知、按标题层级切分）；笔记页下方新增“动手练习”面板，可改代码、提交、查看真实输出/批改与本练习历史提交；历史经 `GET /practice/history` 与 `ClassMateClient` 读取。桌面悬浮窗入口尚未接。
 
 ### 测试
 
-- 全套由 240 项增至 296 项：新增长课汇总、ASR 场景分流、逐节代码策略、画像短语言名词边界、练习批改矩阵/存储迁移/HTTP 端点等回归。
+- 全套由 240 项增至 306 项：新增长课汇总、ASR 场景分流、逐节代码策略、画像短语言名词边界、练习批改矩阵/存储迁移/HTTP 端点、练习题抽取等回归。
 
 ## 0.4.3 — 2026-12-14
 

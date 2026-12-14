@@ -17,6 +17,7 @@ if str(ROOT) not in sys.path:
 
 from classmate.archive import Archive
 from classmate.config import Settings
+from classmate.exercises import extract_exercises
 from classmate.llm import LLMError, OpenAICompatibleClient
 from classmate.profile import ProfileStore, concept_from_title, normalize_concept
 from classmate.prompts import CHAT_SYSTEM, PROFILE_EXTRACT_SYSTEM
@@ -727,6 +728,7 @@ def render_middle(work_dir: Path, timeline: dict[str, Any], run_id: str, t: floa
     st.markdown("### 笔记")
     st.download_button("下载 note.md", note_path.read_text(encoding="utf-8"), file_name=f"{run_id}_note.md", mime="text/markdown", use_container_width=True)
     st.markdown(render_note(note_path, run_id), unsafe_allow_html=True)
+    _render_practice_lab(run_id, note_path)
     st.divider()
     sections = timeline.get("sections", [])
     if sections:
@@ -776,6 +778,103 @@ def render_middle(work_dir: Path, timeline: dict[str, Any], run_id: str, t: floa
             st.warning("配图有用率、误杀率、用户测试仍需人工测量，程序没有替你填数字。")
             st.json(pending)
         st.json({"critic": report.get("critic", {}), "warnings": report.get("warnings", [])})
+
+
+_PRACTICE_VERDICT_LABEL = {
+    "correct": "判定：正确",
+    "incorrect": "判定：还不对",
+    "blocked": "代码没有进入运行（沙箱拦截或环境缺工具链）",
+    "uncertain": "暂时无法自动判定对错",
+}
+
+
+def _render_grade_result(result: dict[str, Any]) -> None:
+    if not result.get("ok", True):
+        st.error(str(result.get("error") or "提交失败"))
+        return
+    verdict = str(result.get("verdict") or "uncertain")
+    correct = result.get("correct")
+    if correct is True:
+        st.success(_PRACTICE_VERDICT_LABEL["correct"])
+    elif correct is False:
+        st.error(_PRACTICE_VERDICT_LABEL.get(verdict, "判定：还不对"))
+    else:
+        st.warning(_PRACTICE_VERDICT_LABEL.get(verdict, _PRACTICE_VERDICT_LABEL["uncertain"]))
+
+    feedback = str(result.get("feedback") or "").strip()
+    if feedback:
+        st.markdown(feedback)
+    stdout = str(result.get("stdout") or "").strip()
+    stderr = str(result.get("stderr") or "").strip()
+    if stdout:
+        st.caption("标准输出")
+        st.code(stdout[:4000], language="text")
+    if stderr and correct is not True:
+        st.caption("错误输出")
+        st.code(stderr[:4000], language="text")
+    if result.get("pitfall_recorded"):
+        st.caption("已把这次的稳定报错记入错题本，后续生成会参考。")
+    warnings = result.get("warnings") or []
+    if warnings:
+        st.caption("部分环节降级：" + "、".join(str(w) for w in warnings))
+
+
+def _render_practice_lab(run_id: str, note_path: Path) -> None:
+    """In-note answer panel. Streamlit cannot place a widget inside the rendered
+    HTML note, so extracted exercises are offered in a panel right below it."""
+    try:
+        markdown = note_path.read_text(encoding="utf-8")
+    except OSError:
+        return
+    exercises = extract_exercises(markdown)
+    if not exercises:
+        return
+
+    st.divider()
+    with st.expander(f"动手练习 · {len(exercises)} 段可提交代码", expanded=False):
+        st.caption("代码在本机沙箱真实运行，并对照题面批改；稳定报错会归并进错题本。")
+        chosen_index = st.selectbox(
+            "选择练习",
+            options=list(range(len(exercises))),
+            format_func=lambda i: exercises[i].label,
+            key=f"practice_pick_{run_id}",
+        )
+        exercise = exercises[chosen_index]
+        if exercise.question:
+            st.markdown(exercise.question)
+
+        code_key = f"practice_code_{run_id}_{exercise.key}"
+        if code_key not in st.session_state:
+            st.session_state[code_key] = exercise.code
+        st.text_area("你的代码（可直接修改）", key=code_key, height=280)
+
+        if st.button("提交批改", type="primary", key=f"practice_submit_{run_id}_{exercise.key}"):
+            with st.spinner("运行并批改中…"):
+                try:
+                    result = SERVICE.submit_exercise(
+                        {
+                            "code": st.session_state[code_key],
+                            "question": exercise.question,
+                            "language": exercise.language,
+                            "run_id": run_id,
+                        }
+                    )
+                except Exception as exc:  # surface ServiceError/unexpected without killing the page
+                    result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+            st.session_state[f"practice_result_{run_id}_{exercise.key}"] = result
+
+        result = st.session_state.get(f"practice_result_{run_id}_{exercise.key}")
+        if result:
+            _render_grade_result(result)
+
+        history = SERVICE.exercise_history(exercise.key)
+        if history:
+            st.markdown("**最近提交**")
+            for row in history[:6]:
+                verdict = row.get("verdict") or ("passed" if row.get("passed") else "submitted")
+                stamp = str(row.get("created_at") or "")
+                kind = str(row.get("error_kind") or "")
+                st.caption(f"{stamp} · {verdict}" + (f" · {kind}" if kind else ""))
 
 
 def _learn_concept(title: str) -> str:
