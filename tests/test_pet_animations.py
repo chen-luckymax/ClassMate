@@ -56,7 +56,8 @@ def test_every_action_visibly_moves_beyond_sway():
 
     spin = [compute_pose("spin", 1.5 * f) for f in (0.0, 0.25, 0.5, 0.75)]
     assert any(f.mirror for f in spin) and any(not f.mirror for f in spin)
-    assert min(f.scale_x for f in spin) <= 0.3
+    assert min(f.scale_x for f in spin) >= 0.70, "2.5D spin should turn in perspective, not collapse to a paper sliver"
+    assert max(abs(f.yaw) for f in spin) >= 25.0
     jump = [compute_pose("jump", 1.8 * f) for f in (0.0, 0.25, 0.5)]
     assert min(f.dy for f in jump) < -0.1
     right = compute_pose("drag", 0.2, dragging=True, drag_vx=600.0)
@@ -64,6 +65,29 @@ def test_every_action_visibly_moves_beyond_sway():
     assert right.pose == "surprised" and left.pose == "surprised"
     assert right.rotation > 5.0 and left.rotation < -5.0
     assert abs(right.rotation) <= 21.0
+    assert right.yaw > 5.0 and left.yaw < -5.0
+    assert right.glow > 0.4 and left.glow > 0.4
+
+
+def test_action_library_has_depth_fields_and_rich_dialogue():
+    from classmate.pet_animations import PET_SIZES
+
+    assert [px for _label, px in PET_SIZES] == [96, 112, 136, 168]
+    assert "bounce" in ACTIONS and not ACTIONS["bounce"].menu
+    assert ACTIONS["bounce"].effect == "burst"
+    for key in ALL_MENU_KEYS:
+        spec = ACTIONS[key]
+        assert spec.emoji, f"{key} needs a menu emoji"
+        assert len(spec.lines) >= 4, f"{key} should have at least 4 rotating lines"
+    depths: set[float] = set()
+    for key in (k for k in ACTIONS if k not in {"idle", "drag"}):
+        spec = ACTIONS[key]
+        frames = [compute_pose(key, spec.duration * f) for f in (0.05, 0.25, 0.45, 0.65, 0.85)]
+        depths.add(round(frames[2].glow - frames[0].glow, 2))
+        assert max(abs(f.yaw) for f in frames) + max(abs(f.pitch) for f in frames) > 0.5, f"{key} lacks perspective depth"
+    bounce = [compute_pose("bounce", ACTIONS["bounce"].duration * f) for f in (0.0, 0.12, 0.58, 0.92)]
+    assert any(f.scale_x > 1.05 and f.scale_y < 0.95 for f in bounce), "click bounce must squash"
+    assert any(f.scale_y > 1.05 and f.dy < -0.03 for f in bounce), "click bounce must stretch upward"
 
 
 def test_idle_picker_is_weighted_without_repeating_current():

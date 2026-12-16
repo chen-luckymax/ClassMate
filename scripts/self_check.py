@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import base64
 import ctypes
+import hashlib
 import json
 import os
 import platform
@@ -123,6 +124,50 @@ def check_icon(rep: Report) -> None:
         rep.add("皇冠图标资产", True, f"{w}x{h} RGBA，主体对比 std={spread:.1f}")
     except Exception as exc:
         rep.add("皇冠图标资产", False, f"{type(exc).__name__}: {exc}")
+
+
+def check_pet_assets(rep: Report) -> None:
+    """小页 17 张立绘、21 套动作、四档尺寸与 2.5D 曲线是否完整。"""
+    try:
+        from PIL import Image
+        from classmate.pet_animations import ACTIONS, ALL_MENU_KEYS, PET_SIZES, POSES, SPRITE_FILES, compute_pose
+
+        assert len(POSES) >= 17 and set(SPRITE_FILES) == set(POSES), "立绘姿态表不完整"
+        hashes: set[str] = set()
+        for pose, filename in SPRITE_FILES.items():
+            path = ROOT / "assets" / "pet" / filename
+            assert path.exists(), f"缺少立绘 {filename}"
+            hashes.add(hashlib.md5(path.read_bytes()).hexdigest())
+            img = Image.open(path)
+            assert img.mode == "RGBA" and img.size == (512, 512), f"{filename} 需要 512×512 RGBA"
+            alpha = img.getchannel("A")
+            assert alpha.getpixel((0, 0)) == 0, f"{filename} 四角应透明"
+            alpha_pixels = getattr(alpha, "get_flattened_data", alpha.getdata)()
+            opaque = sum(1 for value in alpha_pixels if value > 180)
+            assert opaque > 512 * 512 * 0.12, f"{filename} 主体太小或空白（{opaque}）"
+        assert len(hashes) == len(POSES), "存在重复/一样的立绘素材"
+        assert [px for _label, px in PET_SIZES] == [96, 112, 136, 168], f"桌宠四档尺寸异常：{PET_SIZES}"
+        assert len(ACTIONS) >= 21 and len(ALL_MENU_KEYS) >= 17, "动作库数量退回"
+        for key in ALL_MENU_KEYS:
+            spec = ACTIONS[key]
+            assert spec.emoji and len(spec.lines) >= 4, f"{key} 缺菜单 emoji 或台词少于 4 条"
+        for key in (k for k in ACTIONS if k not in {"idle", "drag"}):
+            spec = ACTIONS[key]
+            frames = [compute_pose(key, spec.duration * f) for f in (0.05, 0.25, 0.45, 0.65, 0.85)]
+            depth = max(abs(f.yaw) for f in frames) + max(abs(f.pitch) for f in frames)
+            assert depth > 0.5, f"{key} 没有 2.5D 透视深度变化"
+        spin = [compute_pose("spin", 1.5 * f) for f in (0.0, 0.25, 0.5, 0.75)]
+        assert min(f.scale_x for f in spin) >= 0.70, "转圈又退回压扁成纸片"
+        assert max(abs(f.yaw) for f in spin) >= 25.0, "转圈缺少透视转角"
+        assert "bounce" in ACTIONS and ACTIONS["bounce"].effect == "burst", "点击弹性反馈动作缺失"
+        rep.add(
+            "桌宠素材与2.5D动作库（17姿/21动作/四档尺寸/体积光曲线）",
+            True,
+            f"{len(POSES)} 张 512px RGBA 各异 · 菜单 {len(ALL_MENU_KEYS)} 项分 3 组·每组≥4 台词"
+            f" · {len(ACTIONS)} 套动作带 yaw/pitch/glow 曲线 · 四档 {[px for _l, px in PET_SIZES]}px",
+        )
+    except Exception as exc:
+        rep.add("桌宠素材与2.5D动作库（17姿/21动作/四档尺寸/体积光曲线）", False, f"{type(exc).__name__}: {exc}")
 
 
 def check_code_audit(rep: Report) -> None:
@@ -764,6 +809,7 @@ def main() -> int:
     if not args.skip_pytest:
         check_pytest(rep)
     check_icon(rep)
+    check_pet_assets(rep)
     check_code_audit(rep)
     check_note_data(rep)
     if not args.no_web:

@@ -17,7 +17,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QUrl
-from PySide6.QtGui import QImage, QMouseEvent, QPixmap
+from PySide6.QtGui import QImage, QMouseEvent, QPainter, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMenu
 
@@ -200,6 +200,47 @@ def test_all_sprite_states_are_transparent_and_crisp(qapp):
     assert total_bytes < 5 * 1024 * 1024, "sprite pack should stay small"
 
 
+def _render_pet_frame(frame, size: int = 160) -> QImage:
+    from classmate.pet_render import SpriteBank, draw_character
+
+    img = QImage(size, size, QImage.Format_ARGB32_Premultiplied)
+    img.fill(Qt.transparent)
+    painter = QPainter(img)
+    draw_character(painter, size, size, frame, SpriteBank())
+    painter.end()
+    return img
+
+
+def test_2p5d_renderer_has_volume_light_and_perspective(qapp):
+    from classmate.pet_animations import PoseFrame
+    from classmate.pet_render import SpriteBank, perspective_transform
+
+    bank = SpriteBank()
+    base = bank.pixmap("idle").toImage().convertToFormat(QImage.Format_RGBA8888)
+    lit = bank.lit("idle").toImage().convertToFormat(QImage.Format_RGBA8888)
+    assert bytes(base.constBits()) != bytes(lit.constBits()), "baked warm/cool light pass should change the sprite"
+    assert bytes(base.constBits())[3::4] == bytes(lit.constBits())[3::4], "lighting must not alter the alpha silhouette"
+    for layer in (bank.rim("idle"), bank.sheen("idle")):
+        assert not layer.isNull()
+        img = layer.toImage().convertToFormat(QImage.Format_RGBA8888)
+        assert max(bytes(img.constBits())[3::4]) > 0
+
+    ident = perspective_transform(0.0, 0.0, 160.0)
+    pt = ident.map(QPointF(12.0, -18.0))
+    assert abs(pt.x() - 12.0) < 1e-4 and abs(pt.y() + 18.0) < 1e-4
+    yaw_t = perspective_transform(30.0, 0.0, 160.0)
+    right = yaw_t.map(QPointF(80.0, 0.0))
+    left = yaw_t.map(QPointF(-80.0, 0.0))
+    assert right.x() < 80.0 and left.x() > -80.0, "perspective must foreshorten the receding side asymmetrically"
+    assert abs(right.x()) < abs(left.x())
+
+    flat = _render_pet_frame(PoseFrame("idle"))
+    turned = _render_pet_frame(PoseFrame("idle", yaw=28.0, pitch=-6.0, glow=0.75))
+    assert bytes(flat.constBits()) != bytes(turned.constBits()), "yaw/pitch/glow must change rendered pixels"
+    alpha = bytes(turned.constBits())[3::4]
+    assert sum(1 for a in alpha if a > 180) > 500
+
+
 def test_pet_paints_every_pose_and_idle_animates(pa):
     pa.pet.show()
     first_bytes, first_image = _rgba_bytes(pa.pet)
@@ -244,7 +285,7 @@ def test_action_menu_and_bubble_are_real(pa):
     assert len(actions) == len(ALL_MENU_KEYS)
     labels = [action.text() for action in actions]
     for label in ("挥挥手", "蹦蹦跳跳", "转个圈圈", "跳个舞", "踢毽子", "抛接小球", "干饭", "看书", "摸摸头"):
-        assert label in labels
+        assert any(label in text for text in labels), f"动作菜单缺少 {label}"
     wave_action = next(action for action in actions if action.data() == "wave")
     wave_action.trigger()
     QApplication.processEvents()
@@ -365,14 +406,64 @@ def test_drag_uses_surprised_pose_and_shaking_pouts(pa):
 
 
 def test_real_qt_click_toggles_card(pa):
+    pa.pet.show()
+    pa.pet._next_idle_at = time.monotonic() + 999.0
     QTest.mouseClick(pa.pet, Qt.LeftButton, pos=QPoint(68, 68))
     QApplication.processEvents()
     assert pa.card.isVisible()
+    assert pa.pet.current_action() == "bounce", "clicking should play an immediate squash-bounce reaction"
+    assert pa.pet.current_frame().pose == "happy"
     payload = json.loads((pa.settings.data_dir / "desktop_state.json").read_text(encoding="utf-8"))
     assert payload["panel_open"] is True
     QTest.mouseClick(pa.pet, Qt.LeftButton, pos=QPoint(68, 68))
     QApplication.processEvents()
     assert not pa.card.isVisible()
+
+
+def test_hover_pointer_creates_tilt_parallax_without_losing_depth_fields(pa):
+    from classmate.pet_animations import PET_SIZES
+
+    pa.pet.show()
+    pa.pet._next_idle_at = time.monotonic() + 999.0
+    pa.pet.set_state("idle")
+    QApplication.processEvents()
+    base = pa.pet.current_frame()
+    pa.pet._hover = True
+    pa.pet._pointer_x = 1.0
+    pa.pet._pointer_y = -0.8
+    for _ in range(12):
+        pa.pet._on_tick()
+    frame = pa.pet.current_frame()
+    assert frame.yaw > base.yaw + 3.0, "hovering on the right should turn the pet toward the pointer"
+    assert frame.pitch > base.pitch + 1.0
+    assert frame.scale_x > base.scale_x and frame.glow > base.glow
+    pa.pet._hover = False
+    pa.pet._pointer_x = 0.0
+    pa.pet._pointer_y = 0.0
+    for _ in range(45):
+        pa.pet._on_tick()
+    assert abs(pa.pet._sway_x) < 0.05 and abs(pa.pet._sway_y) < 0.05
+    assert [px for _label, px in PET_SIZES] == [96, 112, 136, 168]
+    for _label, px in PET_SIZES:
+        pa._set_pet_size(px)
+        QApplication.processEvents()
+        assert pa.pet.width() == px and pa.pet.height() == px
+        saved = json.loads((pa.settings.data_dir / "pet_ui.json").read_text(encoding="utf-8"))
+        assert saved["size"] == px
+    pa._set_pet_size(136)
+
+
+def test_action_menu_has_group_headers_and_emoji(pa):
+    menu = QMenu()
+    actions = pa._populate_action_menu(menu)
+    headers = [a for a in menu.actions() if not a.isSeparator() and not a.isEnabled()]
+    assert len(headers) == 3
+    assert [h.text() for h in headers] == ["✨ 活力", "🍊 陪伴", "💭 小情绪"]
+    assert len(actions) == len(ALL_MENU_KEYS)
+    for action in actions:
+        key = action.data()
+        assert ACTIONS[key].emoji in action.text()
+        assert ACTIONS[key].label in action.text()
 
 
 def test_drag_moves_pet_saves_position_without_opening_card(pa):

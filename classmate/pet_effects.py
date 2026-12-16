@@ -255,6 +255,26 @@ def _draw_anger(painter: QPainter, w: float, h: float, t: float, _duration: floa
     painter.restore()
 
 
+def _draw_burst(painter: QPainter, w: float, h: float, t: float, duration: float) -> None:
+    p = max(0.0, min(1.0, t / max(0.15, duration)))
+    ease = 1.0 - (1.0 - p) ** 3
+    cx, cy = w * 0.5, h * 0.50
+    radius = w * (0.10 + 0.30 * ease)
+    painter.setBrush(Qt.NoBrush)
+    pen = QPen(_with_alpha(CORAL, (1.0 - p) * 0.75), max(1.2, w * 0.010))
+    painter.setPen(pen)
+    painter.drawEllipse(QPointF(cx, cy), radius, radius)
+    painter.setPen(Qt.NoPen)
+    for i in range(6):
+        angle = -math.pi / 2 + i * math.tau / 6 + 0.25
+        dist = radius * (0.92 + 0.08 * math.sin(i * 1.7))
+        x = cx + math.cos(angle) * dist
+        y = cy + math.sin(angle) * dist * 0.86
+        color = (GOLD, CORAL, TEAL)[i % 3]
+        painter.setBrush(_with_alpha(color, (1.0 - p) * 0.95))
+        painter.drawPath(_star_path(x, y, w * (0.020 + 0.012 * (1.0 - p))))
+
+
 _EFFECTS = {
     "sparkles": _draw_sparkles,
     "stars": _draw_stars,
@@ -268,6 +288,7 @@ _EFFECTS = {
     "dots": _draw_dots,
     "rings": _draw_rings,
     "anger": _draw_anger,
+    "burst": _draw_burst,
 }
 
 

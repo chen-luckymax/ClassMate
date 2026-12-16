@@ -31,7 +31,12 @@ POSES: tuple[str, ...] = (
     "icecream",
 )
 SPRITE_FILES: dict[str, str] = {pose: f"xiaoye_{pose}.png" for pose in POSES}
-PET_SIZES: list[tuple[str, int]] = [("小", 112), ("中", 136), ("大", 168)]
+PET_SIZES: list[tuple[str, int]] = [
+    ("迷你", 96),
+    ("小", 112),
+    ("标准", 136),
+    ("大", 168),
+]
 
 
 @dataclass(frozen=True)
@@ -44,6 +49,9 @@ class PoseFrame:
     dy: float = 0.0
     mirror: bool = False
     shadow: float = 1.0
+    yaw: float = 0.0       # degrees around vertical axis (2.5D perspective turn)
+    pitch: float = 0.0     # degrees around horizontal axis (subtle 2.5D nod)
+    glow: float = 0.0      # 0..1 rim-light / specular highlight pulse
 
 
 @dataclass(frozen=True)
@@ -59,6 +67,7 @@ class ActionSpec:
     weight: float = 1.0
     loop: bool = False
     menu: bool = True
+    emoji: str = ""
 
 
 _DEFAULT = {
@@ -69,6 +78,9 @@ _DEFAULT = {
     "dy": 0.0,
     "mirror": False,
     "shadow": 1.0,
+    "yaw": 0.0,
+    "pitch": 0.0,
+    "glow": 0.35,
 }
 
 
@@ -81,12 +93,17 @@ def _p(**overrides) -> dict:
 def _breathe(spec: ActionSpec, t: float, p: float) -> dict:
     s = math.sin(math.tau * t / 3.2)
     s2 = math.sin(math.tau * t / 5.2)
+    s3 = math.sin(math.tau * (t + 0.7) / 4.1)
     return _p(
-        scale_x=1.0 + 0.010 * s,
-        scale_y=1.0 + 0.016 * s,
-        rotation=1.1 * s2,
+        scale_x=1.0 + 0.012 * s - 0.004 * s3,
+        scale_y=1.0 + 0.018 * s,
+        rotation=1.2 * s2 + 0.35 * s3,
+        dx=0.006 * s3,
         dy=0.006 * s,
         shadow=1.0 - 0.06 * s,
+        yaw=2.0 * s3,
+        pitch=0.9 * s2,
+        glow=0.32 + 0.12 * s,
     )
 
 
@@ -94,19 +111,25 @@ def _wave(spec: ActionSpec, t: float, p: float) -> dict:
     phase = math.tau * t / 1.1
     s = math.sin(phase)
     hop = abs(s)
+    settle = math.sin(math.pi * min(1.0, p * 1.15))
     return _p(
-        dx=0.015 * s,
-        dy=-0.035 * hop,
-        rotation=4.5 * s,
-        scale_x=1.0 + 0.015 * hop,
-        scale_y=1.0 + 0.02 * hop,
-        shadow=1.0 - 0.12 * hop,
+        dx=0.018 * s,
+        dy=-0.042 * hop * settle,
+        rotation=4.8 * s,
+        scale_x=1.0 + 0.016 * hop,
+        scale_y=1.0 + 0.022 * hop,
+        shadow=1.0 - 0.14 * hop,
+        yaw=8.0 * s,
+        pitch=2.6 * hop,
+        glow=0.55 + 0.3 * hop,
     )
 
 
 def _bounce_motion(spec: ActionSpec, t: float, p: float, *, hops: int, amp: float, tilt: float, squash: bool) -> dict:
     hp = (t / spec.duration * hops) % 1.0
     h = math.sin(math.pi * hp)
+    # ease the landing: slight anticipation squash and a follow-through overshoot
+    eased = math.sin(math.pi * hp) ** 0.85
     idx = int(t / spec.duration * hops) % 2
     sq = 0.0
     if squash:
@@ -115,11 +138,14 @@ def _bounce_motion(spec: ActionSpec, t: float, p: float, *, hops: int, amp: floa
         elif hp > 0.88:
             sq = max(0.0, (hp - 0.88) / 0.12)
     return _p(
-        dy=-amp * h + 0.01 * sq,
-        rotation=(tilt if idx == 0 else -tilt) * h,
-        scale_x=1.0 + 0.03 * h + (0.05 * sq if squash else 0.0),
-        scale_y=1.0 + 0.05 * h - (0.06 * sq if squash else 0.0),
-        shadow=1.0 - 0.35 * h,
+        dy=-amp * eased + 0.012 * sq,
+        rotation=(tilt if idx == 0 else -tilt) * hp,
+        scale_x=1.0 + 0.035 * h + (0.060 * sq if squash else 0.0),
+        scale_y=1.0 + 0.052 * h - (0.075 * sq if squash else 0.0),
+        shadow=1.0 - 0.38 * h,
+        yaw=(7.0 if idx == 0 else -7.0) * math.sin(math.pi * hp),
+        pitch=3.5 * h,
+        glow=0.42 + 0.45 * h,
     )
 
 
@@ -133,15 +159,23 @@ def _jump(spec: ActionSpec, t: float, p: float) -> dict:
 
 def _spin(spec: ActionSpec, t: float, p: float) -> dict:
     angle = math.tau * p
-    cx = math.cos(angle)
+    sn = math.sin(angle)
+    cs = math.cos(angle)
     lift = math.sin(math.pi * p)
+    side = abs(sn)
+    # 2.5D spin: turn in perspective and mirror at the side, instead of
+    # collapsing the card to a paper-thin sliver like the old flip did.
     return _p(
-        mirror=cx < 0,
-        scale_x=max(0.18, abs(cx)),
-        scale_y=1.0 + 0.02 * lift,
-        rotation=3.0 * lift,
-        dy=-0.10 * lift,
-        shadow=1.0 - 0.25 * lift,
+        mirror=cs < -1e-6,
+        dx=0.016 * sn,
+        scale_x=1.0 - 0.16 * side,
+        scale_y=1.0 + 0.040 * lift,
+        rotation=4.5 * lift + 3.5 * sn,
+        dy=-0.105 * lift,
+        shadow=1.0 - 0.30 * lift,
+        yaw=34.0 * sn,
+        pitch=5.5 * lift,
+        glow=0.62 + 0.34 * lift,
     )
 
 
@@ -149,14 +183,18 @@ def _dance(spec: ActionSpec, t: float, p: float) -> dict:
     phase = math.tau * (t / spec.duration) * 3.0
     s = math.sin(phase)
     bounce = abs(s)
+    settle = math.sin(math.pi * p) ** 0.5
     return _p(
-        dx=0.055 * s,
-        dy=-0.06 * bounce,
-        rotation=9.0 * s,
+        dx=0.058 * s * settle,
+        dy=-0.068 * bounce,
+        rotation=9.5 * s,
         mirror=s < 0,
-        scale_x=1.0 + 0.015 * bounce,
-        scale_y=1.0 - 0.02 * math.cos(2.0 * phase),
-        shadow=1.0 - 0.25 * bounce,
+        scale_x=1.0 + 0.018 * bounce,
+        scale_y=1.0 - 0.024 * math.cos(2.0 * phase),
+        shadow=1.0 - 0.28 * bounce,
+        yaw=16.0 * s,
+        pitch=4.0 * math.cos(2.0 * phase),
+        glow=0.5 + 0.35 * bounce,
     )
 
 
@@ -164,13 +202,16 @@ def _wiggle(spec: ActionSpec, t: float, p: float) -> dict:
     phase = math.tau * (t / spec.duration) * 4.0
     s = math.sin(phase)
     return _p(
-        dx=0.038 * s,
-        dy=-0.01 * abs(s),
-        rotation=7.0 * s,
+        dx=0.040 * s,
+        dy=-0.012 * abs(s),
+        rotation=7.2 * s,
         mirror=s < 0,
-        scale_x=1.0 + 0.015 * math.sin(2.0 * phase),
-        scale_y=1.0 - 0.012 * math.sin(2.0 * phase),
-        shadow=1.0 - 0.06 * abs(s),
+        scale_x=1.0 + 0.018 * math.sin(2.0 * phase),
+        scale_y=1.0 - 0.014 * math.sin(2.0 * phase),
+        shadow=1.0 - 0.07 * abs(s),
+        yaw=12.0 * s,
+        pitch=2.0 * math.sin(2.0 * phase),
+        glow=0.48 + 0.16 * abs(s),
     )
 
 
@@ -178,16 +219,19 @@ def _kick(spec: ActionSpec, t: float, p: float) -> dict:
     cyc = t / (spec.duration / 2.0)
     idx = int(cyc) % 2
     hp = cyc % 1.0
-    k = math.sin(math.pi * hp)
+    k = math.sin(math.pi * hp) ** 0.9
     sign = -1.0 if idx == 0 else 1.0
     return _p(
         mirror=idx == 1,
-        dx=0.02 * sign * k,
-        dy=-0.045 * k,
-        rotation=5.0 * sign * k,
-        scale_x=1.0 + 0.02 * k,
-        scale_y=1.0 + 0.015 * k,
-        shadow=1.0 - 0.15 * k,
+        dx=0.022 * sign * k,
+        dy=-0.050 * k,
+        rotation=5.2 * sign * k,
+        scale_x=1.0 + 0.022 * k,
+        scale_y=1.0 + 0.016 * k,
+        shadow=1.0 - 0.16 * k,
+        yaw=11.0 * sign * k,
+        pitch=4.0 * k,
+        glow=0.5 + 0.28 * k,
     )
 
 
@@ -198,46 +242,59 @@ def _ball(spec: ActionSpec, t: float, p: float) -> dict:
     s = math.sin(math.tau * hp)
     catch = max(0.0, 1.0 - min(hp, 1.0 - hp) / 0.12)
     return _p(
-        dx=0.025 * s,
-        dy=-0.05 * up + 0.01 * catch,
-        rotation=3.0 * s,
-        scale_x=1.0 + 0.02 * up + 0.04 * catch,
-        scale_y=1.0 + 0.02 * up - 0.05 * catch,
-        shadow=1.0 - 0.2 * up,
+        dx=0.028 * s,
+        dy=-0.056 * up + 0.012 * catch,
+        rotation=3.4 * s,
+        scale_x=1.0 + 0.024 * up + 0.052 * catch,
+        scale_y=1.0 + 0.024 * up - 0.062 * catch,
+        shadow=1.0 - 0.24 * up,
+        yaw=7.0 * s,
+        pitch=6.0 * up,
+        glow=0.5 + 0.3 * up,
     )
 
 
 def _stretch(spec: ActionSpec, t: float, p: float) -> dict:
-    s = math.sin(math.pi * p)
+    s = math.sin(math.pi * p) ** 0.85
     return _p(
-        scale_x=1.0 - 0.04 * s,
-        scale_y=1.0 + 0.085 * s,
-        dy=-0.03 * s,
-        rotation=2.5 * math.sin(math.tau * p),
-        shadow=1.0 - 0.1 * s,
+        scale_x=1.0 - 0.045 * s,
+        scale_y=1.0 + 0.095 * s,
+        dy=-0.034 * s,
+        rotation=2.8 * math.sin(math.tau * p),
+        shadow=1.0 - 0.11 * s,
+        yaw=-4.0 * s,
+        pitch=-5.0 * s,
+        glow=0.45 + 0.35 * s,
     )
 
 
 def _yawn(spec: ActionSpec, t: float, p: float) -> dict:
-    s = math.sin(math.pi * p)
+    s = math.sin(math.pi * p) ** 0.85
     return _p(
-        scale_x=1.0 + 0.015 * math.sin(math.tau * p),
-        scale_y=1.0 + 0.055 * s,
+        scale_x=1.0 + 0.016 * math.sin(math.tau * p),
+        scale_y=1.0 + 0.062 * s,
         dx=0.018 * math.sin(math.tau * p),
-        dy=-0.035 * s,
-        rotation=4.0 * math.sin(math.tau * p),
-        shadow=1.0 - 0.1 * s,
+        dy=-0.038 * s,
+        rotation=4.2 * math.sin(math.tau * p),
+        shadow=1.0 - 0.11 * s,
+        yaw=5.0 * math.sin(math.tau * p),
+        pitch=-4.0 * s,
+        glow=0.38 + 0.22 * s,
     )
 
 
 def _sleep(spec: ActionSpec, t: float, p: float) -> dict:
     s = math.sin(math.tau * t / 3.4)
+    s2 = math.sin(math.tau * t / 6.0)
     return _p(
-        scale_x=1.0 + 0.016 * s,
-        scale_y=1.0 + 0.035 * s,
-        dy=0.014 * s,
-        rotation=2.8 * math.sin(math.tau * t / 6.0),
-        shadow=1.0 - 0.06 * s,
+        scale_x=1.0 + 0.018 * s,
+        scale_y=1.0 + 0.040 * s,
+        dy=0.015 * s,
+        rotation=2.8 * s2,
+        shadow=1.0 - 0.07 * s,
+        yaw=3.0 * s2,
+        pitch=1.8 * s,
+        glow=0.25 + 0.08 * s,
     )
 
 
@@ -245,11 +302,14 @@ def _eat(spec: ActionSpec, t: float, p: float) -> dict:
     chew = abs(math.sin(math.tau * (t / spec.duration) * 4.0))
     pulse = math.sin(math.tau * p)
     return _p(
-        scale_x=1.0 + 0.018 * chew,
-        scale_y=1.0 - 0.04 * chew,
-        dy=0.012 * chew - 0.018 * abs(pulse),
-        rotation=3.5 * pulse,
-        shadow=1.0 - 0.04 * chew,
+        scale_x=1.0 + 0.020 * chew,
+        scale_y=1.0 - 0.045 * chew,
+        dy=0.012 * chew - 0.020 * abs(pulse),
+        rotation=3.6 * pulse,
+        shadow=1.0 - 0.045 * chew,
+        yaw=5.0 * pulse,
+        pitch=4.5 * chew,
+        glow=0.46 + 0.2 * chew,
     )
 
 
@@ -258,11 +318,14 @@ def _icecream(spec: ActionSpec, t: float, p: float) -> dict:
     pulse = 0.5 - 0.5 * math.cos(phase)
     s = math.sin(phase)
     return _p(
-        dy=-0.025 * pulse,
-        rotation=4.5 * s,
-        scale_x=1.0 + 0.015 * pulse,
-        scale_y=1.0 + 0.02 * pulse,
-        shadow=1.0 - 0.08 * pulse,
+        dy=-0.028 * pulse,
+        rotation=4.8 * s,
+        scale_x=1.0 + 0.016 * pulse,
+        scale_y=1.0 + 0.022 * pulse,
+        shadow=1.0 - 0.09 * pulse,
+        yaw=7.0 * s,
+        pitch=2.5 * pulse,
+        glow=0.52 + 0.25 * pulse,
     )
 
 
@@ -270,12 +333,15 @@ def _read(spec: ActionSpec, t: float, p: float) -> dict:
     s = math.sin(math.tau * t / 2.4)
     s2 = math.sin(math.tau * t / 3.8)
     return _p(
-        rotation=4.0 * s,
+        rotation=4.2 * s,
         dx=0.012 * s,
         dy=0.012 * s2,
         scale_x=1.0 + 0.014 * s2,
         scale_y=1.0 + 0.018 * s2,
         shadow=1.0 - 0.05 * abs(s2),
+        yaw=6.0 * s,
+        pitch=-2.4 * s2,
+        glow=0.35 + 0.15 * abs(s),
     )
 
 
@@ -283,24 +349,30 @@ def _shy(spec: ActionSpec, t: float, p: float) -> dict:
     s = math.sin(math.tau * t * 1.8)
     pulse = math.sin(math.pi * p)
     return _p(
-        dx=0.035 * s * (1.0 - 0.5 * p),
-        rotation=5.5 * math.sin(math.tau * t * 1.4),
-        scale_x=1.0 + 0.015 * pulse,
-        scale_y=1.0 - 0.035 * pulse,
+        dx=0.038 * s * (1.0 - 0.5 * p),
+        rotation=5.8 * math.sin(math.tau * t * 1.4),
+        scale_x=1.0 + 0.016 * pulse,
+        scale_y=1.0 - 0.040 * pulse,
         shadow=1.0 - 0.1 * pulse,
+        yaw=10.0 * s * (1.0 - 0.4 * p),
+        pitch=3.2 * pulse,
+        glow=0.55 + 0.25 * pulse,
     )
 
 
 def _pout(spec: ActionSpec, t: float, p: float) -> dict:
     hp = (t / (spec.duration / 2.0)) % 1.0
-    k = abs(math.sin(math.pi * hp))
+    k = abs(math.sin(math.pi * hp)) ** 0.85
     return _p(
         dx=0.02 * math.sin(math.tau * t * 1.4),
-        dy=-0.04 * k,
-        scale_x=1.0 + 0.05 * k,
-        scale_y=1.0 - 0.035 * k,
-        rotation=4.5 * math.sin(math.tau * t * 1.4),
+        dy=-0.045 * k,
+        scale_x=1.0 + 0.055 * k,
+        scale_y=1.0 - 0.038 * k,
+        rotation=4.8 * math.sin(math.tau * t * 1.4),
         shadow=1.0 - 0.12 * k,
+        yaw=7.0 * math.sin(math.tau * t * 1.4),
+        pitch=2.8 * k,
+        glow=0.35 + 0.15 * k,
     )
 
 
@@ -308,11 +380,14 @@ def _think(spec: ActionSpec, t: float, p: float) -> dict:
     s = math.sin(math.tau * t / 1.8)
     s2 = math.sin(math.tau * t / 1.3)
     return _p(
-        rotation=3.0 * s,
+        rotation=3.2 * s,
         dy=0.008 * s2,
         scale_x=1.0 + 0.008 * s2,
         scale_y=1.0 + 0.012 * s2,
         shadow=1.0 - 0.04 * abs(s2),
+        yaw=-6.0 * s,
+        pitch=2.5 * s2,
+        glow=0.38 + 0.18 * abs(s),
     )
 
 
@@ -320,10 +395,13 @@ def _listen(spec: ActionSpec, t: float, p: float) -> dict:
     s = math.sin(math.tau * t / 1.5)
     return _p(
         dx=0.02 * s,
-        dy=-0.015 * abs(s),
-        rotation=3.0 * s,
+        dy=-0.016 * abs(s),
+        rotation=3.2 * s,
         scale_y=1.0 + 0.012 * math.sin(math.tau * t / 1.2),
         shadow=1.0 - 0.05 * abs(s),
+        yaw=5.0 * s,
+        pitch=2.2 * math.sin(math.tau * t / 1.2),
+        glow=0.42 + 0.15 * abs(s),
     )
 
 
@@ -334,6 +412,26 @@ def _dangle(spec: ActionSpec, t: float, p: float) -> dict:
         dy=0.01 * s,
         scale_y=1.0 + 0.015 * s,
         shadow=0.7,
+        yaw=7.0 * s,
+        pitch=3.0 * math.sin(math.tau * t * 1.1),
+        glow=0.55,
+    )
+
+
+def _click_bounce(spec: ActionSpec, t: float, p: float) -> dict:
+    """Quick squash - stretch - settle reaction used when the pet is clicked."""
+    squash = math.sin(math.pi * min(1.0, p / 0.30)) if p < 0.30 else 0.0
+    stretch = math.sin(math.pi * (p - 0.30) / 0.55) if 0.30 <= p < 0.85 else 0.0
+    settle = math.sin(math.pi * (p - 0.85) / 0.15) if p >= 0.85 else 0.0
+    return _p(
+        scale_x=1.0 + 0.110 * squash - 0.055 * stretch + 0.024 * settle,
+        scale_y=1.0 - 0.095 * squash + 0.070 * stretch - 0.020 * settle,
+        dy=0.035 * squash - 0.085 * stretch,
+        rotation=2.0 * math.sin(math.tau * p),
+        shadow=1.0 + 0.05 * squash - 0.22 * stretch,
+        yaw=6.0 * math.sin(math.tau * p),
+        pitch=3.0 * squash - 5.0 * stretch,
+        glow=0.55 + 0.12 * squash + 0.30 * stretch,
     )
 
 
@@ -358,6 +456,7 @@ _MOTION_BUILDERS = {
     "think": _think,
     "listen": _listen,
     "dangle": _dangle,
+    "click_bounce": _click_bounce,
 }
 
 
@@ -366,34 +465,53 @@ def _spec(key: str, label: str, pose: str, duration: float, motion: str, **kwarg
 
 
 _ACTION_LIST: tuple[ActionSpec, ...] = (
-    _spec("idle", "待机", "idle", 4.0, "breathe", loop=True, menu=False),
-    _spec("wave", "挥挥手", "wave", 1.5, "wave", effect="sparkles", lines=("嗨～我在呢", "有问题随时点我呀"), in_idle=True, weight=2.0),
-    _spec("happy", "开心", "happy", 2.0, "cheer", effect="sparkles", lines=("太棒啦！", "好开心～"), weight=1.0),
-    _spec("jump", "蹦蹦跳跳", "happy", 1.8, "jump", effect="stars", lines=("好耶！", "蹦跶一下～"), in_idle=True, weight=1.5),
-    _spec("spin", "转个圈圈", "happy", 1.5, "spin", effect="sparkles", lines=("转个圈圈～", "看我的！"), in_idle=True, weight=1.2),
-    _spec("dance", "跳个舞", "dance", 2.4, "dance", effect="notes", lines=("学习间隙，跳个舞！", "啦啦啦～"), in_idle=True, weight=1.2),
-    _spec("wiggle", "扭一扭", "dance", 1.4, "wiggle", effect="notes", lines=("扭一扭～", "活动一下！"), in_idle=True, weight=1.4),
-    _spec("kick", "踢毽子", "kick", 1.8, "kick", effect="shuttle", lines=("看我一脚！", "嘿咻！"), in_idle=True, weight=0.9),
-    _spec("ball", "抛接小球", "ball", 2.2, "ball", effect="ball", lines=("接住小球！", "抛高高～"), in_idle=True, weight=0.9),
-    _spec("stretch", "伸懒腰", "stretch", 2.4, "stretch", effect="sparkles", lines=("伸个懒腰～", "唔——舒服"), in_idle=True, weight=1.8),
-    _spec("yawn", "打哈欠", "yawn", 2.4, "yawn", effect="zzz", lines=("哈欠～有点困了", "困困…"), in_idle=True, weight=1.4),
-    _spec("sleep", "睡一会儿", "sleep", 4.0, "sleep", effect="zzz", lines=("眯一小会儿…", "晚安啦～"), weight=1.0),
-    _spec("eat", "干饭", "eat", 2.4, "eat", effect="crumbs", lines=("干饭时间！", "白米饭最香啦～"), in_idle=True, weight=1.0),
-    _spec("icecream", "吃冰激凌", "icecream", 2.4, "icecream", effect="hearts", lines=("冰激凌最好吃啦！", "甜甜的～"), in_idle=True, weight=0.9),
-    _spec("read", "看书", "read", 2.8, "read", effect="pages", lines=("我陪你一起看书～", "这段我记下啦"), in_idle=True, weight=1.5),
-    _spec("shy", "摸摸头", "shy", 1.6, "shy", effect="hearts", lines=("嘿嘿，别夸我啦…", "再摸一下也可以"), in_idle=True, weight=1.3),
-    _spec("think", "思考", "think", 2.0, "think", effect="dots", lines=("让我想想…", "嗯…让我理一理"), in_idle=True, weight=1.2),
-    _spec("listen", "倾听", "listen", 2.0, "listen", effect="rings", lines=("我在听～", "你说，我听着呢"), weight=1.0),
-    _spec("pout", "生气", "pout", 1.8, "pout", effect="anger", lines=("哼，不理你啦！", "别弄乱我头发啦"), in_idle=True, weight=0.4),
-    _spec("drag", "被拎", "surprised", 1.0, "dangle", menu=False),
+    _spec("idle", "待机", "idle", 4.0, "breathe", loop=True, menu=False, emoji="🌿"),
+    _spec("wave", "挥挥手", "wave", 1.5, "wave", effect="sparkles", emoji="👋",
+          lines=("嗨～我在呢", "有问题随时点我呀", "嗨嗨，看到你啦", "今天也一起加油吧", "挥挥～"), in_idle=True, weight=2.0),
+    _spec("happy", "开心", "happy", 2.0, "cheer", effect="sparkles", emoji="✨",
+          lines=("太棒啦！", "好开心～", "嘿嘿，被夸啦", "今天状态满分！"), weight=1.0),
+    _spec("jump", "蹦蹦跳跳", "happy", 1.8, "jump", effect="stars", emoji="🐰",
+          lines=("好耶！", "蹦跶一下～", "坐久了要活动活动", "跳一跳，精神好", "嘿咻嘿咻～"), in_idle=True, weight=1.5),
+    _spec("spin", "转个圈圈", "happy", 1.5, "spin", effect="sparkles", emoji="🌀",
+          lines=("转个圈圈～", "看我的！", "小裙子转起来啦", "嗖——"), in_idle=True, weight=1.2),
+    _spec("dance", "跳个舞", "dance", 2.4, "dance", effect="notes", emoji="💃",
+          lines=("学习间隙，跳个舞！", "啦啦啦～", "来点音乐吧", "跟我一起晃晃～"), in_idle=True, weight=1.2),
+    _spec("wiggle", "扭一扭", "dance", 1.4, "wiggle", effect="notes", emoji="🎵",
+          lines=("扭一扭～", "活动一下！", "肩颈放松一下", "左扭扭，右扭扭"), in_idle=True, weight=1.4),
+    _spec("kick", "踢毽子", "kick", 1.8, "kick", effect="shuttle", emoji="🪶",
+          lines=("看我一脚！", "嘿咻！", "一、二、三……", "别让毽子掉啦", "我还能踢十个！"), in_idle=True, weight=0.9),
+    _spec("ball", "抛接小球", "ball", 2.2, "ball", effect="ball", emoji="🏐",
+          lines=("接住小球！", "抛高高～", "这次一定接得住", "看准啦！", "嘿，再来一次"), in_idle=True, weight=0.9),
+    _spec("stretch", "伸懒腰", "stretch", 2.4, "stretch", effect="sparkles", emoji="🌤️",
+          lines=("伸个懒腰～", "唔——舒服", "坐直，伸一伸", "呼吸一下新鲜空气", "咔哒，肩膀松啦"), in_idle=True, weight=1.8),
+    _spec("yawn", "打哈欠", "yawn", 2.4, "yawn", effect="zzz", emoji="🥱",
+          lines=("哈欠～有点困了", "困困…", "眼皮打架了", "再坚持一会儿…"), in_idle=True, weight=1.4),
+    _spec("sleep", "睡一会儿", "sleep", 4.0, "sleep", effect="zzz", emoji="😴",
+          lines=("眯一小会儿…", "晚安啦～", "充电中，请稍后", "梦里也要学习吗…"), weight=1.0),
+    _spec("eat", "干饭", "eat", 2.4, "eat", effect="crumbs", emoji="🍚",
+          lines=("干饭时间！", "白米饭最香啦～", "吃饱才有力气学习", "一大口！", "唔姆唔姆～"), in_idle=True, weight=1.0),
+    _spec("icecream", "吃冰激凌", "icecream", 2.4, "icecream", effect="hearts", emoji="🍦",
+          lines=("冰激凌最好吃啦！", "甜甜的～", "夏天就要吃冰激凌", "舔一口，嘿嘿", "第二口留给你"), in_idle=True, weight=0.9),
+    _spec("read", "看书", "read", 2.8, "read", effect="pages", emoji="📖",
+          lines=("我陪你一起看书～", "这段我记下啦", "认真看书中的小页", "这个知识点有点意思", "一起读完这一节吧"), in_idle=True, weight=1.5),
+    _spec("shy", "摸摸头", "shy", 1.6, "shy", effect="hearts", emoji="🌸",
+          lines=("嘿嘿，别夸我啦…", "再摸一下也可以", "有点不好意思…", "头发要被你摸乱啦", "开心～"), in_idle=True, weight=1.3),
+    _spec("think", "思考", "think", 2.0, "think", effect="dots", emoji="💭",
+          lines=("让我想想…", "嗯…让我理一理", "这个问题有点意思", "等等，我快想通了", "再给我三秒钟…"), in_idle=True, weight=1.2),
+    _spec("listen", "倾听", "listen", 2.0, "listen", effect="rings", emoji="👂",
+          lines=("我在听～", "你说，我听着呢", "嗯嗯，然后呢？", "我认真听着呢", "继续说呀"), weight=1.0),
+    _spec("pout", "生气", "pout", 1.8, "pout", effect="anger", emoji="😤",
+          lines=("哼，不理你啦！", "别弄乱我头发啦", "再摇我真的生气啦", "哼！", "要道歉才理你"), in_idle=True, weight=0.4),
+    _spec("drag", "被拎", "surprised", 1.0, "dangle", menu=False, emoji="🫧"),
+    _spec("bounce", "点一下", "happy", 0.55, "click_bounce", effect="burst", menu=False, emoji="💫"),
 )
 
 ACTIONS: dict[str, ActionSpec] = {spec.key: spec for spec in _ACTION_LIST}
 
 MENU_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("活力", ("wave", "jump", "spin", "dance", "wiggle", "kick", "ball")),
-    ("陪伴", ("stretch", "yawn", "eat", "icecream", "read", "shy", "think", "listen")),
-    ("小情绪", ("pout", "sleep")),
+    ("✨ 活力", ("wave", "jump", "spin", "dance", "wiggle", "kick", "ball")),
+    ("🍊 陪伴", ("stretch", "yawn", "eat", "icecream", "read", "shy", "think", "listen")),
+    ("💭 小情绪", ("pout", "sleep")),
 )
 ALL_MENU_KEYS: tuple[str, ...] = tuple(key for _, keys in MENU_GROUPS for key in keys)
 IDLE_ACTION_KEYS: tuple[str, ...] = tuple(spec.key for spec in _ACTION_LIST if spec.in_idle)
@@ -476,6 +594,9 @@ def compute_pose(
             dy=0.012 * math.sin(t * 7.0),
             scale_y=1.0 + 0.02 * math.sin(t * 7.0),
             shadow=0.55,
+            yaw=max(-24.0, min(24.0, drag_vx * 0.032)) + 4.0 * math.sin(t * 5.0),
+            pitch=5.0 * math.sin(t * 7.0),
+            glow=0.58,
         )
     spec = get_action(action_key)
     local_t = t

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import random
 import time
+from dataclasses import replace
 
 from PySide6.QtCore import QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QPainter
@@ -66,12 +67,17 @@ class PetWindow(QWidget):
         self._state_started = time.monotonic()
         self._size = int(size)
         self._hover = False
+        self._pointer_x = 0.0
+        self._pointer_y = 0.0
+        self._sway_x = 0.0
+        self._sway_y = 0.0
         self._drag_active = False
         self._press_global: QPoint | None = None
         self._grab_offset = QPoint()
         self._drag_started = 0.0
         self._drag_last_x = 0
         self._drag_last_t = 0.0
+        self._drag_last_dir = 0
         self._drag_vx = 0.0
         self._drag_flips = 0
         self._active_key: str | None = None
@@ -90,7 +96,7 @@ class PetWindow(QWidget):
         self.setFixedSize(self._size, self._size)
         self.bubble = SpeechBubble(self)
         self._timer = QTimer(self)
-        self._timer.setInterval(33)
+        self._timer.setInterval(20)
         self._timer.timeout.connect(self._on_tick)
         self._timer.start()
         if controller is not None:
@@ -146,6 +152,11 @@ class PetWindow(QWidget):
         return self.active_action()
 
     def _on_tick(self) -> None:
+        # critically-damped-ish easing toward the cursor for haptic hover tilt
+        target_x = self._pointer_x if self._hover and not self._drag_active else 0.0
+        target_y = self._pointer_y if self._hover and not self._drag_active else 0.0
+        self._sway_x += (target_x - self._sway_x) * 0.24
+        self._sway_y += (target_y - self._sway_y) * 0.24
         self._maybe_trigger_idle()
         self.update()
 
@@ -209,15 +220,15 @@ class PetWindow(QWidget):
             frame = compute_pose(key, t, loop=loop)
             duration = spec.duration
         if self._hover and not self._drag_active:
-            frame = type(frame)(
-                pose=frame.pose,
-                scale_x=frame.scale_x * 1.04,
-                scale_y=frame.scale_y * 1.04,
-                rotation=frame.rotation + 1.0,
-                dx=frame.dx,
-                dy=frame.dy - 0.01,
-                mirror=frame.mirror,
-                shadow=frame.shadow,
+            frame = replace(
+                frame,
+                scale_x=frame.scale_x * 1.035,
+                scale_y=frame.scale_y * 1.035,
+                rotation=frame.rotation + self._sway_x * 2.5,
+                dy=frame.dy - 0.012,
+                yaw=frame.yaw + self._sway_x * 8.5,
+                pitch=frame.pitch - self._sway_y * 5.5,
+                glow=min(1.0, frame.glow + 0.16),
             )
         return key, t, duration, frame
 
@@ -245,6 +256,8 @@ class PetWindow(QWidget):
 
     def leaveEvent(self, event) -> None:
         self._hover = False
+        self._pointer_x = 0.0
+        self._pointer_y = 0.0
         self.update()
         super().leaveEvent(event)
 
@@ -255,6 +268,7 @@ class PetWindow(QWidget):
             self._drag_active = False
             self._drag_vx = 0.0
             self._drag_flips = 0
+            self._drag_last_dir = 0
             self.setCursor(Qt.ClosedHandCursor)
             event.accept()
             return
@@ -262,25 +276,40 @@ class PetWindow(QWidget):
 
     def mouseMoveEvent(self, event) -> None:
         if self._press_global is not None and event.buttons() & Qt.LeftButton:
+            pass
+        elif self._hover:
+            w = max(1.0, float(self.width()))
+            h = max(1.0, float(self.height()))
+            self._pointer_x = max(-1.0, min(1.0, (event.position().x() / w - 0.5) * 2.0))
+            self._pointer_y = max(-1.0, min(1.0, (event.position().y() / h - 0.5) * 2.0))
+        if self._press_global is not None and event.buttons() & Qt.LeftButton:
             global_pos = event.globalPosition().toPoint()
             if not self._drag_active and (global_pos - self._press_global).manhattanLength() >= 6:
                 self._drag_active = True
                 self._drag_started = time.monotonic()
                 self._drag_last_t = self._drag_started
                 self._drag_last_x = global_pos.x()
+                self._drag_last_dir = 0
                 self._drag_vx = 0.0
                 self._drag_flips = 0
                 self.bubble.hide_bubble()
             if self._drag_active:
                 now = time.monotonic()
+                step_x = global_pos.x() - self._drag_last_x
                 dt = now - self._drag_last_t
-                if dt >= 0.008:
-                    vx = (global_pos.x() - self._drag_last_x) / dt
-                    if abs(vx) > 40.0 and self._drag_vx * vx < -1.0:
+                # Count raw direction reversals, not smoothed velocity: fast shakes
+                # (and synthetic tests under load) can batch or skip frames and
+                # smoothed velocity would otherwise miss the flips.
+                if abs(step_x) >= 6.0:
+                    direction = 1 if step_x > 0 else -1
+                    if self._drag_last_dir and direction * self._drag_last_dir < 0:
                         self._drag_flips += 1
-                    self._drag_vx = 0.55 * self._drag_vx + 0.45 * vx
+                    self._drag_last_dir = direction
+                    if dt >= 0.001:
+                        vx = max(-2400.0, min(2400.0, step_x / dt))
+                        self._drag_vx = 0.55 * self._drag_vx + 0.45 * vx
+                        self._drag_last_t = now
                     self._drag_last_x = global_pos.x()
-                    self._drag_last_t = now
                 target = global_pos - self._grab_offset
                 self.move(self._clamp_to_screen(target))
                 self.moved.emit(self.pos())
@@ -304,6 +333,7 @@ class PetWindow(QWidget):
                 if flips >= 3:
                     self.play_action("pout", announce=True, line="别摇啦，晕乎乎…")
             else:
+                self.play_action("bounce", announce=False)
                 self.clicked.emit()
             event.accept()
             return

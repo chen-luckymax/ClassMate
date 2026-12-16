@@ -1,11 +1,25 @@
-"""Sprite cache and character painter for the Qt desktop pet."""
+"""2.5D sprite cache and character painter for the Qt desktop pet.
+
+The artwork stays hand-drawn 2D, but each pose gets a cached lighting pass
+(warm key light, cool bounce and highlight band) plus a 1-2px silhouette rim.
+Rendering adds a perspective yaw/pitch homography so hover, spin and drag feel
+like a small physical figurine instead of a flat sticker.
+"""
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QPixmap, QRadialGradient
+from PySide6.QtGui import (
+    QColor,
+    QLinearGradient,
+    QPainter,
+    QPixmap,
+    QRadialGradient,
+    QTransform,
+)
 
 from .pet_animations import ACTIONS, POSE_ACTION_MAP, SPRITE_FILES, PoseFrame, resolve_state_action
 
@@ -18,9 +32,15 @@ class SpriteBank:
     def __init__(self, asset_dir: Path | str = ASSET_DIR) -> None:
         self.asset_dir = Path(asset_dir)
         self._cache: dict[str, QPixmap] = {}
+        self._lit: dict[str, QPixmap] = {}
+        self._rim: dict[str, QPixmap] = {}
+        self._sheen: dict[str, QPixmap] = {}
+
+    def _key(self, pose: str) -> str:
+        return pose if pose in SPRITE_FILES else "idle"
 
     def pixmap(self, pose: str) -> QPixmap:
-        key = pose if pose in SPRITE_FILES else "idle"
+        key = self._key(pose)
         pix = self._cache.get(key)
         if pix is None:
             path = self.asset_dir / SPRITE_FILES[key]
@@ -29,6 +49,86 @@ class SpriteBank:
                 return self.pixmap("idle")
             self._cache[key] = pix
         return pix
+
+    def lit(self, pose: str) -> QPixmap:
+        """Sprite with a subtle baked warm/cool volumetric light pass."""
+        key = self._key(pose)
+        cached = self._lit.get(key)
+        if cached is not None:
+            return cached
+        base = self.pixmap(key)
+        if base.isNull():
+            return base
+        out = QPixmap(base.size())
+        out.fill(Qt.transparent)
+        p = QPainter(out)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.drawPixmap(0, 0, base)
+        p.setCompositionMode(QPainter.CompositionMode_SourceAtop)
+        w, h = float(base.width()), float(base.height())
+        warm = QLinearGradient(0.0, 0.0, w * 0.92, h * 0.88)
+        warm.setColorAt(0.0, QColor(255, 247, 222, 62))
+        warm.setColorAt(0.36, QColor(255, 247, 222, 20))
+        warm.setColorAt(0.68, QColor(255, 247, 222, 0))
+        warm.setColorAt(1.0, QColor(255, 247, 222, 0))
+        p.fillRect(out.rect(), warm)
+        cool = QLinearGradient(w * 0.16, h * 0.12, w, h)
+        cool.setColorAt(0.0, QColor(54, 42, 72, 0))
+        cool.setColorAt(0.55, QColor(54, 42, 72, 0))
+        cool.setColorAt(1.0, QColor(54, 42, 72, 48))
+        p.fillRect(out.rect(), cool)
+        bounce = QLinearGradient(0.0, h, w * 0.45, h * 0.58)
+        bounce.setColorAt(0.0, QColor(255, 202, 148, 26))
+        bounce.setColorAt(1.0, QColor(255, 202, 148, 0))
+        p.fillRect(out.rect(), bounce)
+        p.end()
+        self._lit[key] = out
+        return out
+
+    def rim(self, pose: str) -> QPixmap:
+        """Warm silhouette used as a thin backlight rim behind the sprite."""
+        key = self._key(pose)
+        cached = self._rim.get(key)
+        if cached is not None:
+            return cached
+        base = self.pixmap(key)
+        if base.isNull():
+            return base
+        out = QPixmap(base.size())
+        out.fill(Qt.transparent)
+        p = QPainter(out)
+        p.drawPixmap(0, 0, base)
+        p.setCompositionMode(QPainter.CompositionMode_SourceIn)
+        p.fillRect(out.rect(), QColor(255, 243, 207, 255))
+        p.end()
+        self._rim[key] = out
+        return out
+
+    def sheen(self, pose: str) -> QPixmap:
+        """Soft diagonal specular band clipped to the sprite alpha."""
+        key = self._key(pose)
+        cached = self._sheen.get(key)
+        if cached is not None:
+            return cached
+        base = self.pixmap(key)
+        if base.isNull():
+            return base
+        out = QPixmap(base.size())
+        out.fill(Qt.transparent)
+        w, h = float(base.width()), float(base.height())
+        p = QPainter(out)
+        band = QLinearGradient(0.0, 0.0, w, h * 0.95)
+        band.setColorAt(0.0, QColor(255, 255, 255, 0))
+        band.setColorAt(0.42, QColor(255, 252, 240, 0))
+        band.setColorAt(0.50, QColor(255, 252, 240, 118))
+        band.setColorAt(0.58, QColor(255, 252, 240, 0))
+        band.setColorAt(1.0, QColor(255, 255, 255, 0))
+        p.fillRect(out.rect(), band)
+        p.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+        p.drawPixmap(0, 0, base)
+        p.end()
+        self._sheen[key] = out
+        return out
 
     def preload(self) -> None:
         for pose in SPRITE_FILES:
@@ -64,19 +164,36 @@ def load_sprite(state: str) -> QPixmap:
     return shared_bank().pixmap(pose)
 
 
-def draw_shadow(painter: QPainter, w: float, h: float, strength: float) -> None:
+def draw_shadow(painter: QPainter, w: float, h: float, strength: float, lift: float = 0.0) -> None:
     painter.save()
     painter.setPen(Qt.NoPen)
-    painter.translate(w * 0.5, h * 0.915)
-    painter.scale(1.0, 0.30)
+    lifted = max(0.0, min(1.0, lift))
+    painter.translate(w * 0.5, h * 0.915 + lifted * h * 0.012)
+    painter.scale(1.0 - 0.16 * lifted, 0.30 - 0.05 * lifted)
     grad = QRadialGradient(0.0, 0.0, max(1.0, w * 0.24))
-    alpha = max(0, min(255, int(44 * max(0.0, min(1.0, strength)))))
+    alpha = max(0, min(255, int(46 * max(0.0, min(1.0, strength)))))
     grad.setColorAt(0.0, QColor(74, 52, 35, alpha))
     grad.setColorAt(0.65, QColor(74, 52, 35, int(alpha * 0.35)))
     grad.setColorAt(1.0, QColor(74, 52, 35, 0))
     painter.setBrush(grad)
     painter.drawEllipse(QPointF(0.0, 0.0), w * 0.24, w * 0.24)
     painter.restore()
+
+
+def perspective_transform(yaw_deg: float, pitch_deg: float, w: float) -> QTransform:
+    """Projective homography for a tiny 3D turn around Y/X axes (degrees)."""
+    yaw = math.radians(max(-32.0, min(32.0, yaw_deg)))
+    pitch = math.radians(max(-20.0, min(20.0, pitch_deg)))
+    cy, sy = math.cos(yaw), math.sin(yaw)
+    cp, sp = math.cos(pitch), math.sin(pitch)
+    cam = max(1.0, w * 2.6)
+    # x' = cos(yaw)*x / w ; y' = (sin(yaw)*sin(pitch)*x + cos(pitch)*y) / w
+    # w  = 1 + (sin(yaw)*cos(pitch)/cam)*x - (sin(pitch)/cam)*y
+    return QTransform(
+        cy, sy * sp, sy * cp / cam,
+        0.0, cp, -sp / cam,
+        0.0, 0.0, 1.0,
+    )
 
 
 def draw_character(
@@ -88,15 +205,37 @@ def draw_character(
 ) -> None:
     painter.setRenderHint(QPainter.Antialiasing, True)
     painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
-    draw_shadow(painter, w, h, frame.shadow)
-    pix = bank.pixmap(frame.pose)
-    if pix.isNull():
+    lift = max(0.0, -frame.dy * 2.8)
+    draw_shadow(painter, w, h, frame.shadow, lift=lift)
+    base = bank.pixmap(frame.pose)
+    if base.isNull():
         return
+    pix = bank.lit(frame.pose)
+    rim = bank.rim(frame.pose)
+    sheen = bank.sheen(frame.pose)
+    glow = max(0.0, min(1.0, frame.glow))
     painter.save()
     painter.translate(w * 0.5 + frame.dx * w, h * 0.5 + frame.dy * h)
     painter.rotate(frame.rotation)
     sx = frame.scale_x * (-1.0 if frame.mirror else 1.0)
     painter.scale(sx, frame.scale_y)
+    if abs(frame.yaw) > 0.05 or abs(frame.pitch) > 0.05:
+        painter.setTransform(perspective_transform(frame.yaw, frame.pitch, w), True)
+    if glow > 0.02:
+        painter.save()
+        painter.setOpacity(min(0.78, 0.22 + 0.46 * glow))
+        painter.drawPixmap(
+            QRectF(-w * 0.5 - w * 0.012, -h * 0.5 - h * 0.014, w, h),
+            rim,
+            QRectF(rim.rect()),
+        )
+        painter.restore()
     target = QRectF(-w * 0.5, -h * 0.5, w, h)
     painter.drawPixmap(target, pix, QRectF(pix.rect()))
+    if glow > 0.02:
+        painter.save()
+        painter.setOpacity(min(0.52, 0.10 + 0.36 * glow))
+        shift = (frame.yaw / 45.0) * w * 0.08
+        painter.drawPixmap(target.translated(shift, 0.0), sheen, QRectF(sheen.rect()))
+        painter.restore()
     painter.restore()
