@@ -4,7 +4,7 @@ r"""课伴交付前自检：把「用户上次踩过的坑」变成每次都跑�
 1. 全量 pytest
 2. 笔记数据不变量（重复结果/代码截图是否已去重、规范化是否幂等）
 3. 真实网页 E2E（Chrome CDP）：页首回顶、皇冠 favicon、块指示居中、切块不跳底、设置页无 JSON 编辑器
-4. 真实桌面课伴（Windows）：进程/DPI、悬浮球尺寸、真鼠标点击能打开面板、面板清晰度与尺寸、截图留证
+4. 真实桌面课伴（Windows）：进程/DPI、桌宠小页逐像素透明置顶窗口、真动画、真鼠标点击能开关问答卡、问答卡不挡小页且不出屏、全局热键能开关、截图留证
 
 用法：
     .\.venv\Scripts\python.exe scripts\self_check.py
@@ -530,8 +530,10 @@ def _enum_classmate_windows(pid: int) -> list[dict]:
                 wpid = wintypes.DWORD()
                 user32.GetWindowThreadProcessId(hwnd, ctypes.byref(wpid))
                 if int(wpid.value) == int(pid):
+                    exstyle = int(user32.GetWindowLongW(hwnd, -20)) & 0xFFFFFFFF
                     items.append(
                         {
+                            "hwnd": int(hwnd),
                             "title": title,
                             "pid": int(wpid.value),
                             "left": r.left,
@@ -541,6 +543,9 @@ def _enum_classmate_windows(pid: int) -> list[dict]:
                             "w": r.right - r.left,
                             "h": r.bottom - r.top,
                             "visible": bool(user32.IsWindowVisible(hwnd)),
+                            "layered": bool(exstyle & 0x00080000),
+                            "topmost": bool(exstyle & 0x00000008),
+                            "toolwindow": bool(exstyle & 0x00000080),
                         }
                     )
         return True
@@ -585,6 +590,21 @@ def _real_click(x: int, y: int) -> None:
     user32.mouse_event(0x0004, 0, 0, 0, 0)
 
 
+def _tap_hotkey_ctrl_alt_c() -> None:
+    user32 = ctypes.windll.user32
+    user32.keybd_event(0x11, 0, 0, 0)
+    time.sleep(0.05)
+    user32.keybd_event(0x12, 0, 0, 0)
+    time.sleep(0.05)
+    user32.keybd_event(0x43, 0, 0, 0)
+    time.sleep(0.06)
+    user32.keybd_event(0x43, 0, 2, 0)
+    time.sleep(0.03)
+    user32.keybd_event(0x12, 0, 2, 0)
+    time.sleep(0.03)
+    user32.keybd_event(0x11, 0, 2, 0)
+
+
 def _wait_state(state_path: Path, want: bool, timeout: float = 5.0) -> dict | None:
     deadline = time.time() + timeout
     last = None
@@ -612,7 +632,8 @@ def check_desktop(rep: Report) -> None:
         state = json.loads(state_path.read_text(encoding="utf-8"))
         pid = int(state.get("pid") or 0)
         assert pid and _process_alive(pid), f"桌面进程不在：pid={pid}"
-        assert state.get("orb"), "desktop_state 里 orb=false，悬浮球没开"
+        assert state.get("orb"), "desktop_state 里 orb=false，桌宠小页没开"
+        assert state.get("engine") == "pyside6", f"桌面进程还是旧壳子（engine={state.get('engine')}），不是 PySide6 小页桌宠"
         aware = _dpi_awareness(pid)
         assert aware == 2, f"桌面进程 DPI awareness={aware}，应为 2（否则 125% 缩放下会发糊）"
         screen = ImageGrab.grab()
@@ -620,9 +641,15 @@ def check_desktop(rep: Report) -> None:
 
         wins = [w for w in _enum_classmate_windows(pid) if w["visible"] and w["title"] == "课伴"]
         orbs = [w for w in wins if w["w"] < 300]
-        assert orbs, f"找不到悬浮球窗口：{wins}"
+        assert orbs, f"找不到桌宠小页窗口：{wins}"
         orb = max(orbs, key=lambda w: w["w"])
-        assert orb["w"] >= 72 and orb["h"] >= 72, f"悬浮球太小或没按 DPI 放大：{orb['w']}x{orb['h']}"
+        assert orb["w"] >= 72 and orb["h"] >= 72, f"桌宠太小或没按 DPI 放大：{orb['w']}x{orb['h']}"
+        assert orb["layered"] and orb["topmost"] and orb["toolwindow"], (
+            f"桌宠窗口不是逐像素透明/置顶工具窗：{ {k: orb.get(k) for k in ('layered', 'topmost', 'toolwindow')} }"
+        )
+        assert orb["left"] >= 0 and orb["top"] >= 0 and orb["right"] <= screen.width and orb["bottom"] <= screen.height, (
+            f"桌宠跑到屏幕外了：{orb}"
+        )
 
         # 真鼠标点悬浮球：面板必须打开；再点能收起；最后回到初始状态
         initial_open = bool(state.get("panel_open"))
@@ -638,7 +665,7 @@ def check_desktop(rep: Report) -> None:
         assert state.get("run_id"), f"打开面板后没有接上任何课程：{state}"
         assert state.get("match_source") in {"auto", "recent", "manual"}, f"match_source 异常：{state.get('match_source')}"
 
-        # 大肥鱼悬浮球必须在真屏上显示且持续播放动画（截图两帧有可见像素变化）。
+        # 桌宠小页必须在真屏上显示且持续播放动画（截图两帧有可见像素变化）。
         from PIL import ImageChops
 
         orb_box = (orb["left"], orb["top"], orb["right"], orb["bottom"])
@@ -648,7 +675,7 @@ def check_desktop(rep: Report) -> None:
         diff = ImageChops.difference(orb_first, orb_second)
         getter = getattr(diff, "get_flattened_data", diff.getdata)
         changed = sum(1 for pixel in getter() if max(pixel) > 18)
-        assert changed > 25, f"悬浮球没有在播放动画（变化像素仅 {changed}）"
+        assert changed > 25, f"桌宠小页没有在播放动画（变化像素仅 {changed}）"
         orb_first.save(OUT_DIR / "desktop-orb.png")
 
         panel = None
@@ -659,8 +686,20 @@ def check_desktop(rep: Report) -> None:
             if panels:
                 panel = max(panels, key=lambda w: w["w"] * w["h"])
                 break
-        assert panel, f"panel_open=true 但找不到可见面板窗口：{wins}"
-        assert panel["w"] >= 500 and panel["h"] >= 700, f"面板物理尺寸偏小（可能未按 DPI 放大）：{panel['w']}x{panel['h']}"
+        assert panel, f"panel_open=true 但找不到可见问答卡窗口：{wins}"
+        assert panel["w"] >= 500 and panel["h"] >= 700, f"问答卡物理尺寸偏小（可能未按 DPI 放大）：{panel['w']}x{panel['h']}"
+        assert panel["layered"] and panel["topmost"] and panel["toolwindow"], "问答卡不是逐像素透明/置顶工具窗"
+        assert panel["left"] >= 0 and panel["top"] >= 0 and panel["right"] <= screen.width and panel["bottom"] <= screen.height, (
+            f"问答卡跑出屏幕了：{panel}"
+        )
+        orb_cx = orb["left"] + orb["w"] // 2
+        orb_cy = orb["top"] + orb["h"] // 2
+        assert not (
+            panel["left"] <= orb_cx <= panel["right"] and panel["top"] <= orb_cy <= panel["bottom"]
+        ), "问答卡挡住了小页中心，用户会点不到桌宠"
+        assert panel["right"] <= orb["left"] or panel["left"] >= orb["right"] or panel["bottom"] <= orb["top"] or panel["top"] >= orb["bottom"], (
+            "问答卡和小页窗口重叠，拖拽或点击会互相遮挡"
+        )
 
         shot = ImageGrab.grab()
         shot.save(OUT_DIR / "desktop.png")
@@ -669,13 +708,24 @@ def check_desktop(rep: Report) -> None:
         gray = crop.convert("L")
         sample = [gray.getpixel((x, y)) for x in range(0, gray.width, 6) for y in range(0, gray.height, 6)]
         spread = statistics.pstdev(sample)
-        assert spread > 12, f"面板截图几乎一片纯色（std={spread:.1f}），可能没画出来"
+        assert spread > 12, f"问答卡截图几乎一片纯色（std={spread:.1f}），可能没画出来"
 
         # 验证点击可以收起
         orb_now = next((w for w in wins if w["title"] == "课伴" and w["w"] < 300), orb)
         _real_click(orb_now["left"] + orb_now["w"] // 2, orb_now["top"] + orb_now["h"] // 2)
         state = _wait_state(state_path, False)
-        assert state and not state.get("panel_open"), "再点悬浮球面板没有收起"
+        assert state and not state.get("panel_open"), "再点桌宠问答卡没有收起"
+
+        # 全局热键（默认 Ctrl+Alt+C）必须真的能开能关；不是只显示在提示里。
+        hotkey_note = " · 热键未测"
+        if str(state.get("hotkey") or "").lower() == "ctrl+alt+c" and not state.get("hotkey_error"):
+            _tap_hotkey_ctrl_alt_c()
+            hot_state = _wait_state(state_path, True, timeout=3.0)
+            assert hot_state and hot_state.get("panel_open"), "按 Ctrl+Alt+C 没有打开问答卡（热键没生效）"
+            _tap_hotkey_ctrl_alt_c()
+            hot_state = _wait_state(state_path, False, timeout=3.0)
+            assert hot_state and not hot_state.get("panel_open"), "再按 Ctrl+Alt+C 没有收起问答卡"
+            hotkey_note = " · 热键能开能关"
 
         # 恢复到自检开始前的状态
         if initial_open:
@@ -683,14 +733,16 @@ def check_desktop(rep: Report) -> None:
             _wait_state(state_path, True)
 
         rep.add(
-            "桌面课伴实测（DPI/大肥鱼球动画/真点击/清晰面板）",
+            "桌面课伴实测（DPI/小页真透明动画/真点击/热键/清晰问答卡）",
             True,
-            f"pid={pid} awareness=2 · 悬浮球 {orb['w']}x{orb['h']}（动画变化像素 {changed}）"
+            f"pid={pid} awareness=2 · 小页 {orb['w']}x{orb['h']} 逐像素透明+置顶+工具窗"
+            f"（动画变化像素 {changed}）"
             f" · 已接课 {state.get('run_id')}（{state.get('match_source')}）"
-            f" · 面板 {panel['w']}x{panel['h']} · 真点击能开能关 · 截图对比 std={spread:.1f}",
+            f" · 问答卡 {panel['w']}x{panel['h']} 不出屏不挡小页 · 真点击能开能关{hotkey_note}"
+            f" · 截图对比 std={spread:.1f}",
         )
     except Exception as exc:
-        rep.add("桌面课伴实测（DPI/大肥鱼球动画/真点击/清晰面板）", False, f"{type(exc).__name__}: {exc}")
+        rep.add("桌面课伴实测（DPI/小页真透明动画/真点击/热键/清晰问答卡）", False, f"{type(exc).__name__}: {exc}")
 
 
 def main() -> int:

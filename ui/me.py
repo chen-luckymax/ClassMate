@@ -17,7 +17,7 @@ def render() -> None:
     left, right = st.columns([1.35, 1.0], gap="large")
     with left:
         with st.container(border=True):
-            st.markdown("#### 桌面课伴 · 悬浮球")
+            st.markdown("#### 桌面课伴 · 小页")
             panels.desktop_assistant_panel()
         with st.container(border=True):
             st.markdown("#### 我理解的你 · 笔记偏好")

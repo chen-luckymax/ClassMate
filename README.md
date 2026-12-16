@@ -33,7 +33,7 @@
 
 - 桌面助手已经能读前台窗口、浏览器地址栏并匹配已有 run，但它是**猜**：标题/链接对不上、或同一 BV 号的不同分 P 同名时，可能接错。悬浮窗会显示“已接入：…”和匹配理由，接错时可以用“定位”改秒数或回 UI 选 run。
 - 逐段没懂的播放位置来自 `ui_state.json`（点章节、跳转、`?t=` 或桌面悬浮窗的“定位”），`st.video` 不会实时上报播放秒数；浏览器里正在播到第几秒，ClassMate 仍不知道。要精确到秒，先在悬浮窗/左栏填。
-- 桌面助手依赖 Tkinter；`setup.bat` 会优先用 Python 3.12 建 venv。如果旧 venv 是打包运行时自带的 Python（没有 Tcl/Tk），悬浮窗会启动失败，需要 `py -3.12 -m venv .venv` 重建。
+- 桌面课伴依赖 `PySide6-Essentials`（`requirements.txt` 已包含，只装 Qt Core/Gui/Widgets 必要组件）；形象素材是小页 17 张透明立绘 `assets/pet/xiaoye_*.png`（共约 3.66MB），动作库见 `classmate/pet_animations.py`。
 - 当前这台机器没有配置视觉模型。审图默认走“本地 OCR + OpenCV 版面规则 + 可选文本模型看 OCR 证据”，它能工作，但不等于真正的多模态审图。接一个支持 image_url 的视觉模型后，代码会走 VLM 路径。
 - 配图有用率、误杀率、用户满意度必须人工测量。程序只在报告里留出字段，不替你写百分比。
 - 没有真实 B 站账号 cookies 时，公开字幕可能取不到；本次实测走本地 `faster-whisper small` 转写成功。模型第一次使用需要下载，速度取决于网络；默认 `large-v3-turbo` 未单独测整段耗时，下面的速度表测的是 `large-v3` 和 `small`。
@@ -181,23 +181,23 @@ UI 侧栏顶部把“模式”切到**旁听**：不用填链接，点“开始�
 
 `start.bat` 会顺带启动一个独立的小进程；按 `Ctrl+Alt+C` 呼出/收起：
 
+- 桌面课伴「小页」用 PySide6 做成逐像素透明桌宠：原创拟人 Q 版陪读少女（奶油色短发 + 珊瑚橘/青绿书签缎带 + 星形发卡），17 张 512px 透明立绘、20 套动作。右键「动作」可选 17 个动作（挥挥手、蹦蹦跳跳、转个圈圈、跳个舞、扭一扭、踢毽子、抛接小球、伸懒腰、打哈欠、干饭、吃冰激凌、看书、摸摸头、思考、倾听、生气、睡一会儿），带星星/音符/毽子/小球/饭粒/书页/Zzz/爱心等对应小特效和对话气泡；空闲时每 6–11 秒随机挑一个动作待机（约 2/3 概率冒一句气泡），拖起来会变成被拎起来的惊讶姿势并随拖动歪头，左右猛晃三下会鼓脸闹脾气；听语音、思考、答完开心、长时间无操作会打盹也会自动切换。可拖动换位置、右键换大小，托盘同步提供动作入口。旧版 Tk 悬浮窗只保留作兼容兜底。
 - 读当前前台窗口的标题、进程名；浏览器还会通过 Windows UI Automation 读地址栏（`uiautomation`，已写进 Windows 依赖）。
-- 在 `data/videos/*/timeline.json` 里匹配已有 run：BVID 优先，其次链接，其次标题/本地文件名；匹配不上就不硬接。
-- 悬浮窗显示“已接入：课程名 · 上次定位 02:10”，可以直接点“这里没懂”；它只读当前段字幕，补丁写回 `note.md` / Word。
-- 识别到 B 站/YouTube 链接但没有对应笔记时，显示“为这个视频建笔记”，后台跑 `classmate run`，建好后自动接上。
-- 播放秒数不自动上报：用悬浮窗的“定位”填 `02:10` 或 `130`，或先在视频页点章节/“精确到秒”。它记的是最后一次定位，不是浏览器实时的 `currentTime`。
+- 在 `data/videos/*/timeline.json` 里匹配已有 run：BVID 优先，其次链接，其次标题/本地文件名；匹配不上就先接最近一节课，点问答卡右上角「换课」可手动切换或恢复自动跟随。
+- 点小页（或按 `Ctrl+Alt+C`）弹出紧凑问答卡：显示当前课程和跟播时间，可以直接打字、四个快捷提问（这段没懂/举个例子/总结一下/考考我），或按「语音」说一句再点「停止」自动转文字提问。回答里的 `[00:12]` 时间戳可点，会跳到网页对应位置。
+- 识别到 B 站/YouTube 链接但没有对应笔记时，旧版 Tk 悬浮窗仍保留“为这个视频建笔记”的兼容入口。
 
 命令行：
 
 ```powershell
-# 隐藏启动，按 Ctrl+Alt+C 呼出
+# 只显示桌宠小页，不展开问答卡（按 Ctrl+Alt+C 或点小页打开）
 .venv\Scripts\python.exe -m classmate desktop --hidden
 
 # 换热键（默认 ctrl+alt+c）
 .venv\Scripts\python.exe -m classmate desktop --hotkey ctrl+alt+m
 ```
 
-Windows 依赖 `tkinter`（悬浮窗）和 `uiautomation`（地址栏）。`setup.bat` 会优先用 Python 3.12 建 venv，因为打包运行时自带的 Python 常常没有 Tcl/Tk 数据；如果旧 venv 启动悬浮窗失败，`py -3.12 -m venv .venv` 重建后重装依赖。
+Windows 桌面课伴依赖 `PySide6-Essentials`（已在 `requirements.txt`，约 183MB，不再安装带 WebEngine 的 PySide6 全量包）和 `uiautomation`（地址栏）；`start.bat` 优先用 Python 3.12 建 venv。启动时如果 PySide6 不可用会回退旧 Tk 悬浮窗（此时需要 Tcl/Tk）。
 
 ### 空间清理（v0.4）
 
@@ -389,7 +389,16 @@ classmate/
 │   ├── code_runner.py        真实运行笔记里的 Go 例子并附图
 │   ├── orchestrator.py       编排、降级、汇总
 │   ├── api.py                本地 HTTP 接口（路由表分发）
-│   ├── desktop.py            全局热键、悬浮窗、窗口/URL 匹配
+│   ├── desktop.py            旧版 Tk 悬浮窗（课程匹配/状态兼容与兜底）
+│   ├── pet_controller.py     桌宠控制器：跟课、问答、语音、状态落盘
+│   ├── pet_animations.py     动作库与程序化动作曲线（20 套动作，无 Qt 依赖）
+│   ├── pet_render.py         透明立绘缓存与角色绘制
+│   ├── pet_effects.py        动作特效（星星/音符/毽子/小球/饭粒/书页/Zzz 等）
+│   ├── pet_bubble.py         点击穿透的桌宠对话气泡
+│   ├── pet_card.py           紧凑问答卡（提问、语音、换课、时间戳）
+│   ├── pet_window.py         桌宠悬浮窗与交互
+│   ├── pet_app.py            桌宠入口、托盘、动作菜单、热键与命令
+│   ├── desktop_hotkey.py     全局热键解析与监听
 │   ├── profile.py            画像读写 + Go 服务客户端
 │   └── cli.py                命令行
 ├── ui/app.py                 Streamlit 三栏 UI

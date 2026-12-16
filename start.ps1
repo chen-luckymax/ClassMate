@@ -79,9 +79,9 @@ if (-not $streamlitReady) {
 
 $desktop = $null
 if (-not $NoDesktop) {
-    & $python -c "import tkinter" 2>$null
+    & $python -c "import importlib.util, sys; sys.exit(0 if (importlib.util.find_spec('PySide6') or importlib.util.find_spec('tkinter')) else 1)" 2>$null
     if ($LASTEXITCODE -ne 0) {
-        Write-Warning "This Python has no usable Tkinter; desktop assistant skipped. Rebuild .venv with: py -3.12 -m venv .venv"
+        Write-Warning "This Python has neither PySide6 nor Tkinter; desktop pet skipped. Install with: .\.venv\Scripts\pip install -r requirements.txt"
         $NoDesktop = $true
     }
 }
@@ -99,7 +99,7 @@ if (-not $NoDesktop) {
 
 Write-Host ""
 Write-Host "ClassMate is running: http://127.0.0.1:8501"
-Write-Host "Desktop hotkey: Ctrl+Alt+C (floating window)"
+Write-Host "Desktop pet: 小页 (click the pet or press Ctrl+Alt+C to ask)"
 Write-Host "Keep this window open. Close it or run stop.bat to stop all services."
 if (-not $NoBrowser) { Start-Process "http://127.0.0.1:8501" | Out-Null }
 
@@ -113,7 +113,7 @@ try {
     }
     $desktopPidFile = Join-Path $RunDir "desktop.pid"
     if (Test-Path $desktopPidFile) {
-        $pidValue = Get-Content $desktopPidFile -ErrorAction SilentlyContinue
-        if ($pidValue) { Stop-Process -Id ([int]$pidValue) -Force -ErrorAction SilentlyContinue }
+        $pidValue = Get-Content $desktopPidFile -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($pidValue) { & taskkill /PID ([int]$pidValue) /T /F 2>$null | Out-Null }
     }
 }

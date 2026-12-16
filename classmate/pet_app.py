@@ -1,0 +1,472 @@
+"""Entry point and window orchestration for the PySide6 desktop pet."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from PySide6.QtCore import QPoint, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QGuiApplication, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+
+from . import desktop_theme
+from .config import Settings
+from .desktop_hotkey import HotkeyListener
+from .desktop_runs import desktop_command_path, read_desktop_state
+from .pet_animations import ACTIONS, MENU_GROUPS
+from .pet_controller import PetController
+from .pet_window import ASSET_DIR, PET_SIZES, AskCard, PetWindow
+from .utils import atomic_write_json, read_json
+
+
+def make_tray_icon() -> QIcon:
+    """Circular portrait of 小页 (with a drawn fallback if art is missing)."""
+    image = QImage(64, 64, QImage.Format_ARGB32)
+    image.fill(Qt.transparent)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    pix = QPixmap(str(ASSET_DIR / "xiaoye_happy.png"))
+    if not pix.isNull():
+        circle = QPainterPath()
+        circle.addEllipse(QRectF(2.5, 2.5, 59.0, 59.0))
+        painter.save()
+        painter.setClipPath(circle)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor("#FFF3E4"))
+        painter.drawRect(0, 0, 64, 64)
+        source = QRectF(pix.width() * 0.20, 0.0, pix.width() * 0.60, pix.height() * 0.62)
+        painter.drawPixmap(QRectF(0, 0, 64, 64), pix, source)
+        painter.restore()
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(QColor("#CE5B35"), 2.6))
+        painter.drawEllipse(2.5, 2.5, 59.0, 59.0)
+        painter.end()
+        return QIcon(QPixmap.fromImage(image))
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(QColor("#CE5B35"))
+    painter.drawEllipse(3, 3, 58, 58)
+    painter.setBrush(QColor("#FFF7EC"))
+    painter.drawEllipse(12, 12, 40, 40)
+    painter.setBrush(QColor("#2E8B84"))
+    painter.drawRoundedRect(28, 16, 10, 30, 4, 4)
+    painter.setBrush(QColor("#E8A834"))
+    painter.drawEllipse(18, 25, 7, 7)
+    painter.end()
+    return QIcon(QPixmap.fromImage(image))
+
+
+class PetApp:
+    def __init__(self, settings: Settings, *, hotkey_spec: str = "ctrl+alt+c", hidden: bool = False) -> None:
+        self.settings = settings
+        self.app = QApplication.instance() or QApplication(["classmate-pet"])
+        self.app.setQuitOnLastWindowClosed(False)
+        self.ui_path = settings.data_dir / "pet_ui.json"
+        self.ui_state = read_json(self.ui_path, {}) or {}
+        self.controller = PetController(settings, hotkey_spec=hotkey_spec)
+        self.pet = PetWindow(self.controller, size=self._saved_size())
+        self.card = AskCard(self.controller)
+        self.tray: QSystemTrayIcon | None = None
+        self.tray_menu: QMenu | None = None
+        self.hotkey: HotkeyListener | None = None
+        self._hotkey_pending = False
+        self._hotkey_reported = False
+        self._ticks = 0
+        self._last_cmd_key: tuple[Any, str] | None = None
+        self._closed = False
+        self.controller.geometry_provider = self._pet_geometry
+        self.controller.card_geometry_provider = self._card_geometry
+        self.controller.own_hwnds.update(
+            {int(self.pet.winId()), int(self.card.winId()), int(self.pet.bubble.winId())}
+        )
+        self._connect()
+        self._place_pet(self._saved_position())
+        self._build_tray()
+        self._start_hotkey(hotkey_spec)
+        self._pulse_timer = QTimer(self.app)
+        self._pulse_timer.setInterval(120)
+        self._pulse_timer.timeout.connect(self._pulse)
+        self._pulse_timer.start()
+        self.controller.refresh()
+        self.pet.show()
+        if not hidden and bool(read_desktop_state(settings).get("panel_open")):
+            self.show_card()
+        QTimer.singleShot(350, self._report_hotkey_error)
+
+    # -- placement / persistence ---------------------------------------
+
+    def _saved_size(self) -> int:
+        allowed = {px for _, px in PET_SIZES}
+        try:
+            size = int(self.ui_state.get("size") or 136)
+        except (TypeError, ValueError):
+            size = 136
+        return size if size in allowed else 136
+
+    def _saved_position(self) -> QPoint | None:
+        pos = self.ui_state.get("pos") or {}
+        if isinstance(pos, dict) and pos.get("x") is not None and pos.get("y") is not None:
+            try:
+                return QPoint(int(pos["x"]), int(pos["y"]))
+            except (TypeError, ValueError):
+                pass
+        state = read_desktop_state(self.settings)
+        orb_pos = state.get("orb_pos") or {}
+        if isinstance(orb_pos, dict) and orb_pos.get("x") is not None and orb_pos.get("y") is not None:
+            try:
+                return QPoint(int(orb_pos["x"]), int(orb_pos["y"]))
+            except (TypeError, ValueError):
+                pass
+        return None
+
+    def _place_pet(self, pos: QPoint | None) -> None:
+        if pos is None:
+            screen = QGuiApplication.primaryScreen()
+            if screen is not None:
+                area = screen.availableGeometry()
+                pos = QPoint(area.right() - self.pet.width() - 24, area.bottom() - self.pet.height() - 24)
+            else:
+                pos = QPoint(60, 60)
+        self.pet.move(self._clamp_pos(pos, self.pet.width(), self.pet.height()))
+
+    def _clamp_pos(self, pos: QPoint, width: int, height: int) -> QPoint:
+        probe = pos + QPoint(width // 2, height // 2)
+        screen = QGuiApplication.screenAt(probe) or QGuiApplication.primaryScreen()
+        if screen is None:
+            return pos
+        area = screen.availableGeometry()
+        x = min(max(pos.x(), area.left()), max(area.left(), area.right() - width + 1))
+        y = min(max(pos.y(), area.top()), max(area.top(), area.bottom() - height + 1))
+        return QPoint(x, y)
+
+    def _place_card(self) -> None:
+        pet_geo = self.pet.frameGeometry()
+        screen = QGuiApplication.screenAt(pet_geo.center()) or QGuiApplication.primaryScreen()
+        if screen is None:
+            return
+        area = screen.availableGeometry()
+        cw, ch = self.card.width(), self.card.height()
+        gap = 10
+        x = pet_geo.left() - cw - gap
+        if x < area.left() + 6:
+            x = pet_geo.right() + gap
+        if x + cw > area.right() - 6:
+            x = area.right() - cw - 8
+        y = pet_geo.center().y() - ch // 2
+        y = min(max(y, area.top() + 8), max(area.top() + 8, area.bottom() - ch - 8))
+        x = min(max(x, area.left() + 6), max(area.left() + 6, area.right() - cw - 6))
+        self.card.move(int(x), int(y))
+
+    def _on_pet_moved(self, _pos: QPoint) -> None:
+        self._save_ui_state()
+        if self.card.isVisible():
+            self._place_card()
+
+    def _save_ui_state(self) -> None:
+        payload = {
+            "size": self.pet.sprite_size(),
+            "pos": {"x": self.pet.x(), "y": self.pet.y()},
+        }
+        self.ui_state = payload
+        try:
+            atomic_write_json(self.ui_path, payload)
+        except Exception:
+            pass
+
+    def _pet_geometry(self) -> dict[str, int]:
+        geo = self.pet.frameGeometry()
+        return {"x": geo.x(), "y": geo.y(), "w": geo.width(), "h": geo.height()}
+
+    def _card_geometry(self) -> dict[str, int]:
+        if not self.card.isVisible():
+            return {}
+        geo = self.card.frameGeometry()
+        return {"x": geo.x(), "y": geo.y(), "w": geo.width(), "h": geo.height()}
+
+    # -- wiring ---------------------------------------------------------
+
+    def _connect(self) -> None:
+        self.pet.clicked.connect(self.toggle_card)
+        self.pet.menuRequested.connect(self._show_pet_menu)
+        self.pet.moved.connect(self._on_pet_moved)
+        self.pet.hovered.connect(self.controller.touch)
+        self.card.sendRequested.connect(self.controller.ask)
+        self.card.quickRequested.connect(self.controller.ask)
+        self.card.voiceToggled.connect(self.controller.toggle_voice)
+        self.card.openSiteRequested.connect(self.controller.open_site)
+        self.card.hideRequested.connect(self.hide_card)
+        self.card.runMenuRequested.connect(self._show_switch_menu)
+        self.card.timestampClicked.connect(self.controller.open_site)
+        self.controller.answerReady.connect(self._on_answer_ready)
+
+    def _build_tray(self) -> None:
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        tray = QSystemTrayIcon(make_tray_icon(), self.app)
+        tray.setToolTip("课伴 · 小页｜点我问课伴，右键选动作")
+        menu = QMenu()
+        menu.setStyleSheet(self._menu_style())
+        ask_action = menu.addAction("问小页")
+        ask_action.triggered.connect(self.show_card)
+        random_action = menu.addAction("随机动作")
+        random_action.triggered.connect(lambda _checked=False: self.pet.play_random_action())
+        actions_menu = menu.addMenu("动作")
+        self._populate_action_menu(actions_menu)
+        show_action = menu.addAction("显示小页")
+        show_action.triggered.connect(self.show_pet)
+        site_action = menu.addAction("打开网页")
+        site_action.triggered.connect(self.controller.open_site)
+        menu.addSeparator()
+        quit_action = menu.addAction("退出课伴")
+        quit_action.triggered.connect(self.quit)
+        tray.setContextMenu(menu)
+        tray.activated.connect(self._on_tray_activated)
+        tray.show()
+        self.tray = tray
+        self.tray_menu = menu
+
+    def _start_hotkey(self, spec: str) -> None:
+        if not spec:
+            return
+        try:
+            listener = HotkeyListener(self._mark_hotkey, spec=spec)
+            listener.start()
+            self.hotkey = listener
+        except Exception as exc:
+            self.controller.hotkey_error = f"{type(exc).__name__}: {exc}"
+            self.controller._set_status(f"全局热键没注册上：{self.controller.hotkey_error}")
+
+    def _mark_hotkey(self) -> None:
+        self._hotkey_pending = True
+
+    def _report_hotkey_error(self) -> None:
+        if self._hotkey_reported or self.hotkey is None or not self.hotkey.error:
+            return
+        self._hotkey_reported = True
+        self.controller.hotkey_error = self.hotkey.error
+        self.controller._set_status(f"全局热键没注册上：{self.hotkey.error}")
+
+    # -- show / hide ----------------------------------------------------
+
+    def show_pet(self) -> None:
+        self.pet.show()
+        self.pet.raise_()
+
+    def show_card(self) -> None:
+        self.show_pet()
+        self.controller.touch()
+        self._place_card()
+        self.card.show()
+        self.card.raise_()
+        self.card.activateWindow()
+        self.controller.set_ask_open(True)
+
+    def hide_card(self) -> None:
+        self.card.hide()
+        self.controller.set_ask_open(False)
+
+    def toggle_card(self) -> None:
+        if self.card.isVisible():
+            self.hide_card()
+        else:
+            self.show_card()
+
+    def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
+            self.show_card()
+
+    def _on_answer_ready(self, _result: dict[str, Any]) -> None:
+        if not self.card.isVisible():
+            self.pet.say("答好啦，点我看看～", 2400)
+            if self.tray is not None:
+                self.tray.showMessage("课伴", "小页回答好啦，点我看看。", QSystemTrayIcon.Information, 2500)
+
+    # -- menus ----------------------------------------------------------
+
+    def _menu_style(self) -> str:
+        return (
+            "QMenu { background:#FFFBF4; border:1px solid #E8DAC8; padding:6px; border-radius:10px; "
+            "font-family:'Microsoft YaHei'; font-size:12px; color:#3B2E29; }"
+            "QMenu::item { padding:6px 22px 6px 10px; border-radius:6px; }"
+            "QMenu::item:selected { background:#FBE7D8; }"
+            "QMenu::item:disabled { color:#B8AA9C; }"
+            "QMenu::separator { height:1px; background:#EFE2D1; margin:5px 8px; }"
+        )
+
+    def _add_run_actions(self, menu: QMenu, *, include_auto: bool) -> None:
+        auto_mode = not bool(getattr(self.controller, "_manual_run_id", ""))
+        if include_auto:
+            auto_action = menu.addAction("自动跟随当前视频")
+            auto_action.setCheckable(True)
+            auto_action.setChecked(auto_mode)
+            auto_action.triggered.connect(lambda _checked=False: self.controller.use_auto_match())
+            menu.addSeparator()
+        current_id = str(self.controller.run.get("run_id") or "") if self.controller.run else ""
+        runs = self.controller.runs()
+        if not runs:
+            empty = menu.addAction("还没有课程笔记")
+            empty.setEnabled(False)
+            return
+        for run in runs[:12]:
+            title = desktop_theme.brief(str(run.get("title") or run.get("run_id") or "未命名"), 28)
+            action = menu.addAction(title)
+            action.setCheckable(True)
+            action.setChecked(run.get("run_id") == current_id and not auto_mode)
+            action.triggered.connect(
+                lambda _checked=False, chosen=dict(run): self.controller.select_manual(chosen)
+            )
+
+    def _show_switch_menu(self, point: QPoint) -> None:
+        menu = QMenu(self.card)
+        menu.setStyleSheet(self._menu_style())
+        self._add_run_actions(menu, include_auto=True)
+        menu.addSeparator()
+        site_action = menu.addAction("打开网页")
+        site_action.triggered.connect(self.controller.open_site)
+        menu.exec(point)
+
+    def _populate_action_menu(self, menu: QMenu) -> list[Any]:
+        added: list[Any] = []
+        for index, (_group, keys) in enumerate(MENU_GROUPS):
+            if index:
+                menu.addSeparator()
+            for key in keys:
+                spec = ACTIONS[key]
+                action = menu.addAction(spec.label)
+                action.setData(key)
+                if spec.lines:
+                    action.setToolTip(spec.lines[0])
+                action.triggered.connect(lambda _checked=False, k=key: self.pet.play_action(k))
+                added.append(action)
+        return added
+
+    def _show_pet_menu(self, point: QPoint) -> None:
+        menu = QMenu(self.pet)
+        menu.setStyleSheet(self._menu_style())
+        ask_action = menu.addAction("问小页")
+        ask_action.triggered.connect(self.show_card)
+        random_action = menu.addAction("随机动作")
+        random_action.triggered.connect(lambda _checked=False: self.pet.play_random_action())
+        actions_menu = menu.addMenu("动作")
+        self._populate_action_menu(actions_menu)
+        menu.addSeparator()
+        site_action = menu.addAction("打开网页")
+        site_action.triggered.connect(self.controller.open_site)
+        menu.addSeparator()
+        runs_menu = menu.addMenu("换课")
+        self._add_run_actions(runs_menu, include_auto=True)
+        size_menu = menu.addMenu("大小")
+        for label, px in PET_SIZES:
+            action = size_menu.addAction(f"{label} · {px}px")
+            action.setCheckable(True)
+            action.setChecked(self.pet.sprite_size() == px)
+            action.triggered.connect(lambda _checked=False, value=px: self._set_pet_size(value))
+        menu.addSeparator()
+        quit_action = menu.addAction("退出课伴")
+        quit_action.triggered.connect(self.quit)
+        menu.exec(point)
+
+    def _set_pet_size(self, px: int) -> None:
+        area = self.pet.geometry()
+        self.pet.set_size(px)
+        clamped = self._clamp_pos(QPoint(area.x(), area.y()), self.pet.width(), self.pet.height())
+        self.pet.move(clamped)
+        self._save_ui_state()
+        if self.card.isVisible():
+            self._place_card()
+
+    # -- timers / commands ---------------------------------------------
+
+    def _pulse(self) -> None:
+        if self._closed:
+            return
+        if self._hotkey_pending:
+            self._hotkey_pending = False
+            if not self.pet.isVisible():
+                self.show_pet()
+            self.toggle_card()
+        self._ticks += 1
+        if self._ticks % 4 == 0:
+            self._check_command()
+        if self._ticks % 10 == 0:
+            self._report_hotkey_error()
+            self.controller.refresh()
+
+    def _check_command(self) -> None:
+        path = desktop_command_path(self.settings)
+        if not path.exists():
+            return
+        try:
+            cmd = read_json(path, {}) or {}
+            mtime = path.stat().st_mtime
+        except Exception:
+            return
+        if not isinstance(cmd, dict):
+            return
+        action = str(cmd.get("action") or "")
+        ts = cmd.get("ts") or mtime
+        key = (ts, action)
+        if key == self._last_cmd_key:
+            return
+        self._last_cmd_key = key
+        if action == "show":
+            self.show_pet()
+            self.controller.refresh()
+            if cmd.get("open_card"):
+                self.show_card()
+        elif action == "toggle":
+            self.toggle_card()
+        elif action == "hide":
+            self.hide_card()
+        elif action == "quit":
+            self.quit()
+
+    # -- lifecycle ------------------------------------------------------
+
+    def quit(self) -> None:
+        if not self._closed:
+            self._closed = True
+            self._save_ui_state()
+            self.controller.cancel_voice()
+            try:
+                self.controller.set_ask_open(False)
+            except Exception:
+                pass
+            self._pulse_timer.stop()
+            self.pet._timer.stop()
+            self.card.hide()
+            self.pet.hide()
+            if self.tray is not None:
+                self.tray.hide()
+        self.app.quit()
+
+    def shutdown(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._save_ui_state()
+        self.controller.cancel_voice()
+        try:
+            self.controller.set_ask_open(False)
+        except Exception:
+            pass
+        if hasattr(self, "_pulse_timer"):
+            self._pulse_timer.stop()
+        self.pet._timer.stop()
+        self.card.hide()
+        self.pet.hide()
+        if self.tray is not None:
+            self.tray.hide()
+
+    def run(self) -> int:
+        try:
+            return int(self.app.exec())
+        finally:
+            self.shutdown()
+
+
+def run_pet(settings: Settings, *, hotkey_spec: str = "ctrl+alt+c", hidden: bool = False) -> int:
+    desktop_theme.enable_dpi_awareness()
+    app = QApplication.instance() or QApplication(["classmate-pet"])
+    app.setQuitOnLastWindowClosed(False)
+    pet_app = PetApp(settings, hotkey_spec=hotkey_spec, hidden=hidden)
+    return pet_app.run()

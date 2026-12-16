@@ -83,14 +83,19 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     result["checks"]["yt_dlp"] = _check_command(ytdlp + ["--version"], 20)
     result["checks"]["opencv"] = {"ok": importlib.util.find_spec("cv2") is not None, "detail": "OpenCV fallback for frame extraction"}
     result["checks"]["streamlit"] = {"ok": importlib.util.find_spec("streamlit") is not None, "detail": "UI runtime"}
-    try:
-        import tkinter  # noqa: F401
-
+    pyside_ok = importlib.util.find_spec("PySide6") is not None
+    if pyside_ok:
         desktop_ok = True
-        desktop_detail = "tkinter available; global hotkey + floating window"
-    except Exception as exc:
-        desktop_ok = False
-        desktop_detail = f"tkinter unavailable: {type(exc).__name__}: {exc}"
+        desktop_detail = "PySide6 desktop pet; transparent overlay + global hotkey"
+    else:
+        try:
+            import tkinter  # noqa: F401
+
+            desktop_ok = True
+            desktop_detail = "PySide6 missing; tkinter fallback available"
+        except Exception as exc:
+            desktop_ok = False
+            desktop_detail = f"PySide6 missing; tkinter unavailable: {type(exc).__name__}: {exc}"
     if os.name != "nt":
         desktop_ok = False
         desktop_detail += " (desktop assistant is Windows-only)"
@@ -311,10 +316,20 @@ def cmd_profile(args: argparse.Namespace) -> int:
 
 
 def cmd_desktop(args: argparse.Namespace) -> int:
-    from .desktop import run_desktop
-
     settings = Settings.from_env()
-    return run_desktop(settings, hotkey=args.hotkey, hidden=bool(args.hidden))
+    try:
+        from .pet_app import run_pet
+    except Exception as exc:
+        import sys
+
+        print(
+            f"[desktop] PySide6 桌宠不可用，回退旧悬浮窗：{type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        from .desktop import run_desktop
+
+        return run_desktop(settings, hotkey=args.hotkey, hidden=bool(args.hidden))
+    return run_pet(settings, hotkey_spec=args.hotkey, hidden=bool(args.hidden))
 
 
 def cmd_clean(args: argparse.Namespace) -> int:
@@ -394,9 +409,9 @@ def build_parser() -> argparse.ArgumentParser:
     clean.add_argument("--dry-run", action="store_true", help="只报告将释放多少空间，不删")
     clean.add_argument("--json", action="store_true")
     clean.set_defaults(func=cmd_clean)
-    desktop = sub.add_parser("desktop", help="桌面悬浮球 + 课伴面板，自动识别当前视频段落")
+    desktop = sub.add_parser("desktop", help="桌面课伴「小页」：悬浮提问 + 语音输入，自动识别当前视频段落")
     desktop.add_argument("--hotkey", default=os.environ.get("CLASSMATE_HOTKEY", "ctrl+alt+c"), help="默认 ctrl+alt+c")
-    desktop.add_argument("--hidden", action="store_true", help="启动时只显示桌面悬浮球，不展开课伴面板")
+    desktop.add_argument("--hidden", action="store_true", help="启动时只显示桌宠小页，不展开问答卡")
     desktop.set_defaults(func=cmd_desktop)
     lst = sub.add_parser("list", help="列出历史运行")
     lst.set_defaults(func=cmd_list)

@@ -1,0 +1,338 @@
+"""Floating desktop pet window plus compatibility re-exports.
+
+Painting is delegated to :mod:`pet_animations`, :mod:`pet_render` and
+:mod:`pet_effects`; the ask card lives in :mod:`pet_card`.
+"""
+
+from __future__ import annotations
+
+import random
+import time
+
+from PySide6.QtCore import QPoint, Qt, QTimer, Signal
+from PySide6.QtGui import QGuiApplication, QPainter
+from PySide6.QtWidgets import QWidget
+
+from .pet_animations import (
+    ACTIONS,
+    IDLE_ACTION_KEYS,
+    MENU_GROUPS,
+    PET_SIZES,
+    POSES,
+    SPRITE_FILES,
+    choose_idle_action,
+    compute_pose,
+    get_action,
+    is_reactive_state,
+    pick_line,
+    resolve_state_action,
+)
+from .pet_bubble import SpeechBubble
+from .pet_card import AskCard, build_chat_html
+from .pet_controller import PetController
+from .pet_effects import draw_effects
+from .pet_render import ASSET_DIR, SpriteBank, draw_character, load_sprite, shared_bank
+
+__all__ = [
+    "ASSET_DIR",
+    "ACTIONS",
+    "AskCard",
+    "IDLE_ACTION_KEYS",
+    "MENU_GROUPS",
+    "PET_SIZES",
+    "POSES",
+    "PetWindow",
+    "SPRITE_FILES",
+    "build_chat_html",
+    "load_sprite",
+]
+
+
+class PetWindow(QWidget):
+    clicked = Signal()
+    menuRequested = Signal(QPoint)
+    moved = Signal(QPoint)
+    hovered = Signal()
+    actionStarted = Signal(str)
+
+    def __init__(self, controller: PetController | None = None, *, size: int = 136) -> None:
+        super().__init__()
+        self.controller = controller
+        self._bank: SpriteBank = shared_bank()
+        initial_state = controller.pet_state if controller is not None else "idle"
+        self._state = initial_state
+        self._state_action = resolve_state_action(initial_state)
+        self._reactive = is_reactive_state(initial_state)
+        self._state_started = time.monotonic()
+        self._size = int(size)
+        self._hover = False
+        self._drag_active = False
+        self._press_global: QPoint | None = None
+        self._grab_offset = QPoint()
+        self._drag_started = 0.0
+        self._drag_last_x = 0
+        self._drag_last_t = 0.0
+        self._drag_vx = 0.0
+        self._drag_flips = 0
+        self._active_key: str | None = None
+        self._active_start = 0.0
+        self._active_duration = 0.0
+        self._last_idle_key = ""
+        self._rng = random.Random()
+        self._next_idle_at = time.monotonic() + self._rng.uniform(5.0, 8.0)
+        self.setWindowTitle("课伴")
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
+        self.setMouseTracking(True)
+        self.setCursor(Qt.OpenHandCursor)
+        self.setToolTip("点我问课伴 · 拖我换位置 · 右键选动作")
+        self.setFixedSize(self._size, self._size)
+        self.bubble = SpeechBubble(self)
+        self._timer = QTimer(self)
+        self._timer.setInterval(33)
+        self._timer.timeout.connect(self._on_tick)
+        self._timer.start()
+        if controller is not None:
+            controller.stateChanged.connect(self.set_state)
+
+    # -- state / actions ------------------------------------------------
+
+    def set_state(self, state: str) -> None:
+        text = str(state or "idle")
+        self._state = text
+        self._state_action = resolve_state_action(text)
+        self._reactive = is_reactive_state(text)
+        self._state_started = time.monotonic()
+        self._active_key = None
+        self.update()
+
+    def play_action(self, key: str, *, announce: bool = True, line: str | None = None) -> bool:
+        if key not in ACTIONS or key in {"idle", "drag"}:
+            return False
+        spec = ACTIONS[key]
+        now = time.monotonic()
+        self._active_key = key
+        self._active_start = now
+        self._active_duration = spec.duration
+        self._next_idle_at = now + spec.duration + self._rng.uniform(6.0, 11.0)
+        if announce:
+            text = line or pick_line(spec, self._rng) or spec.label
+            self.say(text)
+        self.actionStarted.emit(key)
+        self.update()
+        return True
+
+    def play_random_action(self, *, announce: bool = True) -> str:
+        key = choose_idle_action(self._rng, exclude=self._active_key or self._last_idle_key)
+        self._last_idle_key = key
+        self.play_action(key, announce=announce)
+        return key
+
+    def say(self, text: str, duration_ms: int = 2200) -> None:
+        if str(text or "").strip() and self.isVisible():
+            self.bubble.show_for(text, self.frameGeometry(), duration_ms)
+
+    def active_action(self) -> str:
+        if self._drag_active:
+            return "drag"
+        if self._active_key is not None:
+            if time.monotonic() - self._active_start < self._active_duration:
+                return self._active_key
+            self._active_key = None
+        return self._state_action
+
+    def current_action(self) -> str:
+        return self.active_action()
+
+    def _on_tick(self) -> None:
+        self._maybe_trigger_idle()
+        self.update()
+
+    def _maybe_trigger_idle(self, now: float | None = None) -> str | None:
+        moment = time.monotonic() if now is None else float(now)
+        if self._drag_active or self._active_key is not None:
+            return None
+        if self._state_action != "idle" or self._reactive:
+            return None
+        if moment < self._next_idle_at:
+            return None
+        key = choose_idle_action(self._rng, exclude=self._last_idle_key)
+        self._last_idle_key = key
+        spec = ACTIONS[key]
+        self._active_key = key
+        self._active_start = moment
+        self._active_duration = spec.duration
+        self._next_idle_at = moment + spec.duration + self._rng.uniform(6.0, 11.0)
+        if self._rng.random() < 0.65:
+            line = pick_line(spec, self._rng)
+            if line:
+                self.say(line)
+        self.actionStarted.emit(key)
+        self.update()
+        return key
+
+    def set_size(self, px: int) -> None:
+        center = self.geometry().center()
+        self._size = int(px)
+        self.setFixedSize(self._size, self._size)
+        self.move(center.x() - self._size // 2, center.y() - self._size // 2)
+        if self.bubble.isVisible():
+            self.bubble.reposition(self.frameGeometry())
+        self.update()
+        self.moved.emit(self.pos())
+
+    def sprite_size(self) -> int:
+        return self._size
+
+    # -- sampling / painting -------------------------------------------
+
+    def sample(self, now: float | None = None):
+        moment = time.monotonic() if now is None else float(now)
+        if self._drag_active:
+            t = max(0.0, moment - self._drag_started)
+            frame = compute_pose("drag", t, dragging=True, drag_vx=self._drag_vx)
+            return "drag", t, 1.0, frame
+        if self._active_key is not None and moment - self._active_start < self._active_duration:
+            spec = get_action(self._active_key)
+            t = max(0.0, moment - self._active_start)
+            frame = compute_pose(spec.key, t, loop=False)
+            key = spec.key
+            duration = spec.duration
+        else:
+            if self._active_key is not None:
+                self._active_key = None
+            key = self._state_action
+            spec = get_action(key)
+            t = max(0.0, moment - self._state_started)
+            loop = self._reactive or spec.loop
+            frame = compute_pose(key, t, loop=loop)
+            duration = spec.duration
+        if self._hover and not self._drag_active:
+            frame = type(frame)(
+                pose=frame.pose,
+                scale_x=frame.scale_x * 1.04,
+                scale_y=frame.scale_y * 1.04,
+                rotation=frame.rotation + 1.0,
+                dx=frame.dx,
+                dy=frame.dy - 0.01,
+                mirror=frame.mirror,
+                shadow=frame.shadow,
+            )
+        return key, t, duration, frame
+
+    def current_frame(self, now: float | None = None):
+        return self.sample(now)[3]
+
+    def paintEvent(self, _event) -> None:
+        key, t, duration, frame = self.sample()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        w = float(self.width())
+        h = float(self.height())
+        draw_character(painter, w, h, frame, self._bank)
+        draw_effects(painter, w, h, key, t, duration)
+        painter.end()
+
+    # -- interaction ----------------------------------------------------
+
+    def enterEvent(self, event) -> None:
+        self._hover = True
+        self.hovered.emit()
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hover = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            self._press_global = event.globalPosition().toPoint()
+            self._grab_offset = event.position().toPoint()
+            self._drag_active = False
+            self._drag_vx = 0.0
+            self._drag_flips = 0
+            self.setCursor(Qt.ClosedHandCursor)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._press_global is not None and event.buttons() & Qt.LeftButton:
+            global_pos = event.globalPosition().toPoint()
+            if not self._drag_active and (global_pos - self._press_global).manhattanLength() >= 6:
+                self._drag_active = True
+                self._drag_started = time.monotonic()
+                self._drag_last_t = self._drag_started
+                self._drag_last_x = global_pos.x()
+                self._drag_vx = 0.0
+                self._drag_flips = 0
+                self.bubble.hide_bubble()
+            if self._drag_active:
+                now = time.monotonic()
+                dt = now - self._drag_last_t
+                if dt >= 0.008:
+                    vx = (global_pos.x() - self._drag_last_x) / dt
+                    if abs(vx) > 40.0 and self._drag_vx * vx < -1.0:
+                        self._drag_flips += 1
+                    self._drag_vx = 0.55 * self._drag_vx + 0.45 * vx
+                    self._drag_last_x = global_pos.x()
+                    self._drag_last_t = now
+                target = global_pos - self._grab_offset
+                self.move(self._clamp_to_screen(target))
+                self.moved.emit(self.pos())
+                self.update()
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton and self._press_global is not None:
+            was_drag = self._drag_active
+            flips = self._drag_flips
+            self._press_global = None
+            self._drag_active = False
+            self._drag_vx = 0.0
+            self.setCursor(Qt.OpenHandCursor)
+            self.update()
+            if was_drag:
+                self._next_idle_at = time.monotonic() + self._rng.uniform(6.0, 10.0)
+                self.moved.emit(self.pos())
+                if flips >= 3:
+                    self.play_action("pout", announce=True, line="别摇啦，晕乎乎…")
+            else:
+                self.clicked.emit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def contextMenuEvent(self, event) -> None:
+        event.accept()
+        self.menuRequested.emit(event.globalPos())
+
+    def _clamp_to_screen(self, pos: QPoint) -> QPoint:
+        probe = pos + QPoint(self.width() // 2, self.height() // 2)
+        screen = QGuiApplication.screenAt(probe) or QGuiApplication.primaryScreen()
+        if screen is None:
+            return pos
+        area = screen.availableGeometry()
+        x = min(max(pos.x(), area.left()), max(area.left(), area.right() - self.width() + 1))
+        y = min(max(pos.y(), area.top()), max(area.top(), area.bottom() - self.height() + 1))
+        return QPoint(x, y)
+
+    def moveEvent(self, event) -> None:
+        super().moveEvent(event)
+        if self.bubble.isVisible():
+            self.bubble.reposition(self.frameGeometry())
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self.bubble.isVisible():
+            self.bubble.reposition(self.frameGeometry())
+
+    def hideEvent(self, event) -> None:
+        self.bubble.hide_bubble()
+        super().hideEvent(event)

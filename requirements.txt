@@ -17,3 +17,5 @@ Pygments>=2.18,<3
 # Windows desktop assistant: read the browser address bar so "what am I
 # watching" can match a B站 run even when the tab title is generic.
 uiautomation>=2.0.18; sys_platform == "win32"
+# Desktop pet UI ("小页"): true per-pixel transparent overlay, tray, compact ask card.
+PySide6-Essentials>=6.7,<6.8
