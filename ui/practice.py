@@ -1,22 +1,21 @@
-"""Answering exercises: the card under a note and the cross-course practice page.
+"""Answering exercises: the editor shown inside the note block that contains one.
 
-Both use the same editor, so a learner who learned the card already knows the
-page. Submission goes through ``TaskService`` — the same path the HTTP API
-uses — so nothing here duplicates grading logic.
+Submission goes through ``TaskService`` — the same path the HTTP API uses — so
+nothing here duplicates grading logic. There is no second copy of the exercise
+under the note or behind a separate tab: the question text and its editor live
+in the same block.
 """
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 import streamlit as st
 
-from classmate.archive import Archive
-from classmate.exercises import ExerciseStarter, extract_exercises, question_for_display
+from classmate.exercises import ExerciseStarter, question_for_display
 from classmate.practice_text import history_label, result_view, statement_guide
 
-from .context import list_runs, service, settings
+from .context import service
 
 
 def _render_grade_result(result: dict[str, Any]) -> None:
@@ -109,77 +108,15 @@ def _render_editor(run_id: str, exercises: list[ExerciseStarter], scope: str, sh
     _render_history(service().exercise_history(exercise.key))
 
 
-def render_card(run_id: str, note_path: Path) -> None:
-    """The answer card right under a note. Never hidden behind a collapsed panel:
-    a learner who cannot find the button simply does not practise."""
-    try:
-        markdown = note_path.read_text(encoding="utf-8")
-    except OSError:
-        return
-    exercises = extract_exercises(markdown)
+def render_inline(run_id: str, exercises: list[ExerciseStarter], scope: str) -> None:
+    """Render the editor right inside the note block that holds the exercise.
+
+    ``scope`` names the block, so state keys stay unique if a note has several
+    exercises. The question text is already in the block above, so the editor
+    starts with the starter code and a clear submit button.
+    """
     if not exercises:
         return
-    with st.container(border=True, key="practice-card"):
-        st.markdown("#### 动手练习")
-        st.caption(f"这一节有 {len(exercises)} 段可提交代码 · 在本机沙箱真实运行，并对照题面批改。")
-        st.caption("先看懂题面的 ① ② ③ 再改代码；提交后会先给你看运行输出和报错，再解释哪里不对、怎么改。")
-        _render_editor(run_id, exercises, scope="note")
-
-
-@st.cache_data(ttl=10, show_spinner=False)
-def _collect(items: tuple[tuple[str, str, str, float], ...]) -> list[dict[str, Any]]:
-    found: list[dict[str, Any]] = []
-    for run_id, title, path, _mtime in items:
-        try:
-            markdown = Path(path).read_text(encoding="utf-8")
-        except OSError:
-            continue
-        for exercise in extract_exercises(markdown):
-            found.append({"run_id": run_id, "run_title": title, "exercise": exercise})
-    return found
-
-
-def _all_exercises() -> list[dict[str, Any]]:
-    items: list[tuple[str, str, str, float]] = []
-    for run in list_runs():
-        note = Path(str(run.get("work_dir", ""))) / "note.md"
-        try:
-            mtime = note.stat().st_mtime
-        except OSError:
-            continue
-        items.append((run["run_id"], str(run.get("title") or run["run_id"]), str(note), mtime))
-    return _collect(tuple(items))
-
-
-def render_page() -> None:
-    st.markdown("### 练习")
-    st.caption("跨课选题。代码在本机沙箱真实运行，对照题面批改；稳定的报错会归并进错题本。")
-    entries = _all_exercises()
-    if not entries:
-        st.info("还没有可提交的练习。生成一节带「试一试 / 练习」的笔记后，题目会出现在这里。")
-        return
-
-    chosen = st.selectbox(
-        "选择题目",
-        options=list(range(len(entries))),
-        format_func=lambda i: f"{entries[i]['run_title'][:28]} · {entries[i]['exercise'].label}",
-        key="practice_page_pick",
-    )
-    entry = entries[chosen]
-    with st.container(border=True, key="practice-page"):
-        st.caption(f"来自：{entry['run_title']}")
-        _render_editor(entry["run_id"], [entry["exercise"]], scope="page")
-
-    with Archive(settings()) as archive:
-        if not archive.available():
-            return
-        digest = archive.style_digest()
-        if digest["pitfalls_top"]:
-            with st.expander("错题本 · 反复出现的报错", expanded=False):
-                for pit in digest["pitfalls_top"]:
-                    st.caption(f"{pit['error']} · 出现 {pit['hit_count']} 次")
-        recent = archive.recent_submissions(limit=10)
-        if recent:
-            with st.expander("全部最近提交", expanded=False):
-                for row in recent:
-                    st.caption(f"{history_label(row)} · {str(row.get('question') or '')[:40]}")
+    st.markdown('<div class="practice-head">动手做一下</div>', unsafe_allow_html=True)
+    st.caption("照着上面的要求改代码，改完点「提交批改」：会真实运行，先看输出或报错，再用大白话告诉你哪里不对、怎么改。")
+    _render_editor(run_id, exercises, scope=scope, show_statement=False)

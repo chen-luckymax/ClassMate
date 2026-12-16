@@ -513,7 +513,7 @@ def export_docx_for_note(note_path: str | Path) -> Path | None:
         return None
     docx = note.with_suffix(".docx")
     try:
-        stale = not docx.exists() or docx.stat().st_mtime < note.stat().st_mtime
+        stale = not docx.exists() or docx.stat().st_mtime_ns <= note.stat().st_mtime_ns
         if stale:
             note_to_docx(note, docx)
         return docx if docx.is_file() else None

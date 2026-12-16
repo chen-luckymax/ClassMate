@@ -57,16 +57,15 @@ def test_missing_run_without_job_falls_back_to_hero(tmp_path, monkeypatch):
     assert "ClassMate" in text
 
 
-def test_live_tab_renders_start_form_without_crashing(tmp_path, monkeypatch):
+def test_navigation_keeps_listen_and_settings_only(tmp_path, monkeypatch):
     data_dir = tmp_path / "data"
     monkeypatch.setenv("CLASSMATE_DATA_DIR", str(data_dir))
     monkeypatch.setenv("CLASSMATE_ENABLE_OCR", "false")
     app = AppTest.from_file(APP, default_timeout=30)
     app.run()
     assert not app.exception
-    # Navigation is task tabs now; live capture is its own tab, not a sidebar mode.
-    assert any("旁听" in str(tab.label) for tab in app.tabs)
-    assert any("开始旁听" in str(button.label) for button in app.button)
+    # 听课页就是主页面；课伴在看视频的页面里随叫随到，不再单独占一个“旁听”标签。
+    assert [str(tab.label) for tab in app.tabs] == ["听课", "设置"]
 
 
 def _seed_completed_run(data_dir: Path, run_id: str = "demo_lesson") -> None:
@@ -112,10 +111,13 @@ def _seed_completed_run(data_dir: Path, run_id: str = "demo_lesson") -> None:
     )
 
 
-def test_segment_help_panel_opens_with_current_segment(tmp_path, monkeypatch):
+def test_listen_tutor_opens_at_live_playhead_not_query_t(tmp_path, monkeypatch):
     data_dir = tmp_path / "data"
     monkeypatch.setenv("CLASSMATE_DATA_DIR", str(data_dir))
     monkeypatch.setenv("CLASSMATE_ENABLE_OCR", "false")
+    # 不让测试打到真实模型：失败路径只验证面板与上下文。
+    monkeypatch.setenv("CLASSMATE_LLM_BASE_URL", "http://127.0.0.1:1/v1")
+    monkeypatch.setenv("CLASSMATE_LLM_API_KEY", "test-key")
     _seed_completed_run(data_dir)
 
     app = AppTest.from_file(APP, default_timeout=30)
@@ -123,22 +125,23 @@ def test_segment_help_panel_opens_with_current_segment(tmp_path, monkeypatch):
     app.query_params["t"] = "5"
     app.run()
     assert not app.exception
-    assert any("这段没懂" in str(button.label) for button in app.button)
-    # Loading the page must not overwrite a live player position with the
-    # stale ?t=5 query value.
+    assert any("这一段没懂" in str(button.label) for button in app.button)
+    # Loading the page must not overwrite a live player position with ?t=5.
     ui_state = json.loads((data_dir / "videos" / "demo_lesson" / "ui_state.json").read_text(encoding="utf-8"))
     assert ui_state["t"] == 42.0
     assert ui_state["source"] == "player"
 
-    next(button for button in app.button if "这段没懂" in str(button.label)).click().run()
+    next(button for button in app.button if "这一段没懂" in str(button.label)).click().run()
     assert not app.exception
-    text = " ".join(str(x.value) for x in app.markdown)
     captions = " ".join(str(x.value) for x in getattr(app, "caption", []))
-    assert "这一段没懂" in text
-    # The button reads the live playhead (42s), not the stale query string.
+    # 课伴按播放头 42 秒取字幕，而不是按旧 query 的 5 秒。
+    assert "正在陪你听 00:42" in captions
+    assert "00:00–00:24" in captions
     ui_state = json.loads((data_dir / "videos" / "demo_lesson" / "ui_state.json").read_text(encoding="utf-8"))
     assert ui_state["t"] == 42.0
-    assert any("让助教看这一段" in str(button.label) for button in app.button)
+    # 没配通模型时错误留在对话里，页面不能崩。
+    text = " ".join(str(x.value) for x in app.markdown)
+    assert "这一段我没太听懂" in text
 
 
 def test_desktop_panel_shows_running_state(tmp_path, monkeypatch):
