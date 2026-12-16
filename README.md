@@ -36,7 +36,7 @@
 - 桌面助手依赖 Tkinter；`setup.bat` 会优先用 Python 3.12 建 venv。如果旧 venv 是打包运行时自带的 Python（没有 Tcl/Tk），悬浮窗会启动失败，需要 `py -3.12 -m venv .venv` 重建。
 - 当前这台机器没有配置视觉模型。审图默认走“本地 OCR + OpenCV 版面规则 + 可选文本模型看 OCR 证据”，它能工作，但不等于真正的多模态审图。接一个支持 image_url 的视觉模型后，代码会走 VLM 路径。
 - 配图有用率、误杀率、用户满意度必须人工测量。程序只在报告里留出字段，不替你写百分比。
-- 没有真实 B 站账号 cookies 时，公开字幕可能取不到；本次实测走本地 `faster-whisper small` 转写成功。模型第一次使用需要下载，速度取决于网络；默认 `large-v3` 未做完整耗时测试。
+- 没有真实 B 站账号 cookies 时，公开字幕可能取不到；本次实测走本地 `faster-whisper small` 转写成功。模型第一次使用需要下载，速度取决于网络；默认 `large-v3-turbo` 未单独测整段耗时，下面的速度表测的是 `large-v3` 和 `small`。
 - 没有把“关闭浏览器标签自动杀进程”做成可靠能力；请用 `stop.bat` 或关闭启动窗口。这个限制在 UI 里也写明了。
 - 档案层的“真的懂你”目前只有本地测试和演示脚本作证。豆包模型尚未开通，**没有一次真实模型下的教学验证**；不许把它当已验证卖点。
 
@@ -128,7 +128,7 @@ CLI 的 `--scenario` 只接受这三个值，写错 argparse 直接报错退出�
 - 整门课都是英文：设 `CLASSMATE_ASR_LANGUAGE=en`，不要带中文热词。
 - 不要对英文课强制 `zh`：实测会把整段英文翻成中文，开头还会出现一句幻觉字幕。
 
-`CLASSMATE_WHISPER_MODEL` 默认 `large-v3`，第一次用会下载模型；慢是正常的，后续会走本地缓存。
+`CLASSMATE_WHISPER_MODEL` 默认 `large-v3-turbo`，第一次用会下载模型；慢是正常的，后续会走本地缓存。
 
 ### 转写速度（真实实测）
 
@@ -136,7 +136,7 @@ CLI 的 `--scenario` 只接受这三个值，写错 argparse 直接报错退出�
 
 | 配置 | 60 秒片段 | 换算整段 | 备注 |
 |---|---:|---:|---|
-| CPU + large-v3 | 153 秒 | 约 30 分钟 | 默认回退路径，太慢 |
+| CPU + large-v3 | 153 秒 | 约 30 分钟 | 无 GPU 时的回退参照，太慢 |
 | GPU + large-v3 | 12.3 秒 + 56 秒模型加载 | 实测 159.8 秒（2 分 40 秒） | 4GB RTX 3050 Ti 可跑，`int8_float16` |
 | GPU + small | 6.8 秒 + 45 秒模型加载 | 约 2 分钟 | 更快，但中文错词更多 |
 
@@ -281,13 +281,13 @@ CLASSMATE_ENABLE_VISION=true
 | `CLASSMATE_ENABLE_OCR` | 本地 RapidOCR | `true` |
 | `CLASSMATE_ENABLE_LLM_OCR_REVIEW` | 用文本模型看 OCR 证据审图 | `true` |
 | `CLASSMATE_PROFILE_URL` | Go 画像服务 | `http://127.0.0.1:8090` |
-| `CLASSMATE_WHISPER_MODEL` | 无字幕时的 ASR 模型 | `large-v3` |
+| `CLASSMATE_WHISPER_MODEL` | 无字幕时的 ASR 模型 | `large-v3-turbo` |
 | `CLASSMATE_SECTION_TARGET_SECONDS` | 每节目标时长（timeline 导航用） | `150` |
 | `CLASSMATE_COMPACT_NOTE_MODE` | 短/中视频生成一份整课笔记 | `true` |
 | `CLASSMATE_NOTE_SCENARIO` | 产出类型：`course` / `meeting` / `training` | `course` |
 | `CLASSMATE_COMPACT_NOTE_MAX_SECONDS` | 启用紧凑笔记的最大视频时长 | `1800` |
 | `CLASSMATE_COMPACT_NOTE_MAX_REPAIRS` | 自我检查失败后的最多修订轮数 | `1` |
-| `CLASSMATE_WHISPER_BEAM_SIZE` | ASR beam 大小；质量优先用 5，快速片段内部用 1 | `5` |
+| `CLASSMATE_WHISPER_BEAM_SIZE` | ASR beam 大小；默认 1（快），质量优先可改 5 | `1` |
 | `CLASSMATE_MAX_RETRY_RATIO` | retry 轮次预算占候选帧比例；每轮最多抽 5 帧 | `0.2` |
 | `CLASSMATE_BACKGROUND_RUNS` | UI 用后台子进程跑任务，不阻塞浏览器请求 | `true` |
 

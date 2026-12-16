@@ -38,6 +38,7 @@ except ImportError:  # pragma: no cover - non-Windows
     wintypes = None  # type: ignore[assignment]
 
 from .config import Settings
+from .desktop_practice import PracticeWindow, describe_result, load_run_exercises
 from .utils import atomic_write_json, format_timestamp, parse_timestamp, read_json, truncate_text
 
 # ---------------------------------------------------------------------------
@@ -546,38 +547,59 @@ class HotkeyListener(threading.Thread):
 class FloatingAssistant:
     """Small always-on-top window. All Tk work stays on the main thread."""
 
-    def __init__(self, settings: Settings, *, hotkey: str = "ctrl+alt+c", hidden: bool = False) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        hotkey: str | None = "ctrl+alt+c",
+        hidden: bool = False,
+        root: Any = None,
+    ) -> None:
+        """``root`` lets a caller (tests, future multi-window host) supply the Tk
+        root; otherwise this assistant creates and owns its own. ``hotkey=None``
+        skips the global hotkey listener."""
         import tkinter as tk
 
         self.tk = tk
         self.settings = settings
-        self.hotkey_spec = hotkey
+        self.hotkey_spec = hotkey or ""
         self.snapshot: dict[str, Any] = {}
         self.run: dict[str, Any] | None = None
         self.t = 0.0
         self._time_dirty = False
         self.pending_job: dict[str, Any] | None = None
+        self.exercises: list[Any] = []
+        self.practice_window: Any = None
         self.queue: queue.Queue[Any] = queue.Queue()
         self._last_answer = ""
         self._drag_origin = (0, 0)
+        self._closed = False
+        self._owns_root = root is None
+        self._refresh_job: Any = None
+        self._queue_job: Any = None
 
-        self.root = tk.Tk()
-        self.root.title("课伴")
-        self.root.overrideredirect(True)
-        self.root.attributes("-topmost", True)
-        self.root.attributes("-alpha", 1.0)
-        self.root.configure(bg="#f6f2e9")
-        self.root.protocol("WM_DELETE_WINDOW", self.hide)
+        if root is None:
+            self.root = tk.Tk()
+            self.root.title("课伴")
+            self.root.overrideredirect(True)
+            self.root.attributes("-topmost", True)
+            self.root.attributes("-alpha", 1.0)
+            self.root.configure(bg="#f6f2e9")
+            self.root.protocol("WM_DELETE_WINDOW", self.hide)
+        else:
+            self.root = root
 
         self._build()
         self._place_window()
         if hidden:
             self.root.withdraw()
 
-        self.hotkey = HotkeyListener(lambda: self.queue.put("toggle"), hotkey)
-        self.hotkey.start()
-        self.root.after(400, self._refresh)
-        self.root.after(120, self._poll_queue)
+        self.hotkey: HotkeyListener | None = None
+        if hotkey:
+            self.hotkey = HotkeyListener(lambda: self.queue.put("toggle"), hotkey)
+            self.hotkey.start()
+        self._refresh_job = self.root.after(400, self._refresh)
+        self._queue_job = self.root.after(120, self._poll_queue)
 
     # -- layout ---------------------------------------------------------
 
@@ -587,6 +609,7 @@ class FloatingAssistant:
         self._build_header(tk)
         body = tk.Frame(self.root, bg="#f6f2e9", padx=12, pady=9)
         body.pack(fill="both", expand=True)
+        self.body = body
         self._build_target(body)
         self._build_time_row(body)
         self._build_question(body)
@@ -744,6 +767,21 @@ class FloatingAssistant:
             state="disabled",
         )
         self.open_btn.pack(side="left", padx=(6, 0))
+        self.practice_btn = tk.Button(
+            buttons,
+            text="练一题",
+            command=self._on_practice,
+            relief="flat",
+            bg="#e8e1d3",
+            fg="#18201e",
+            activebackground="#d8d0bf",
+            font=("Microsoft YaHei UI", 9),
+            padx=8,
+            pady=4,
+            cursor="hand2",
+            state="disabled",
+        )
+        self.practice_btn.pack(side="left", padx=(6, 0))
         self.build_btn = tk.Button(
             buttons,
             text="为这个视频建笔记",
@@ -830,6 +868,8 @@ class FloatingAssistant:
     # -- refresh / state -------------------------------------------------
 
     def _poll_queue(self) -> None:
+        if self._closed:
+            return
         try:
             while True:
                 item = self.queue.get_nowait()
@@ -839,18 +879,36 @@ class FloatingAssistant:
                     self._on_answer(item[1])
         except queue.Empty:
             pass
-        self.root.after(120, self._poll_queue)
+        if not self._closed:
+            self._queue_job = self.root.after(120, self._poll_queue)
+
+    def _is_own(self, snap: dict[str, Any]) -> bool:
+        """True when the foreground window is this app rather than the video.
+
+        Clicking the floating window or the practice window makes *us* the
+        foreground; the last external snapshot must be kept, otherwise the
+        note would un-match every time the learner asks a question.
+        """
+        hwnd = int(snap.get("hwnd") or 0)
+        if hwnd:
+            try:
+                if hwnd == int(self.root.winfo_id() or 0):
+                    return True
+                for child in self.root.winfo_children():
+                    if isinstance(child, self.tk.Toplevel) and int(child.winfo_id() or 0) == hwnd:
+                        return True
+            except Exception:
+                pass
+        title = str(snap.get("title") or "")
+        process = str(snap.get("process") or "").lower()
+        return title.startswith("课伴") and process in {"python.exe", "pythonw.exe"}
 
     def _refresh(self) -> None:
+        if self._closed:
+            return
         try:
             snap = capture_foreground()
-            # Clicking this window makes it the foreground; keep the last
-            # external window instead of un-matching every time the user asks.
-            own_hwnd = int(self.root.winfo_id() or 0)
-            is_own = int(snap.get("hwnd") or 0) == own_hwnd
-            if not is_own and str(snap.get("title") or "").startswith("课伴") and str(snap.get("process") or "").lower() in {"python.exe", "pythonw.exe"}:
-                is_own = True
-            if not is_own:
+            if not self._is_own(snap):
                 self.snapshot = snap
                 match = match_run(self.settings, snap)
                 if match and (not self.run or match["run_id"] != self.run["run_id"]):
@@ -862,9 +920,12 @@ class FloatingAssistant:
             self._write_state()
         except Exception as exc:
             self.status_var.set(f"识别出错：{type(exc).__name__}: {exc}")
-        self.root.after(1500, self._refresh)
+        if not self._closed:
+            self._refresh_job = self.root.after(1500, self._refresh)
 
     def _select_run(self, run: dict[str, Any]) -> None:
+        if self.run and self.run.get("run_id") != run.get("run_id"):
+            self._close_practice()
         self.run = run
         ui = read_ui_t(self.settings, run["run_id"])
         self.t = float(ui.get("t") or 0.0)
@@ -882,6 +943,8 @@ class FloatingAssistant:
         self.dot.configure(fg="#116b63")
         self.help_btn.configure(state="normal")
         self.open_btn.configure(state="normal")
+        self.exercises = load_run_exercises(run["work_dir"])
+        self.practice_btn.configure(state="normal" if self.exercises else "disabled")
         self._hide_build()
 
     def _mark_time_edit(self, _event=None) -> None:
@@ -929,17 +992,22 @@ class FloatingAssistant:
                 self.dot.configure(fg="#9a5b16")
                 self.help_btn.configure(state="disabled")
                 self.open_btn.configure(state="disabled")
+                self.practice_btn.configure(state="disabled")
+                self.exercises = []
                 if is_video_url(url):
                     self._show_build()
                 else:
                     self._hide_build()
             return
         self.run = None
+        self._close_practice()
+        self.exercises = []
         self.target_var.set("没找到对应的笔记")
         self.meta_var.set("先在 ClassMate 里跑一次这个视频，或点右边直接建笔记。")
         self.dot.configure(fg="#9a5b16")
         self.help_btn.configure(state="disabled")
         self.open_btn.configure(state="disabled")
+        self.practice_btn.configure(state="disabled")
         url = str(self.snapshot.get("url") or "")
         if is_video_url(url):
             self._show_build()
@@ -1084,6 +1152,43 @@ class FloatingAssistant:
         self.dot.configure(fg="#9a5b16")
         self.status_var.set("建好后会自动接上；先不用等。")
 
+    # -- practice -------------------------------------------------------
+
+    def _on_practice(self) -> None:
+        if not self.run:
+            self.status_var.set("先让课伴跑一次这个视频，再练这一节。")
+            return
+        if not self.exercises:
+            self.status_var.set("这节课的笔记里没有可提交的练习。")
+            return
+        if self.practice_window is not None and self.practice_window.alive():
+            self.practice_window.focus()
+            return
+        try:
+            self.practice_window = PracticeWindow(
+                self.root,
+                settings=self.settings,
+                run=dict(self.run),
+                exercises=list(self.exercises),
+                on_done=self._on_practice_done,
+            )
+        except Exception as exc:
+            self.status_var.set(f"练习窗打不开：{type(exc).__name__}: {exc}")
+            return
+        self.status_var.set(f"练习窗已打开：{len(self.exercises)} 道题，改完点「提交批改」。")
+
+    def _on_practice_done(self, result: dict[str, Any]) -> None:
+        headline, _color = describe_result(result)
+        self.status_var.set(f"练习：{headline}")
+
+    def _close_practice(self) -> None:
+        if self.practice_window is not None:
+            try:
+                self.practice_window.close()
+            except Exception:
+                pass
+            self.practice_window = None
+
     def toggle(self) -> None:
         if self.root.state() == "withdrawn":
             self.root.deiconify()
@@ -1097,7 +1202,7 @@ class FloatingAssistant:
     def _refresh_once(self) -> None:
         try:
             snap = capture_foreground()
-            if int(snap.get("hwnd") or 0) == int(self.root.winfo_id() or 0):
+            if self._is_own(snap):
                 return
             self.snapshot = snap
             match = match_run(self.settings, self.snapshot)
@@ -1110,6 +1215,32 @@ class FloatingAssistant:
 
     def hide(self) -> None:
         self.root.withdraw()
+
+    def destroy(self) -> None:
+        """Stop the polling timers and tear the window down.
+
+        When a caller supplied the Tk root, only the widgets this assistant
+        packed into it are removed; the root itself stays alive.
+        """
+        self._closed = True
+        for job in (self._refresh_job, self._queue_job):
+            if job is not None:
+                try:
+                    self.root.after_cancel(job)
+                except Exception:
+                    pass
+        self._refresh_job = None
+        self._queue_job = None
+        self._close_practice()
+        try:
+            if self._owns_root:
+                self.root.destroy()
+            else:
+                for widget in (getattr(self, "header", None), getattr(self, "body", None)):
+                    if widget is not None and widget.winfo_exists():
+                        widget.destroy()
+        except Exception:
+            pass
 
     def run_loop(self) -> None:
         self.root.mainloop()

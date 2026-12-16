@@ -146,17 +146,7 @@ def test_desktop_state_roundtrip(tmp_path: Path) -> None:
     assert desktop.read_desktop_state(settings)["run_id"] == "r1"
 
 
-def test_overlay_attaches_seeded_run(tmp_path: Path, monkeypatch) -> None:
-    pytest.importorskip("tkinter")
-    try:
-        import tkinter as tk
-
-        probe = tk.Tk()
-        probe.withdraw()
-        probe.destroy()
-    except Exception as exc:  # bundled Python often lacks Tcl data
-        pytest.skip(f"tkinter cannot open a window: {exc}")
-
+def test_overlay_attaches_seeded_run(tmp_path: Path, monkeypatch, tk_root) -> None:
     settings = _settings(tmp_path)
     _run(
         settings,
@@ -173,7 +163,7 @@ def test_overlay_attaches_seeded_run(tmp_path: Path, monkeypatch) -> None:
         "capture_foreground",
         lambda **kwargs: {"title": "Go 数组越界 - Microsoft Edge", "process": "msedge.exe", "url": "", "hwnd": 1, "ts": 0},
     )
-    app = desktop.FloatingAssistant(settings, hidden=True)
+    app = desktop.FloatingAssistant(settings, hidden=True, root=tk_root, hotkey=None)
     try:
         app._refresh_once()
         assert app.run is not None
@@ -181,5 +171,67 @@ def test_overlay_attaches_seeded_run(tmp_path: Path, monkeypatch) -> None:
         assert app.t == 42.0
         assert "已接入" in app.target_var.get()
     finally:
-        app.root.destroy()
+        app.destroy()
+
+
+PRACTICE_NOTE = """## 练习
+
+```go
+package main
+
+func main() {}
+```
+
+- 改这里：把输出改成 ok。
+"""
+
+
+def test_overlay_practice_button_follows_note_and_opens_window(tmp_path: Path, monkeypatch, tk_root) -> None:
+    settings = _settings(tmp_path)
+    work = _run(
+        settings,
+        "run_practice",
+        {
+            "title": "Go 结构体",
+            "duration": 300,
+            "sections": [{"id": "s1", "start": 0, "end": 100, "title": "结构体"}],
+        },
+    )
+    monkeypatch.setattr(
+        desktop,
+        "capture_foreground",
+        lambda **kwargs: {"title": "Go 结构体 - Microsoft Edge", "process": "msedge.exe", "url": "", "hwnd": 1, "ts": 0},
+    )
+    app = desktop.FloatingAssistant(settings, hidden=True, root=tk_root, hotkey=None)
+    try:
+        app._refresh_once()
+        assert app.run is not None and app.run["run_id"] == "run_practice"
+        # No note.md yet -> nothing to practise, the button must stay disabled.
+        assert app.exercises == []
+        assert str(app.practice_btn.cget("state")) == "disabled"
+
+        (work / "note.md").write_text(PRACTICE_NOTE, encoding="utf-8")
+        app._refresh_once()
+        assert len(app.exercises) == 1
+        assert str(app.practice_btn.cget("state")) == "normal"
+
+        app._on_practice()
+        assert app.practice_window is not None and app.practice_window.alive()
+        assert app.practice_window.top.title().startswith("课伴")
+        assert app.practice_window.code_text.get("1.0", "end-1c").startswith("package main")
+        assert "1 道题" in app.status_var.get()
+
+        # Focusing our own practice window must not un-match the attached run.
+        monkeypatch.setattr(
+            desktop,
+            "capture_foreground",
+            lambda **kwargs: {"title": "课伴 · 练习", "process": "python.exe", "url": "", "hwnd": 2, "ts": 0},
+        )
+        app._refresh_once()
+        assert app.run is not None and app.run["run_id"] == "run_practice"
+
+        app._on_practice_done({"ok": True, "verdict": "correct", "correct": True})
+        assert "判定：正确" in app.status_var.get()
+    finally:
+        app.destroy()
 

@@ -21,7 +21,10 @@
 - 编译/运行/超时错误归一化（去掉临时目录、文件名行号、十六进制地址）后，仅把稳定错误签名写入 `ProfileStore.pitfalls_hit`；纯模型点评只进提交历史，避免小作文污染画像。沙箱拦截与缺少 Go 工具链属于环境/策略问题，不计为学生错题。
 - `submissions` 表增量迁移 `run_id/exercise_key/question/stdout/feedback/verdict/error_kind/pitfall_synced` 等列（旧库 `ALTER TABLE` 补列，不改动历史行），并新增按练习与最近提交的读取方法。
 - 新增 `POST /practice/submit`（经 `TaskService.submit_exercise`），空代码返回 400；模型或归档异常降级为警告，不丢失提交结果。
-- 新增 `exercises.py` 从笔记抽取“试一试/练习”题面与 Go 起始代码（围栏感知、按标题层级切分）；笔记页下方新增“动手练习”面板，可改代码、提交、查看真实输出/批改与本练习历史提交；历史经 `GET /practice/history` 与 `ClassMateClient` 读取。桌面悬浮窗入口尚未接。
+- 新增 `exercises.py` 从笔记抽取“试一试/练习”题面与 Go 起始代码（围栏感知、按标题层级切分）；笔记页下方新增“动手练习”面板，可改代码、提交、查看真实输出/批改与本练习历史提交；历史经 `GET /practice/history` 与 `ClassMateClient` 读取。
+- 桌面悬浮窗新增「练一题」入口：接入的 run 有笔记且笔记含练习时按钮才可用；点开「课伴 · 练习」小窗（与网页同一套 `question_for_display` 题面清洗与结果文案），可选题、改代码、重置、提交批改。提交走与网页/接口相同的 `TaskService.submit_exercise`，后台线程执行、主线程用 `after` 轮询取结果，崩在批改里也只显示“提交失败”并恢复按钮。
+- 悬浮窗识别前台时把自身窗口与练习 Toplevel 当作“自己的窗口”，点击悬浮窗/练习窗不会再清掉已接入的 run；切换或丢掉 run 时自动关掉练习窗。
+- 桌面助手可传入外部 Tk root（`root=`）并可关闭全局热键（`hotkey=None`），新增 `destroy()` 统一撤销 `after` 定时器、关闭练习窗并清理控件（自有 root 时销毁 root）。
 
 ### 笔记展示规则（网页与 Word 统一）
 
@@ -40,7 +43,8 @@
 ### 测试
 
 - 全套由 240 项增至 306 项：新增长课汇总、ASR 场景分流、逐节代码策略、画像短语言名词边界、练习批改矩阵/存储迁移/HTTP 端点、练习题抽取等回归。
-- 本轮新增笔记展示规则 10 项、Word 展示契约 2 项、练习题面展示 3 项，全套 321 项通过。
+- 本轮新增笔记展示规则 10 项、Word 展示契约 2 项、练习题面展示 3 项、桌面练习窗 9 项与悬浮窗练习入口 1 项，全套 331 项通过（0 跳过）。
+- 新增 `tests/conftest.py` 的会话级 `tk_root` fixture：所有 Tk 用例共用同一个隐藏根窗口，每个用例结束后清理其控件。逐个创建/销毁多个 `tk.Tk()` 在 Windows Tcl 上会偶发 `invalid command name tcl_findLibrary`，导致用例被静默跳过。
 
 ## 0.4.3 — 2026-12-14
 
