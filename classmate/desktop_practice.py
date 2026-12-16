@@ -209,8 +209,8 @@ class PracticeWindow:
                 highlightbackground=desktop_theme.LINE,
             )
             code_frame.pack(fill="both", expand=True, pady=(desktop_theme.px(4), desktop_theme.px(11)))
-            scroll = tk.Scrollbar(code_frame)
-            scroll.pack(side="right", fill="y")
+            scroll = desktop_theme.scrollbar(code_frame)
+            scroll.pack(side="right", fill="y", padx=(0, desktop_theme.px(2)), pady=desktop_theme.px(4))
             self.code_text = tk.Text(
                 code_frame,
                 height=14,
@@ -218,6 +218,7 @@ class PracticeWindow:
                 wrap="none",
                 relief="flat",
                 bd=0,
+                highlightthickness=0,
                 bg=desktop_theme.CARD,
                 fg=desktop_theme.INK,
                 insertbackground=desktop_theme.INK,

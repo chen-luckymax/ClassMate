@@ -51,11 +51,21 @@ def test_mic_recorder_reports_missing_microphone(monkeypatch):
         raise RuntimeError("没有麦克风设备")
 
     monkeypatch.setitem(sys.modules, "soundcard", types.SimpleNamespace(default_microphone=fail))
+    import gc
+
+    gc.collect()  # 主线程里清掉残留 Tk 图片，避免后台线程触发 Tcl 析构卡死
     recorder = MicRecorder(frames_per_read=160)
     recorder.start()
-    deadline = time.time() + 1.0
-    while not recorder.error and time.time() < deadline:
-        time.sleep(0.01)
+    # 等采集线程真正收尾，而不是靠轮询 error 猜它跑完了。
+    if not recorder._done.wait(5.0):
+        import traceback
+
+        frame = sys._current_frames().get(getattr(recorder._thread, "ident", None))
+        stack = "".join(traceback.format_stack(frame)) if frame is not None else "no frame"
+        raise AssertionError(
+            f"麦克风线程 5 秒未结束 alive={recorder._thread.is_alive()} "
+            f"error={recorder.error!r} chunks={len(recorder._chunks)} stack={stack}"
+        )
     audio, error = recorder.stop()
-    assert audio.size == 0
-    assert "没有麦克风设备" in error
+    assert audio.size == 0, f"audio.size={audio.size} error={error!r}"
+    assert "没有麦克风设备" in error, f"error={error!r} thread_alive={recorder._thread.is_alive()}"

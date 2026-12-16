@@ -9,7 +9,24 @@ afterwards.
 
 from __future__ import annotations
 
+import gc
+import os
+
 import pytest
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _sanitize_proxy_env():
+    """Windows shells can expose bare IPv6 NO_PROXY entries (``::1``) that
+    httpx's URLPattern parser rejects before any test client is created.
+    Keep the IPv4/local entries and drop only those malformed IPv6 literals."""
+    for key in ("NO_PROXY", "no_proxy"):
+        raw = os.environ.get(key)
+        if not raw:
+            continue
+        parts = [part.strip() for part in raw.split(",") if part.strip() and part.strip().count(":") <= 1]
+        os.environ[key] = ",".join(parts)
+    yield
 
 
 @pytest.fixture(scope="session")
@@ -35,3 +52,6 @@ def tk_root(_session_tk_root):
             child.destroy()
         except Exception:
             pass
+    # Tk 图片（ImageTk.PhotoImage）的 __del__ 必须在主线程执行；否则残留对象
+    # 会在后面的后台线程里被 GC 触发 Tcl 调用，导致线程卡死。
+    gc.collect()

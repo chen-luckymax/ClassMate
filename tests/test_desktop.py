@@ -235,3 +235,242 @@ def test_overlay_practice_button_follows_note_and_opens_window(tmp_path: Path, m
     finally:
         app.destroy()
 
+
+def _walk_widgets(widget):
+    yield widget
+    for child in widget.winfo_children():
+        yield from _walk_widgets(child)
+
+
+def test_overlay_falls_back_to_recent_run_and_controls_are_real(tmp_path: Path, monkeypatch, tk_root) -> None:
+    import os
+    import time
+
+    settings = _settings(tmp_path)
+    old = _run(settings, "run_old", {"title": "Go 旧课", "duration": 300, "sections": [{"id": "s1", "start": 0, "end": 100}]})
+    new = _run(settings, "run_new", {"title": "Go 新课", "duration": 300, "sections": [{"id": "s1", "start": 0, "end": 100}]})
+    (new / "note.md").write_text(PRACTICE_NOTE, encoding="utf-8")
+    now = time.time()
+    os.utime(old, (now - 100, now - 100))
+    os.utime(new, (now - 10, now - 10))
+    monkeypatch.setattr(
+        desktop,
+        "capture_foreground",
+        lambda **kwargs: {"title": "课件功能评估与优化建议 - 豆包", "process": "chrome.exe", "url": "", "hwnd": 1, "ts": 0},
+    )
+    opened: list[str] = []
+    monkeypatch.setattr(desktop.webbrowser, "open", lambda url: opened.append(url))
+    app = desktop.FloatingAssistant(settings, hidden=True, root=tk_root, hotkey=None)
+    try:
+        app._refresh_once()
+        assert app.run is not None and app.run["run_id"] == "run_new"
+        assert app._match_source == "recent"
+        assert "先陪你上" in app.target_var.get()
+        # 所有主要按钮都必须真的可按，而不是灰色壳子。
+        for widget in (app.open_btn, app.switch_btn, app.help_btn, app.send_btn, app.voice_btn, app.practice_btn, *app.quick_btns):
+            assert str(widget.cget("state")) == "normal"
+        assert "1 题" in str(app.practice_btn.cget("text"))
+
+        app.open_btn.invoke()
+        assert opened and "run=run_new" in opened[-1]
+
+        # 点击「这一段没懂」会真的发起提问（线程用桩替代，避免调用真实模型）。
+        started: list[dict] = []
+
+        class FakeThread:
+            def __init__(self, *args, **kwargs):
+                started.append(kwargs)
+
+            def start(self):
+                return None
+
+        monkeypatch.setattr(desktop.threading, "Thread", FakeThread)
+        app.help_btn.invoke()
+        assert started and started[0]["args"][2]
+        assert app._answer_busy is True
+        assert str(app.help_btn.cget("state")) == "disabled"
+        app._on_answer({"ok": True, "run_id": "run_new", "answer": "大白话解释", "segment": {"start": "00:00", "end": "00:10"}})
+        assert app._answer_busy is False
+        assert str(app.help_btn.cget("state")) == "normal"
+        assert "大白话解释" in app.answer.get("1.0", "end")
+
+        # 等真的切回对应的视频窗口，要自动从「最近这节」升级成「已接入」。
+        monkeypatch.setattr(
+            desktop,
+            "capture_foreground",
+            lambda **kwargs: {"title": "Go 新课 - Google Chrome", "process": "chrome.exe", "url": "", "hwnd": 1, "ts": 0},
+        )
+        app._refresh_once()
+        assert app.run is not None and app.run["run_id"] == "run_new"
+        assert app._match_source == "auto"
+        assert "已接入" in app.target_var.get()
+    finally:
+        app.destroy()
+
+
+def test_overlay_keeps_course_after_alt_tab_to_chat(tmp_path: Path, monkeypatch, tk_root) -> None:
+    settings = _settings(tmp_path)
+    _run(settings, "run_go", {"title": "Go 结构体", "duration": 300, "sections": [{"id": "s1", "start": 0, "end": 100}]})
+    monkeypatch.setattr(
+        desktop,
+        "capture_foreground",
+        lambda **kwargs: {"title": "Go 结构体 - Microsoft Edge", "process": "msedge.exe", "url": "", "hwnd": 1, "ts": 0},
+    )
+    app = desktop.FloatingAssistant(settings, hidden=True, root=tk_root, hotkey=None)
+    try:
+        app._refresh_once()
+        assert app.run is not None and app.run["run_id"] == "run_go"
+        monkeypatch.setattr(
+            desktop,
+            "capture_foreground",
+            lambda **kwargs: {"title": "和豆包聊天", "process": "chrome.exe", "url": "", "hwnd": 1, "ts": 0},
+        )
+        app._refresh_once()
+        assert app.run is not None and app.run["run_id"] == "run_go"
+        assert "已接入" in app.target_var.get()
+        assert str(app.help_btn.cget("state")) == "normal"
+        assert all(str(btn.cget("state")) == "normal" for btn in app.quick_btns)
+    finally:
+        app.destroy()
+
+
+def test_overlay_attaches_recent_when_foreground_is_empty_or_own(tmp_path: Path, monkeypatch, tk_root) -> None:
+    settings = _settings(tmp_path)
+    _run(settings, "run_only", {"title": "Go 网课", "duration": 300, "sections": [{"id": "s1", "start": 0, "end": 100}]})
+    monkeypatch.setattr(
+        desktop,
+        "capture_foreground",
+        lambda **kwargs: {"title": "课伴", "process": "python.exe", "url": "", "hwnd": 1, "ts": 0},
+    )
+    app = desktop.FloatingAssistant(settings, hidden=True, root=tk_root, hotkey=None)
+    try:
+        app._refresh_once()
+        assert app.run is not None and app.run["run_id"] == "run_only"
+        assert app._match_source == "recent"
+        assert "先陪你上" in app.target_var.get()
+        assert str(app.send_btn.cget("state")) == "normal"
+    finally:
+        app.destroy()
+
+
+def test_overlay_manual_course_switch_sticks_and_menu_lists_courses(tmp_path: Path, monkeypatch, tk_root) -> None:
+    settings = _settings(tmp_path)
+    _run(settings, "run_a", {"title": "Go 第一讲", "duration": 300, "sections": [{"id": "s1", "start": 0, "end": 100}]})
+    _run(settings, "run_b", {"title": "Go 第二讲", "duration": 300, "sections": [{"id": "s1", "start": 0, "end": 100}]})
+    monkeypatch.setattr(
+        desktop,
+        "capture_foreground",
+        lambda **kwargs: {"title": "Go 第一讲", "process": "chrome.exe", "url": "", "hwnd": 1, "ts": 0},
+    )
+    app = desktop.FloatingAssistant(settings, hidden=True, root=tk_root, hotkey=None)
+    try:
+        app._refresh_once()
+        assert app.run is not None and app.run["run_id"] == "run_a"
+        app._select_run(dict(app.run, run_id="run_b", title="Go 第二讲"), source="manual")
+        app._refresh_once()
+        assert app.run is not None and app.run["run_id"] == "run_b"
+        assert "已换到" in app.target_var.get()
+
+        labels: list[str] = []
+
+        class FakeMenu:
+            def __init__(self, *args, **kwargs):
+                return None
+
+            def add_command(self, **kwargs):
+                labels.append(str(kwargs.get("label") or ""))
+
+            def add_separator(self):
+                labels.append("---")
+
+            def tk_popup(self, *args):
+                return None
+
+            def grab_release(self):
+                return None
+
+        monkeypatch.setattr(app.tk, "Menu", FakeMenu)
+        app._show_run_menu()
+        assert any("自动跟随当前视频" in label for label in labels)
+        assert any("Go 第一讲" in label for label in labels) and any("Go 第二讲" in label for label in labels)
+        assert any("打开课伴网页" in label for label in labels)
+
+        app._use_auto_match()
+        assert app.run is not None and app.run["run_id"] == "run_a"
+        assert app._match_source == "auto"
+    finally:
+        app.destroy()
+
+
+def test_overlay_without_any_note_still_has_working_open_and_guidance(tmp_path: Path, monkeypatch, tk_root) -> None:
+    settings = _settings(tmp_path)
+    monkeypatch.setattr(
+        desktop,
+        "capture_foreground",
+        lambda **kwargs: {"title": "空窗口", "process": "chrome.exe", "url": "", "hwnd": 1, "ts": 0},
+    )
+    opened: list[str] = []
+    monkeypatch.setattr(desktop.webbrowser, "open", lambda url: opened.append(url))
+    app = desktop.FloatingAssistant(settings, hidden=True, root=tk_root, hotkey=None)
+    try:
+        app._refresh_once()
+        assert app.run is None
+        assert "还没有可用的课程笔记" in app.target_var.get()
+        assert str(app.open_btn.cget("state")) == "normal"
+        assert str(app.help_btn.cget("state")) == "normal"
+        assert all(str(btn.cget("state")) == "normal" for btn in app.quick_btns)
+        assert str(app.practice_btn.cget("state")) == "disabled"
+        app.open_btn.invoke()
+        assert opened == ["http://127.0.0.1:8501/"]
+        app.help_btn.invoke()
+        assert "还没有可用的课程笔记" in app.status_var.get()
+    finally:
+        app.destroy()
+
+
+def test_theme_has_no_black_focus_ring_or_dashed_button_border(tmp_path: Path, monkeypatch, tk_root) -> None:
+    settings = _settings(tmp_path)
+    _run(settings, "run_go", {"title": "Go 结构体", "duration": 300, "sections": [{"id": "s1", "start": 0, "end": 100}]})
+    monkeypatch.setattr(
+        desktop,
+        "capture_foreground",
+        lambda **kwargs: {"title": "Go 结构体", "process": "chrome.exe", "url": "", "hwnd": 1, "ts": 0},
+    )
+    app = desktop.FloatingAssistant(settings, hidden=True, root=tk_root, hotkey=None)
+    try:
+        app._refresh_once()
+        for widget in _walk_widgets(app.header):
+            for w in _walk_widgets(widget):
+                if w.winfo_class() == "Button":
+                    assert str(w.cget("highlightthickness")) == "0"
+                    assert str(w.cget("takefocus")) == "0"
+        for widget in _walk_widgets(app.body):
+            for w in _walk_widgets(widget):
+                if w.winfo_class() == "Button":
+                    assert str(w.cget("highlightthickness")) == "0"
+                    assert str(w.cget("takefocus")) == "0"
+        assert str(app.time_entry.cget("highlightthickness")) == "0"
+        assert str(app.question.cget("highlightthickness")) == "0"
+        assert str(app.answer.cget("highlightthickness")) == "0"
+    finally:
+        app.destroy()
+
+
+def test_mascot_has_multiple_animated_states_and_transparent_corners() -> None:
+    from PIL import ImageChops
+
+    from classmate import desktop_mascot
+
+    idle_a = desktop_mascot.render_frame("idle", 0, 80)
+    idle_b = desktop_mascot.render_frame("idle", 1, 80)
+    assert ImageChops.difference(idle_a, idle_b).getbbox() is not None, "待机帧必须真的在动"
+    for state in ("idle", "hover", "think", "listen", "happy"):
+        assert desktop_mascot.frame_count(state) >= 4
+        frame = desktop_mascot.render_frame(state, 0, 80)
+        assert frame.size == (80, 80)
+        assert frame.getpixel((0, 0)) == (1, 2, 3), "四角必须是透明键颜色，不能有黑边方块"
+    think = desktop_mascot.render_frame("think", 0, 80)
+    assert ImageChops.difference(idle_a, think).getbbox() is not None
+    card_frame = desktop_mascot.render_frame("idle", 0, 44, background="#fffdf8")
+    assert card_frame.getpixel((0, 0)) == (255, 253, 248)
+

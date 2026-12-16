@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 
 from .config import Settings
+from .http_utils import make_client as _make_client
 from .utils import atomic_write_json, read_json
 
 
@@ -70,7 +71,7 @@ class ProfileStore:
         if not self.path.exists():
             atomic_write_json(self.path, DEFAULT_PROFILE)
         self._base = settings.profile_url.rstrip("/")
-        self._client = httpx.Client(timeout=3.0)
+        self._client = _make_client(local=True, timeout=3.0)
 
     def close(self) -> None:
         self._client.close()

@@ -26,9 +26,11 @@ def test_window_regions_assemble_a_full_window(tk_root):
     assert win.send_btn.cget("text") == "发送"
     assert win.voice_btn.cget("text") == "语音"
     assert [str(btn.cget("text")) for btn in win.quick_btns] == ["说人话", "举个例子", "为什么？", "有什么坑？"]
-    assert str(win.help_btn.cget("state")) == "disabled"
-    assert str(win.open_btn.cget("state")) == "disabled"
-    assert str(win.practice_btn.cget("state")) == "disabled"
+    # 空窗时也保持可按：点下去会给出引导/打开网页，而不是看起来能点却永远灰着。
+    assert str(win.help_btn.cget("state")) == "normal"
+    assert str(win.open_btn.cget("state")) == "normal"
+    assert str(win.switch_btn.cget("state")) == "normal"
+    assert str(win.practice_btn.cget("state")) == "normal"
     assert win.practice_btn.winfo_manager() == "pack"
     assert win.build_btn.winfo_manager() == ""
     assert str(win.answer.cget("state")) == "disabled"

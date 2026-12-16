@@ -8,6 +8,7 @@ from typing import Any, Iterable
 import httpx
 
 from .config import Settings
+from .http_utils import make_client as _make_client
 from .utils import extract_json_object, truncate_text
 
 
@@ -33,7 +34,7 @@ class OpenAICompatibleClient:
         self.settings = settings
         self.base_url = (settings.llm_base_url if base_url is None else base_url).rstrip("/")
         self.api_key = settings.llm_api_key if api_key is None else api_key
-        self._client = httpx.Client(timeout=settings.request_timeout, transport=transport)
+        self._client = _make_client(timeout=settings.request_timeout, transport=transport)
         # Running totals from provider-reported usage; the release report turns these
         # into a per-run cost estimate so "how much does one lecture cost" is measured
         # instead of guessed.

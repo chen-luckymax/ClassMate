@@ -168,13 +168,101 @@ def button(
         cursor="hand2",
         state=state,
         anchor=anchor,
-        highlightthickness=1 if kind in {"secondary", "soft"} else 0,
-        highlightbackground=ACCENT_LINE if kind == "soft" else LINE,
-        highlightcolor=ACCENT_LINE if kind == "soft" else LINE,
+        # Tk's default focus ring on Windows is a black dashed rectangle.
+        # Clickable buttons should never show it; the colour already shows
+        # hover/pressed feedback.
+        takefocus=0,
+        highlightthickness=0,
+        borderwidth=0,
     )
     if width is not None:
         options["width"] = width
     return tk.Button(parent, **options)
+
+
+def field(
+    parent: Any,
+    textvariable: Any,
+    *,
+    width: int = 12,
+    font_size: int = 9,
+    mono: bool = False,
+) -> tuple[Any, Any]:
+    """Flat, focus-ring-free text field inside a 1px beige-border frame.
+
+    Returns ``(frame, entry)``; callers keep the Entry reference for values and
+    bindings while packing the Frame.
+    """
+    import tkinter as tk
+
+    frame = tk.Frame(parent, bg=LINE, padx=1, pady=1, highlightthickness=0, bd=0)
+    entry = tk.Entry(
+        frame,
+        textvariable=textvariable,
+        width=width,
+        font=font(font_size, mono=mono),
+        relief="flat",
+        bd=0,
+        bg=CARD,
+        fg=INK,
+        insertbackground=INK,
+        highlightthickness=0,
+        takefocus=1,
+    )
+    entry.pack(fill="both", expand=True)
+    return frame, entry
+
+
+def scrollbar(parent: Any, *, command: Any = None) -> Any:
+    """Slim themed scrollbar; avoids the clunky native Windows gray bar."""
+    try:
+        from tkinter import ttk
+
+        style = ttk.Style(parent)
+        if "clam" in style.theme_names() and style.theme_use() != "clam":
+            style.theme_use("clam")
+        style.layout(
+            "Classmate.Vertical.TScrollbar",
+            [
+                (
+                    "Vertical.Scrollbar.trough",
+                    {
+                        "sticky": "ns",
+                        "children": [
+                            ("Vertical.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"}),
+                        ],
+                    },
+                )
+            ],
+        )
+        style.configure(
+            "Classmate.Vertical.TScrollbar",
+            gripcount=0,
+            background=LINE,
+            darkcolor=LINE,
+            lightcolor=LINE,
+            troughcolor=CARD,
+            bordercolor=CARD,
+            arrowcolor=MUTED,
+            arrowsize=0,
+            relief="flat",
+            borderwidth=0,
+        )
+        style.map(
+            "Classmate.Vertical.TScrollbar",
+            background=[("active", "#cfc5b3"), ("!active", LINE)],
+        )
+        bar = ttk.Scrollbar(
+            parent,
+            orient="vertical",
+            style="Classmate.Vertical.TScrollbar",
+            command=command,
+        )
+        return bar
+    except Exception:
+        import tkinter as tk
+
+        return tk.Scrollbar(parent, orient="vertical", command=command, width=max(8, px(9)), bd=0, relief="flat")
 
 
 def card(parent: Any, *, bg: str = CARD, border: str = LINE, padx: int = 12, pady: int = 10) -> Any:

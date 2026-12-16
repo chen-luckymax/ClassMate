@@ -125,6 +125,34 @@ def check_icon(rep: Report) -> None:
         rep.add("皇冠图标资产", False, f"{type(exc).__name__}: {exc}")
 
 
+def check_code_audit(rep: Report) -> None:
+    """静态体检：死模块、内部导入断裂、超长文件/函数等代码堆积信号。"""
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "code_audit.py"), "--json"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+        )
+        lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+        data = json.loads(lines[-1]) if lines else {}
+        if not data:
+            raise RuntimeError((proc.stderr or proc.stdout or "无输出")[-300:])
+        ok = bool(data.get("ok")) and proc.returncode == 0
+        detail = (
+            f"{data.get('files')} 文件 / {data.get('lines')} 行 · 死模块 {len(data.get('unreachable') or [])}"
+            f" · 大文件提醒 {len(data.get('large_files') or [])} · 超长函数提醒 {len(data.get('long_functions') or [])}"
+        )
+        if not ok:
+            detail += " · " + "；".join(data.get("errors") or [])[:300]
+        rep.add("代码体检（死模块/堆积/超长函数）", ok, detail)
+    except Exception as exc:
+        rep.add("代码体检（死模块/堆积/超长函数）", False, f"{type(exc).__name__}: {exc}")
+
+
 def check_note_data(rep: Report) -> None:
     try:
         from classmate.note_text import normalize_note_markdown
@@ -606,6 +634,22 @@ def check_desktop(rep: Report) -> None:
         state = _wait_state(state_path, True)
         assert state and state.get("panel_open"), "真实点击悬浮球后面板没有打开（panel_open 仍为 false）"
         assert state.get("status"), "打开面板后状态栏为空"
+        # 切到别的窗口/没有匹配视频时，也必须自动接上最近课程，不能是灰色空壳。
+        assert state.get("run_id"), f"打开面板后没有接上任何课程：{state}"
+        assert state.get("match_source") in {"auto", "recent", "manual"}, f"match_source 异常：{state.get('match_source')}"
+
+        # 大肥鱼悬浮球必须在真屏上显示且持续播放动画（截图两帧有可见像素变化）。
+        from PIL import ImageChops
+
+        orb_box = (orb["left"], orb["top"], orb["right"], orb["bottom"])
+        orb_first = ImageGrab.grab(bbox=orb_box).convert("RGB")
+        time.sleep(0.46)
+        orb_second = ImageGrab.grab(bbox=orb_box).convert("RGB")
+        diff = ImageChops.difference(orb_first, orb_second)
+        getter = getattr(diff, "get_flattened_data", diff.getdata)
+        changed = sum(1 for pixel in getter() if max(pixel) > 18)
+        assert changed > 25, f"悬浮球没有在播放动画（变化像素仅 {changed}）"
+        orb_first.save(OUT_DIR / "desktop-orb.png")
 
         panel = None
         for _ in range(12):
@@ -639,12 +683,14 @@ def check_desktop(rep: Report) -> None:
             _wait_state(state_path, True)
 
         rep.add(
-            "桌面课伴实测（DPI/皇冠球/真点击/清晰面板）",
+            "桌面课伴实测（DPI/大肥鱼球动画/真点击/清晰面板）",
             True,
-            f"pid={pid} awareness=2 · 悬浮球 {orb['w']}x{orb['h']} · 面板 {panel['w']}x{panel['h']} · 真点击能开能关 · 截图对比 std={spread:.1f}",
+            f"pid={pid} awareness=2 · 悬浮球 {orb['w']}x{orb['h']}（动画变化像素 {changed}）"
+            f" · 已接课 {state.get('run_id')}（{state.get('match_source')}）"
+            f" · 面板 {panel['w']}x{panel['h']} · 真点击能开能关 · 截图对比 std={spread:.1f}",
         )
     except Exception as exc:
-        rep.add("桌面课伴实测（DPI/皇冠球/真点击/清晰面板）", False, f"{type(exc).__name__}: {exc}")
+        rep.add("桌面课伴实测（DPI/大肥鱼球动画/真点击/清晰面板）", False, f"{type(exc).__name__}: {exc}")
 
 
 def main() -> int:
@@ -666,6 +712,7 @@ def main() -> int:
     if not args.skip_pytest:
         check_pytest(rep)
     check_icon(rep)
+    check_code_audit(rep)
     check_note_data(rep)
     if not args.no_web:
         check_web(rep)

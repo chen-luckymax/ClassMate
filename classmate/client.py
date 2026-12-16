@@ -14,6 +14,7 @@ from urllib.parse import quote
 import httpx
 
 from .config import Settings
+from .http_utils import make_client as _make_client
 
 
 def token_path(settings: Settings) -> Path:
@@ -40,7 +41,7 @@ class ClassMateClient:
     def __init__(self, base_url: str, token: str, *, timeout: float = 30.0) -> None:
         self.base_url = base_url.rstrip("/")
         self.token = token
-        self._client = httpx.Client(timeout=timeout)
+        self._client = _make_client(local=True, timeout=timeout)
 
     @classmethod
     def from_settings(cls, settings: Settings, *, timeout: float = 30.0) -> "ClassMateClient":
