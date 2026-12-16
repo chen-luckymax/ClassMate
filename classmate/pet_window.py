@@ -67,6 +67,8 @@ class PetWindow(QWidget):
         self._state_started = time.monotonic()
         self._size = int(size)
         self.bubble_enabled = True
+        self.reduced_motion = False
+        self.quiet = False
         self._hover = False
         self._pointer_x = 0.0
         self._pointer_y = 0.0
@@ -99,7 +101,8 @@ class PetWindow(QWidget):
         self._timer = QTimer(self)
         self._timer.setInterval(20)
         self._timer.timeout.connect(self._on_tick)
-        self._timer.start()
+        # Started in showEvent and stopped in hideEvent so a hidden pet does not
+        # burn 50 wakeups per second (or paint offscreen 50 times a second).
         if controller is not None:
             controller.stateChanged.connect(self.set_state)
 
@@ -140,6 +143,32 @@ class PetWindow(QWidget):
         self.bubble_enabled = bool(enabled)
         if not self.bubble_enabled:
             self.bubble.hide_bubble()
+
+    def set_reduced_motion(self, enabled: bool) -> None:
+        """Freeze body motion but keep pose, state, bubbles and buttons working."""
+        enabled = bool(enabled)
+        if enabled == self.reduced_motion:
+            return
+        self.reduced_motion = enabled
+        self._sway_x = 0.0
+        self._sway_y = 0.0
+        if enabled:
+            self._active_key = None
+            self._hover = False
+        self.update()
+
+    def set_quiet(self, enabled: bool) -> None:
+        """Quiet mode stops proactive idle actions and hides the bubble."""
+        enabled = bool(enabled)
+        if enabled == self.quiet:
+            return
+        self.quiet = enabled
+        if enabled:
+            self._active_key = None
+            self.bubble.hide_bubble()
+        else:
+            self._next_idle_at = time.monotonic() + self._rng.uniform(5.0, 8.0)
+        self.update()
 
     def is_pinned(self) -> bool:
         return bool(self.windowFlags() & Qt.WindowStaysOnTopHint)
@@ -183,6 +212,8 @@ class PetWindow(QWidget):
     def _maybe_trigger_idle(self, now: float | None = None) -> str | None:
         moment = time.monotonic() if now is None else float(now)
         if self._drag_active or self._active_key is not None:
+            return None
+        if self.quiet or self.reduced_motion:
             return None
         if self._state_action != "idle" or self._reactive:
             return None
@@ -239,7 +270,21 @@ class PetWindow(QWidget):
             loop = self._reactive or spec.loop
             frame = compute_pose(key, t, loop=loop)
             duration = spec.duration
-        if self._hover and not self._drag_active:
+        if self.reduced_motion:
+            frame = replace(
+                frame,
+                scale_x=1.0,
+                scale_y=1.0,
+                rotation=0.0,
+                dx=0.0,
+                dy=0.0,
+                mirror=False,
+                shadow=1.0,
+                yaw=0.0,
+                pitch=0.0,
+                glow=0.35,
+            )
+        elif self._hover and not self._drag_active:
             frame = replace(
                 frame,
                 scale_x=frame.scale_x * 1.035,
@@ -383,6 +428,14 @@ class PetWindow(QWidget):
         if self.bubble.isVisible():
             self.bubble.reposition(self.frameGeometry())
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if not self._timer.isActive():
+            self._next_idle_at = time.monotonic() + self._rng.uniform(5.0, 8.0)
+            self._timer.start()
+        self.update()
+
     def hideEvent(self, event) -> None:
+        self._timer.stop()
         self.bubble.hide_bubble()
         super().hideEvent(event)

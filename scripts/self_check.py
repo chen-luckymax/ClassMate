@@ -170,6 +170,40 @@ def check_pet_assets(rep: Report) -> None:
         rep.add("桌宠素材与2.5D动作库（17姿/21动作/四档尺寸/体积光曲线）", False, f"{type(exc).__name__}: {exc}")
 
 
+def check_pet_companion(rep: Report) -> None:
+    """专注计时、勿扰/减少动态、历史限长与问答卡练习页签是否都在。"""
+    try:
+        from classmate.pet_controller import MAX_HISTORY_MESSAGES
+        from classmate.pet_focus import FocusTimer
+
+        timer = FocusTimer(focus_seconds=25 * 60, break_seconds=5 * 60)
+        timer.start("focus", now=100.0)
+        assert timer.active() and timer.remaining(now=100.0) == 1500
+        assert timer.tick(now=100.0 + 1500.0) == "focus"
+        assert not timer.active() and timer.rounds_completed == 1
+        timer.start("break", now=200.0)
+        assert timer.tick(now=200.0 + 300.0) == "break"
+
+        window_src = (ROOT / "classmate" / "pet_window.py").read_text(encoding="utf-8")
+        assert "def hideEvent" in window_src and "self._timer.stop()" in window_src, "隐藏桌宠没有停表"
+        assert "def set_quiet" in window_src and "def set_reduced_motion" in window_src, "缺少勿扰/减少动态实现"
+        card_src = (ROOT / "classmate" / "pet_card.py").read_text(encoding="utf-8")
+        for marker in ("def switch_tab", "def refresh_practice", "def _submit_practice", "practiceFinished"):
+            assert marker in card_src, f"问答卡练习页签缺少 {marker}"
+        app_src = (ROOT / "classmate" / "pet_app.py").read_text(encoding="utf-8")
+        for marker in ("📝 做一题", "⏱️ 专注陪伴", "🤫 勿扰模式", "🌀 减少动态", "def show_practice"):
+            assert marker in app_src, f"桌宠菜单入口缺少 {marker}"
+        assert MAX_HISTORY_MESSAGES == 40, f"对话历史上限异常：{MAX_HISTORY_MESSAGES}"
+        rep.add(
+            "桌宠陪伴能力（专注25/5·勿扰·减少动态·历史40条·问答卡做一题）",
+            True,
+            f"FocusTimer 25/5 分钟可完成/切换 · 隐藏停表 · 对话历史上限 {MAX_HISTORY_MESSAGES} 条"
+            " · 问答卡含练习题页签与真实判分入口 · 右键/托盘入口齐全",
+        )
+    except Exception as exc:
+        rep.add("桌宠陪伴能力（专注25/5·勿扰·减少动态·历史40条·问答卡做一题）", False, f"{type(exc).__name__}: {exc}")
+
+
 def check_code_audit(rep: Report) -> None:
     """静态体检：死模块、内部导入断裂、超长文件/函数等代码堆积信号。"""
     try:
@@ -679,6 +713,7 @@ def check_desktop(rep: Report) -> None:
         assert pid and _process_alive(pid), f"桌面进程不在：pid={pid}"
         assert state.get("orb"), "desktop_state 里 orb=false，桌宠小页没开"
         assert state.get("engine") == "pyside6", f"桌面进程还是旧壳子（engine={state.get('engine')}），不是 PySide6 小页桌宠"
+        assert "focus" in state and "dnd" in state, "桌面进程还是旧版本（desktop_state 缺 focus/dnd），请重启课伴"
         aware = _dpi_awareness(pid)
         assert aware == 2, f"桌面进程 DPI awareness={aware}，应为 2（否则 125% 缩放下会发糊）"
         screen = ImageGrab.grab()
@@ -810,6 +845,7 @@ def main() -> int:
         check_pytest(rep)
     check_icon(rep)
     check_pet_assets(rep)
+    check_pet_companion(rep)
     check_code_audit(rep)
     check_note_data(rep)
     if not args.no_web:

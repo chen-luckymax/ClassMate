@@ -15,6 +15,7 @@ from .desktop_runs import desktop_command_path, read_desktop_state
 from .pet_animations import ACTIONS, MENU_GROUPS
 from .pet_controller import PetController
 from .pet_window import ASSET_DIR, PET_SIZES, AskCard, PetWindow
+from .practice_text import result_view
 from .utils import atomic_write_json, read_json
 
 
@@ -73,6 +74,7 @@ class PetApp:
         self._ticks = 0
         self._last_cmd_key: tuple[Any, str] | None = None
         self._closed = False
+        self._tray_dnd_action = None
         self.controller.geometry_provider = self._pet_geometry
         self.controller.card_geometry_provider = self._card_geometry
         self.controller.own_hwnds.update(
@@ -81,7 +83,11 @@ class PetApp:
         self._connect()
         self.pet.set_bubble_enabled(self._saved_flag("bubble", True))
         self.pet.set_pinned(self._saved_flag("pinned", True))
+        self.pet.set_reduced_motion(self._saved_flag("reduced_motion", False))
         self._place_pet(self._saved_position())
+        if self._saved_flag("dnd", False):
+            self.controller.set_dnd(True)
+        self._sync_quiet()
         self._build_tray()
         self._start_hotkey(hotkey_spec)
         self._pulse_timer = QTimer(self.app)
@@ -173,6 +179,8 @@ class PetApp:
             "pos": {"x": self.pet.x(), "y": self.pet.y()},
             "bubble": bool(self.pet.bubble_enabled),
             "pinned": bool(self.pet.is_pinned()),
+            "reduced_motion": bool(self.pet.reduced_motion),
+            "dnd": bool(self.controller.dnd),
         }
         self.ui_state = payload
         try:
@@ -204,7 +212,11 @@ class PetApp:
         self.card.hideRequested.connect(self.hide_card)
         self.card.runMenuRequested.connect(self._show_switch_menu)
         self.card.timestampClicked.connect(self.controller.open_site)
+        self.card.practiceFinished.connect(self._on_practice_finished)
         self.controller.answerReady.connect(self._on_answer_ready)
+        self.controller.focusChanged.connect(self._sync_quiet)
+        self.controller.dndChanged.connect(self._on_dnd_changed)
+        self.controller.focusFinished.connect(self._on_focus_finished)
 
     def _build_tray(self) -> None:
         if not QSystemTrayIcon.isSystemTrayAvailable():
@@ -215,10 +227,18 @@ class PetApp:
         menu.setStyleSheet(self._menu_style())
         ask_action = menu.addAction("💬 问小页")
         ask_action.triggered.connect(self.show_card)
+        practice_action = menu.addAction("📝 做一题")
+        practice_action.triggered.connect(self.show_practice)
+        focus_action = menu.addAction("⏱️ 专注 25 分钟")
+        focus_action.triggered.connect(lambda _checked=False: self._start_focus("focus"))
         random_action = menu.addAction("🎲 随机动作")
         random_action.triggered.connect(lambda _checked=False: self.pet.play_random_action())
         actions_menu = menu.addMenu("✨ 动作")
         self._populate_action_menu(actions_menu)
+        self._tray_dnd_action = menu.addAction("🤫 勿扰模式")
+        self._tray_dnd_action.setCheckable(True)
+        self._tray_dnd_action.setChecked(bool(self.controller.dnd))
+        self._tray_dnd_action.triggered.connect(self.controller.set_dnd)
         show_action = menu.addAction("👀 显示小页")
         show_action.triggered.connect(self.show_pet)
         site_action = menu.addAction("🌐 打开网页")
@@ -272,6 +292,11 @@ class PetApp:
         self.card.activateWindow()
         self.controller.set_ask_open(True)
 
+    def show_practice(self) -> None:
+        """Open the ask card directly on the practice tab."""
+        self.show_card()
+        self.card.switch_tab("practice")
+
     def hide_card(self) -> None:
         self.card.hide()
         self.controller.set_ask_open(False)
@@ -287,10 +312,17 @@ class PetApp:
             self.show_card()
 
     def _on_answer_ready(self, _result: dict[str, Any]) -> None:
-        if not self.card.isVisible():
+        if not self.card.isVisible() and not self.controller.dnd:
             self.pet.say("答好啦，点我看看～", 2400)
             if self.tray is not None:
                 self.tray.showMessage("课伴", "小页回答好啦，点我看看。", QSystemTrayIcon.Information, 2500)
+
+    def _on_practice_finished(self, result: dict[str, Any]) -> None:
+        try:
+            tone = str(result_view(result).get("tone") or "")
+        except Exception:
+            tone = ""
+        self.pet.play_action("happy" if tone == "success" else "think", announce=False)
 
     # -- menus ----------------------------------------------------------
 
@@ -362,10 +394,14 @@ class PetApp:
         menu.setStyleSheet(self._menu_style())
         ask_action = menu.addAction("💬 问小页")
         ask_action.triggered.connect(self.show_card)
+        practice_action = menu.addAction("📝 做一题")
+        practice_action.triggered.connect(self.show_practice)
         random_action = menu.addAction("🎲 随机动作")
         random_action.triggered.connect(lambda _checked=False: self.pet.play_random_action())
         actions_menu = menu.addMenu("✨ 动作")
         self._populate_action_menu(actions_menu)
+        focus_menu = menu.addMenu("⏱️ 专注陪伴")
+        self._populate_focus_menu(focus_menu)
         menu.addSeparator()
         bubble_action = menu.addAction("💭 说话气泡")
         bubble_action.setCheckable(True)
@@ -375,6 +411,14 @@ class PetApp:
         pin_action.setCheckable(True)
         pin_action.setChecked(self.pet.is_pinned())
         pin_action.triggered.connect(self._set_pinned)
+        dnd_action = menu.addAction("🤫 勿扰模式")
+        dnd_action.setCheckable(True)
+        dnd_action.setChecked(self.controller.dnd)
+        dnd_action.triggered.connect(self.controller.set_dnd)
+        reduced_action = menu.addAction("🌀 减少动态")
+        reduced_action.setCheckable(True)
+        reduced_action.setChecked(self.pet.reduced_motion)
+        reduced_action.triggered.connect(self._set_reduced_motion)
         hide_action = menu.addAction("🙈 隐藏小页")
         hide_action.triggered.connect(self.hide_pet)
         menu.addSeparator()
@@ -397,6 +441,59 @@ class PetApp:
     def _show_pet_menu(self, point: QPoint) -> None:
         menu = self._build_pet_menu()
         menu.exec(point)
+
+    def _populate_focus_menu(self, menu: QMenu) -> None:
+        active = self.controller.focus.active()
+        if active:
+            header = menu.addAction(self.controller.focus.status_text())
+            header.setEnabled(False)
+            stop_action = menu.addAction("⏹️ 结束计时")
+            stop_action.triggered.connect(self._stop_focus)
+            menu.addSeparator()
+        start_focus = menu.addAction("🍅 开始专注 25 分钟")
+        start_focus.triggered.connect(lambda _checked=False: self._start_focus("focus"))
+        start_break = menu.addAction("☕ 休息 5 分钟")
+        start_break.triggered.connect(lambda _checked=False: self._start_focus("break"))
+
+    def _start_focus(self, kind: str) -> None:
+        self.controller.start_focus(kind)
+        minutes = max(1, self.controller.focus.duration // 60)
+        self.pet.play_action("read" if kind == "focus" else "stretch", announce=False)
+        if not self.controller.dnd:
+            text = f"开始专注 {minutes} 分钟，小页陪你安静学习～" if kind == "focus" else f"休息 {minutes} 分钟，看看远处吧～"
+            self.pet.say(text, 2800)
+
+    def _stop_focus(self) -> None:
+        self.controller.stop_focus()
+        if not self.controller.dnd:
+            self.pet.say("计时结束啦，回到陪课状态。", 2000)
+
+    def _on_focus_finished(self, kind: str) -> None:
+        if self.controller.dnd:
+            return
+        self.pet.play_action("stretch" if kind == "focus" else "happy", announce=False)
+        text = "专注完成啦！起来活动一下，喝口水吧～" if kind == "focus" else "休息结束，继续加油～"
+        self.pet.say(text, 3200)
+        if self.tray is not None and not self.card.isVisible():
+            self.tray.showMessage("课伴", text, QSystemTrayIcon.Information, 3000)
+
+    def _sync_quiet(self, *_args) -> None:
+        self.pet.set_quiet(bool(self.controller.dnd or self.controller.focus.active()))
+
+    def _on_dnd_changed(self, _enabled: bool = False) -> None:
+        self._sync_quiet()
+        self._sync_tray_state()
+        self._save_ui_state()
+
+    def _sync_tray_state(self, *_args) -> None:
+        if self._tray_dnd_action is not None:
+            self._tray_dnd_action.setChecked(bool(self.controller.dnd))
+
+    def _set_reduced_motion(self, enabled: bool) -> None:
+        self.pet.set_reduced_motion(enabled)
+        self._save_ui_state()
+        if not self.controller.dnd and not enabled:
+            self.pet.say("动起来啦～", 1600)
 
     def _set_bubble_enabled(self, enabled: bool) -> None:
         self.pet.set_bubble_enabled(enabled)
@@ -425,6 +522,7 @@ class PetApp:
             if not self.pet.isVisible():
                 self.show_pet()
             self.toggle_card()
+        self.controller.tick_focus()
         self._ticks += 1
         if self._ticks % 4 == 0:
             self._check_command()

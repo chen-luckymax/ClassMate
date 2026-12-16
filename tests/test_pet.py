@@ -923,3 +923,233 @@ def test_hotkey_parser_shared_module():
     for bad in ("", "c", "ctrl+", "ctrl+alt+spacebar"):
         with pytest.raises(ValueError):
             desktop_hotkey.parse_hotkey(bad)
+
+
+# -- foundation: timers, focus, quiet, practice tab ----------------------
+
+
+def test_hidden_pet_stops_timer_and_resumes_on_show(pa):
+    QApplication.processEvents()
+    assert pa.pet.isVisible() and pa.pet._timer.isActive()
+    pa.pet.hide()
+    QApplication.processEvents()
+    assert not pa.pet._timer.isActive(), "hidden pet must stop its 20ms paint timer"
+    pa.show_pet()
+    QApplication.processEvents()
+    assert pa.pet.isVisible() and pa.pet._timer.isActive()
+
+
+def test_conversation_history_is_capped():
+    from classmate.pet_controller import MAX_HISTORY_MESSAGES
+
+    settings = Settings(data_dir=Path("unused"))
+    controller = pet_controller.PetController(settings, hotkey_spec="")
+    for index in range(MAX_HISTORY_MESSAGES + 15):
+        controller._append_chat("demo", {"role": "user", "content": f"m{index}"})
+    history = controller.conversations["demo"]
+    assert len(history) == MAX_HISTORY_MESSAGES
+    assert history[0]["content"] == "m15"
+    assert history[-1]["content"] == f"m{MAX_HISTORY_MESSAGES + 14}"
+
+
+def test_focus_session_shows_chip_finishes_and_respects_quiet(pa):
+    finished: list[str] = []
+    pa.controller.focusFinished.connect(finished.append)
+    assert not pa.controller.focus.active()
+    pa._start_focus("focus")
+    QApplication.processEvents()
+    assert pa.controller.focus.active() and pa.controller.focus.kind == "focus"
+    assert pa.pet.quiet is True
+    assert pa.card.focus_chip.text().startswith("🍅 专注中")
+    assert not pa.card.focus_chip.isHidden()
+    payload = json.loads((pa.settings.data_dir / "desktop_state.json").read_text(encoding="utf-8"))
+    assert payload["focus"]["active"] is True and payload["focus"]["kind"] == "focus"
+    # While focusing, the pet stays awake instead of sleeping after idle time.
+    pa.controller._last_activity = time.monotonic() - 1000
+    pa.controller._maybe_rest()
+    assert pa.controller.pet_state != "sleep"
+
+    pa.controller.tick_focus(now=pa.controller.focus.ends_at + 0.2)
+    QApplication.processEvents()
+    assert finished == ["focus"]
+    assert not pa.controller.focus.active()
+    assert pa.pet.quiet is False, "finishing focus restores normal idle behaviour"
+    assert pa.card.focus_chip.isHidden()
+    assert "专注完成" in pa.controller.status
+    assert pa.controller.focus.rounds_completed == 1
+
+    pa._start_focus("break")
+    QApplication.processEvents()
+    assert pa.controller.focus.kind == "break" and pa.pet.quiet is True
+    pa._stop_focus()
+    QApplication.processEvents()
+    assert not pa.controller.focus.active() and pa.pet.quiet is False
+    assert "计时结束" in pa.controller.status
+
+
+def test_dnd_and_reduced_motion_persist_and_gate_proactive_behaviour(pa):
+    pa.show_card()
+    QApplication.processEvents()
+    menu = pa._build_pet_menu()
+    by_text = {action.text(): action for action in menu.actions() if not action.isSeparator()}
+    for label in ("📝 做一题", "⏱️ 专注陪伴", "🤫 勿扰模式", "🌀 减少动态"):
+        assert label in by_text
+    dnd_action = by_text["🤫 勿扰模式"]
+    reduced_action = by_text["🌀 减少动态"]
+    assert dnd_action.isCheckable() and not dnd_action.isChecked()
+    assert reduced_action.isCheckable() and not reduced_action.isChecked()
+
+    pa.pet._next_idle_at = time.monotonic() - 1.0
+    dnd_action.trigger()
+    QApplication.processEvents()
+    assert pa.controller.dnd is True and pa.pet.quiet is True
+    assert pa.pet._maybe_trigger_idle() is None
+    pa.pet._next_idle_at = time.monotonic() - 1.0
+    assert pa.pet._maybe_trigger_idle() is None
+    assert not pa.pet.bubble.isVisible()
+    # DND suppresses proactive bubbles/tray pings, including hidden-card answers.
+    pa.hide_card()
+    pa.pet.bubble.hide_bubble()
+    pa._on_answer_ready({"ok": True})
+    assert not pa.pet.bubble.isVisible()
+    saved = json.loads((pa.settings.data_dir / "pet_ui.json").read_text(encoding="utf-8"))
+    assert saved["dnd"] is True
+    # A focus timer finishing during DND stays silent (status only, no bubble/action).
+    finished: list[str] = []
+    pa.controller.focusFinished.connect(finished.append)
+    pa.controller.start_focus("focus")
+    QApplication.processEvents()
+    pa.pet.bubble.hide_bubble()
+    state_before = pa.controller.pet_state
+    pa.controller.tick_focus(now=pa.controller.focus.ends_at + 0.1)
+    QApplication.processEvents()
+    assert finished == ["focus"]
+    assert not pa.pet.bubble.isVisible()
+    assert pa.controller.pet_state == state_before
+    assert pa.pet.quiet is True
+
+    reduced_action.trigger()
+    QApplication.processEvents()
+    assert pa.pet.reduced_motion is True
+    assert pa.pet._maybe_trigger_idle() is None
+    pa.pet.play_action("wave", announce=False)
+    frame = pa.pet.sample(now=time.monotonic() + 0.2)[3]
+    assert frame.rotation == 0 and frame.dy == 0 and frame.scale_x == 1.0 and frame.scale_y == 1.0
+    assert frame.yaw == 0 and frame.pitch == 0
+    saved = json.loads((pa.settings.data_dir / "pet_ui.json").read_text(encoding="utf-8"))
+    assert saved["reduced_motion"] is True
+
+    # Build a fresh menu from controller state so the toggles reflect reality.
+    menu2 = pa._build_pet_menu()
+    by_text2 = {action.text(): action for action in menu2.actions() if not action.isSeparator()}
+    assert by_text2["🤫 勿扰模式"].isChecked()
+    assert by_text2["🌀 减少动态"].isChecked()
+    by_text2["🤫 勿扰模式"].trigger()
+    by_text2["🌀 减少动态"].trigger()
+    QApplication.processEvents()
+    assert pa.controller.dnd is False and pa.pet.quiet is False
+    assert pa.pet.reduced_motion is False
+    saved = json.loads((pa.settings.data_dir / "pet_ui.json").read_text(encoding="utf-8"))
+    assert saved["dnd"] is False and saved["reduced_motion"] is False
+
+
+def test_ui_prefs_survive_restart(qapp, settings):
+    first = PetApp(settings, hotkey_spec="", hidden=True)
+    first._set_reduced_motion(True)
+    first.controller.set_dnd(True)
+    first.shutdown()
+    qapp.processEvents()
+    second = PetApp(settings, hotkey_spec="", hidden=True)
+    try:
+        assert second.pet.reduced_motion is True
+        assert second.controller.dnd is True
+        assert second.pet.quiet is True
+    finally:
+        second.shutdown()
+        qapp.processEvents()
+
+
+def test_card_practice_tab_loads_note_and_submits_real_helper(pa, monkeypatch):
+    note = """# Go 结构体
+
+## 练习
+
+- 改这里：把输出改成 `ok`。
+
+```go
+package main
+
+func main() {}
+```
+"""
+    (pa.settings.data_dir / "videos" / "demo" / "note.md").write_text(note, encoding="utf-8")
+    calls: list[dict] = []
+
+    def fake_submit(settings, *, run_id, exercise, code):
+        calls.append({"settings": settings, "run_id": run_id, "exercise": exercise, "code": code})
+        return {
+            "ok": True,
+            "verdict": "correct",
+            "correct": True,
+            "feedback": "改对了。",
+            "stdout": "ok",
+        }
+
+    from classmate import pet_card
+
+    monkeypatch.setattr(pet_card, "submit_exercise", fake_submit)
+    results: list[dict] = []
+    pa.card.practiceFinished.connect(results.append)
+
+    pa.show_card()
+    QApplication.processEvents()
+    assert pa.card.width() == 412 and pa.card.height() == 568
+    QTest.mouseClick(pa.card.practice_tab_btn, Qt.LeftButton)
+    QApplication.processEvents()
+    assert pa.card._tab_index == 1
+    assert pa.card.stack.currentIndex() == 1
+    assert pa.card.practice_pick.count() == 1
+    assert pa.card.practice_submit_btn.isEnabled()
+    assert "把输出改成" in pa.card.practice_statement.toPlainText()
+    assert "func main" in pa.card.practice_code.toPlainText()
+    assert pa.card.practice_result.isVisible()
+    assert pa.card.practice_result.height() >= 28
+    assert pa.card.status_label.geometry().bottom() <= pa.card.height()
+
+    pa.card.practice_code.setPlainText("package main\n// edited")
+    QTest.mouseClick(pa.card.practice_submit_btn, Qt.LeftButton)
+    assert wait_until(lambda: not pa.card._practice_busy and "做对了" in pa.card.status_label.text(), 4000)
+    assert calls and calls[0]["run_id"] == "demo"
+    assert "// edited" in calls[0]["code"]
+    assert "改对了" in pa.card.practice_result.toPlainText()
+    assert results and results[0]["verdict"] == "correct"
+    # Reset restores starter code; empty code is rejected without a request.
+    pa.card._reset_practice_code()
+    assert pa.card.practice_code.toPlainText().strip().startswith("package main")
+    before = len(calls)
+    pa.card.practice_code.setPlainText("   ")
+    pa.card._submit_practice()
+    assert "空" in pa.card.status_label.text() and len(calls) == before
+
+    # Stale worker results (from an earlier run / submission) are ignored.
+    saved_status = pa.card._status_text
+    pa.card._on_practice_result(pa.card._practice_token + 50, {"ok": False, "error": "stale"})
+    assert pa.card._status_text == saved_status
+
+
+def test_card_practice_tab_empty_state_and_enter_shortcut(pa):
+    pa.show_practice()
+    QApplication.processEvents()
+    assert pa.card.isVisible() and pa.card._tab_index == 1
+    # Fixture note has no exercise: controls disabled and clear copy shown.
+    assert not pa.card.practice_submit_btn.isEnabled()
+    assert not pa.card.practice_code.isEnabled()
+    assert "还没有可运行" in pa.card.practice_statement.toPlainText()
+    pa.card.ask_tab_btn.click()
+    QApplication.processEvents()
+    assert pa.card._tab_index == 0
+    assert pa.card.chat.isVisible() and pa.card.input.isVisible()
+    assert not pa.card.practice_code.isVisible()
+    pa.card.practice_tab_btn.click()
+    QApplication.processEvents()
+    assert pa.card._tab_index == 1 and pa.card.practice_code.isVisible()
