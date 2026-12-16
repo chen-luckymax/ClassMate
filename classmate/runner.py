@@ -13,6 +13,7 @@ import os
 import re
 import subprocess
 import sys
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -103,9 +104,9 @@ def start_job(
     run_id: str | None = None,
     scenario: str | None = None,
 ) -> dict[str, Any]:
-    # Microseconds prevent two jobs for the same source started in the same
-    # second from sharing a work directory and moving each other to .bak.
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    # Windows 的 datetime.now() 实际只有 ~15ms 粒度，同一秒连点两次会得到
+    # 完全相同的微秒值；再加一小段随机串，保证工作目录永不撞车。
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f") + "_" + uuid.uuid4().hex[:6]
     stem = Path(source).stem if not source.lower().startswith("http") else source
     if quick:
         default_id = f"{stamp}_quick_{safe_slug(stem, 'clip')[:24]}"

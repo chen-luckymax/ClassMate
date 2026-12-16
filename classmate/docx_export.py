@@ -259,21 +259,13 @@ def parse_note(text: str) -> list[Block]:
             body_end = total if close is None else close
             body = "\n".join(lines[i + 1 : body_end])
             next_i = total if close is None else close + 1
-            # The changed example is a two-column row: changed code and its real
-            # output. Emit one block so the renderer cannot split them.
-            if lang == "go-change" and close is not None:
-                left_line, left_rel = _image_after(lines, close + 1, "figures/change_code_", 10)
-                right_line, right_rel = _image_after(lines, close + 1, "figures/change_run_", 20)
-                if left_line is not None and right_line is not None:
-                    blocks.append(Block("figure_pair", left_rel=left_rel, right_rel=right_rel))
-                    next_i = right_line + 1
-                    i = next_i
-                    continue
+            # 「改后」示例与普通示例一样：保留可复制的代码文本，只留真实运行结果图
+            # （normalize_note_markdown 已删掉 change_code 截图和重复输出文本）。
             # A rendered code figure replaces the copyable text in Word: the
             # picture is the thing the example asks the reader to look at.
             skip_text = False
             lowered = lang.lower()
-            if lowered in {"go", "golang"}:
+            if lowered in {"go", "golang", "go-change", "golang-change"}:
                 skip_text = _image_after(lines, next_i, "figures/code_", 6)[1] != ""
             elif lowered in {"text", ""}:
                 skip_text = _image_after(lines, next_i, "figures/run_", 6)[1] != ""
@@ -319,9 +311,9 @@ def parse_note(text: str) -> list[Block]:
         if image:
             caption, rel = image.group(1), image.group(2)
             normalized = rel.replace("\\", "/")
-            if "figures/code_" in normalized or "figures/run_" in normalized:
+            if "figures/code_" in normalized or "figures/run_" in normalized or "figures/change_run_" in normalized:
                 width = WIDE_IMAGE_IN
-            elif "figures/change_code_" in normalized or "figures/change_run_" in normalized:
+            elif "figures/change_code_" in normalized:
                 width = PAIR_IMAGE_IN
             else:
                 width = DEFAULT_IMAGE_IN

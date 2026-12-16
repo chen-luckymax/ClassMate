@@ -43,13 +43,23 @@ def test_label_and_order_survive():
     assert out.index("运行结果：") < out.index("figures/run_04.png")
 
 
-def test_change_pair_is_left_alone():
+def test_change_pair_keeps_code_and_result_picture_only():
     note = (
         "```go-change\npackage main\n```\n\n"
-        "![改后](figures/change_code_1.png)\n\n"
-        "![输出](figures/change_run_1.png)\n"
+        "![](figures/change_code_1.png)\n\n"
+        "改后运行结果：\n\n"
+        "```text\n{\"Age\":24}\n```\n\n"
+        "![](figures/change_run_1.png)\n"
     )
-    assert normalize_note_markdown(note) == note
+    out = normalize_note_markdown(note)
+    assert "package main" in out
+    assert "figures/change_code_1.png" not in out
+    assert "```text" not in out
+    assert '{"Age":24}' not in out
+    assert "figures/change_run_1.png" in out
+    assert out.count("改后运行结果：") == 1
+    # 再跑一遍必须稳定，不会把图片也删掉。
+    assert normalize_note_markdown(out) == out
 
 
 def test_code_without_a_figure_is_untouched():

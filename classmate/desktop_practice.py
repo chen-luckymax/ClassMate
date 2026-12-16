@@ -99,6 +99,8 @@ class PracticeWindow:
         self.on_done = on_done
         self._queue: queue.Queue[dict[str, Any]] = queue.Queue()
         self._polling = False
+        self.width = desktop_theme.px(self.WIDTH)
+        self.height = min(desktop_theme.px(self.HEIGHT), max(desktop_theme.px(480), int(parent.winfo_screenheight()) - desktop_theme.px(70)))
 
         self.top = tk.Toplevel(parent)
         # Starts with 课伴 so the floating window treats it as its own window
@@ -119,17 +121,17 @@ class PracticeWindow:
             header = tk.Frame(
                 self.top,
                 bg=desktop_theme.CARD,
-                height=50,
+                height=desktop_theme.px(56),
                 highlightthickness=1,
                 highlightbackground=desktop_theme.LINE,
             )
             header.pack(fill="x")
             header.pack_propagate(False)
-            self._icon_photo = desktop_theme.load_icon_photo(header, 26)
+            self._icon_photo = desktop_theme.load_icon_photo(header, desktop_theme.px(32))
             if self._icon_photo is not None:
-                tk.Label(header, image=self._icon_photo, bg=desktop_theme.CARD).pack(side="left", padx=(14, 8), pady=10)
+                tk.Label(header, image=self._icon_photo, bg=desktop_theme.CARD).pack(side="left", padx=(desktop_theme.px(14), desktop_theme.px(9)), pady=desktop_theme.px(9))
             else:
-                tk.Label(header, text="◐", bg=desktop_theme.CARD, fg=desktop_theme.ACCENT, font=desktop_theme.font(16, "bold")).pack(side="left", padx=(14, 8))
+                tk.Label(header, text="♛", bg=desktop_theme.CARD, fg=desktop_theme.ACCENT, font=desktop_theme.font(16, "bold")).pack(side="left", padx=(desktop_theme.px(14), desktop_theme.px(9)))
             title = str(self.run.get("title") or self.run.get("run_id") or "")
             tk.Label(
                 header,
@@ -146,13 +148,13 @@ class PracticeWindow:
                 bg=desktop_theme.CARD,
                 fg=desktop_theme.MUTED,
                 font=desktop_theme.font(12),
-                padx=14,
+                padx=desktop_theme.px(15),
                 cursor="hand2",
             )
             close.pack(side="right", fill="y")
             close.bind("<Button-1>", lambda _event: self.close())
 
-            body = tk.Frame(self.top, bg=desktop_theme.PAPER, padx=14, pady=12)
+            body = tk.Frame(self.top, bg=desktop_theme.PAPER, padx=desktop_theme.px(15), pady=desktop_theme.px(13))
             body.pack(fill="both", expand=True)
 
             if len(self.exercises) > 1:
@@ -189,13 +191,13 @@ class PracticeWindow:
                 bg=desktop_theme.CARD,
                 fg=desktop_theme.INK,
                 font=desktop_theme.font(9),
-                padx=10,
-                pady=8,
+                padx=desktop_theme.px(11),
+                pady=desktop_theme.px(9),
                 state="disabled",
                 highlightthickness=1,
                 highlightbackground=desktop_theme.LINE,
             )
-            self.statement.pack(fill="x", pady=(4, 10))
+            self.statement.pack(fill="x", pady=(desktop_theme.px(4), desktop_theme.px(11)))
 
             tk.Label(
                 body, text="你的代码（可直接修改）", bg=desktop_theme.PAPER, fg=MUTED_COLOR, font=desktop_theme.font(9, "bold")
@@ -206,7 +208,7 @@ class PracticeWindow:
                 highlightthickness=1,
                 highlightbackground=desktop_theme.LINE,
             )
-            code_frame.pack(fill="both", expand=True, pady=(4, 10))
+            code_frame.pack(fill="both", expand=True, pady=(desktop_theme.px(4), desktop_theme.px(11)))
             scroll = tk.Scrollbar(code_frame)
             scroll.pack(side="right", fill="y")
             self.code_text = tk.Text(
@@ -220,8 +222,8 @@ class PracticeWindow:
                 fg=desktop_theme.INK,
                 insertbackground=desktop_theme.INK,
                 font=desktop_theme.font(10, mono=True),
-                padx=10,
-                pady=8,
+                padx=desktop_theme.px(10),
+                pady=desktop_theme.px(8),
                 undo=True,
                 yscrollcommand=scroll.set,
             )
@@ -229,7 +231,7 @@ class PracticeWindow:
             scroll.configure(command=self.code_text.yview)
 
             buttons = tk.Frame(body, bg=desktop_theme.PAPER)
-            buttons.pack(fill="x", pady=(0, 8))
+            buttons.pack(fill="x", pady=(0, desktop_theme.px(9)))
             self.submit_btn = desktop_theme.button(
                 buttons,
                 "提交批改",
@@ -249,7 +251,7 @@ class PracticeWindow:
                 size=9,
                 padx=10,
                 pady=5,
-            ).pack(side="left", padx=(8, 0))
+            ).pack(side="left", padx=(desktop_theme.px(8), 0))
             desktop_theme.button(
                 buttons,
                 "关闭",
@@ -269,7 +271,7 @@ class PracticeWindow:
                 font=desktop_theme.font(9),
                 anchor="w",
                 justify="left",
-                wraplength=580,
+                wraplength=desktop_theme.px(560),
             )
             self.status_label.pack(fill="x")
 
@@ -283,23 +285,23 @@ class PracticeWindow:
                 bg=desktop_theme.CARD,
                 fg=desktop_theme.INK,
                 font=desktop_theme.font(9),
-                padx=10,
-                pady=8,
+                padx=desktop_theme.px(10),
+                pady=desktop_theme.px(8),
                 state="disabled",
                 highlightthickness=1,
                 highlightbackground=desktop_theme.LINE,
             )
-            self.result.pack(fill="both", expand=True, pady=(4, 0))
+            self.result.pack(fill="both", expand=True, pady=(desktop_theme.px(4), 0))
     def _place(self, parent: Any) -> None:
         try:
             self.top.update_idletasks()
             px = int(parent.winfo_rootx())
             py = int(parent.winfo_rooty())
-            x = max(8, px - self.WIDTH - 16)
-            y = max(8, py - 80)
-            self.top.geometry(f"{self.WIDTH}x{self.HEIGHT}+{x}+{y}")
+            x = max(desktop_theme.px(8), px - self.width - desktop_theme.px(16))
+            y = max(desktop_theme.px(8), py - desktop_theme.px(80))
+            self.top.geometry(f"{self.width}x{self.height}+{x}+{y}")
         except Exception:
-            self.top.geometry(f"{self.WIDTH}x{self.HEIGHT}")
+            self.top.geometry(f"{self.width}x{self.height}")
 
     # -- content --------------------------------------------------------
 

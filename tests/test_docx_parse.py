@@ -70,15 +70,23 @@ def test_go_fence_without_a_figure_stays_as_text():
     assert blocks[0].text == "package main"
 
 
-def test_change_pair_becomes_one_block_and_swallows_both_images():
+def test_change_pair_keeps_code_and_result_image_only():
+    """改后示例和普通示例一致：留下可复制的代码文本 + 运行结果图。
+
+    以前这里会把改后代码和结果压成一张 figure_pair 双栏图；网页端已经改成
+    “代码文本 + 结果图”，Word 导出也跟着统一，避免下载出来的笔记又是另一种样子。
+    """
     blocks = parse_note(
         "```go-change\npackage main\n```\n\n"
         "![改后](figures/change_code_1.png)\n\n"
+        "改后运行结果：\n\n"
         "![输出](figures/change_run_1.png)\n"
     )
-    assert [block.kind for block in blocks] == ["figure_pair"]
-    assert blocks[0].left_rel.endswith("change_code_1.png")
-    assert blocks[0].right_rel.endswith("change_run_1.png")
+    assert [block.kind for block in blocks] == ["code", "image"]
+    assert blocks[0].text == "package main"
+    assert blocks[0].lang == "go-change"
+    assert blocks[1].rel.endswith("change_run_1.png")
+    assert float(blocks[1].text) == 6.0
 
 
 def test_run_label_is_skipped_when_the_picture_carries_it():
@@ -100,10 +108,10 @@ def test_lists_quotes_and_rules_keep_their_kind():
 
 def test_image_width_is_chosen_by_role():
     wide = parse_note("![代码](figures/code_1.png)")[0]
-    pair = parse_note("![改后](figures/change_run_1.png)")[0]
+    result = parse_note("![改后](figures/change_run_1.png)")[0]
     plain = parse_note("![截图](images/a.png)")[0]
     assert float(wide.text) == 6.0
-    assert float(pair.text) == 2.85
+    assert float(result.text) == 6.0
     assert float(plain.text) == 4.7
 
 

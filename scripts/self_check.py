@@ -1,0 +1,692 @@
+r"""课伴交付前自检：把「用户上次踩过的坑」变成每次都跑的硬检查。
+
+默认跑完四层：
+1. 全量 pytest
+2. 笔记数据不变量（重复结果/代码截图是否已去重、规范化是否幂等）
+3. 真实网页 E2E（Chrome CDP）：页首回顶、皇冠 favicon、块指示居中、切块不跳底、设置页无 JSON 编辑器
+4. 真实桌面课伴（Windows）：进程/DPI、悬浮球尺寸、真鼠标点击能打开面板、面板清晰度与尺寸、截图留证
+
+用法：
+    .\.venv\Scripts\python.exe scripts\self_check.py
+
+可选参数：
+    --skip-pytest     只跑快速 UI/桌面实测（改版式时用）
+    --no-desktop      没有桌面会话（CI/远程）时跳过桌面实测
+    --no-web          跳过 Chrome 网页实测
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import ctypes
+import json
+import os
+import platform
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+BASE_URL = "http://127.0.0.1:8501"
+HEALTH_URL = f"{BASE_URL}/_stcore/health"
+PROFILE_HEALTH_URL = "http://127.0.0.1:8090/health"
+OUT_DIR = ROOT / "artifacts" / "self-check" / "latest"
+CHROME_CANDIDATES = (
+    os.environ.get("CHROME_PATH", ""),
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+)
+
+
+def _ensure_venv() -> None:
+    """requests/websockets/PIL 都装在 .venv 里；被系统 python 启动时自动重入。"""
+    venv_py = ROOT / ".venv" / "Scripts" / "python.exe"
+    if (
+        platform.system() == "Windows"
+        and venv_py.exists()
+        and Path(sys.executable).resolve() != venv_py.resolve()
+        and os.environ.get("CLASSMATE_SELF_CHECK_REEXEC") != "1"
+    ):
+        env = dict(os.environ)
+        env["CLASSMATE_SELF_CHECK_REEXEC"] = "1"
+        raise SystemExit(subprocess.run([str(venv_py), str(Path(__file__).resolve()), *sys.argv[1:]], cwd=ROOT, env=env).returncode)
+
+
+class Report:
+    def __init__(self) -> None:
+        self.items: list[dict] = []
+
+    def add(self, name: str, ok: bool, detail: str = "", *, skipped: bool = False) -> bool:
+        status = "SKIP" if skipped else ("PASS" if ok else "FAIL")
+        self.items.append({"name": name, "ok": bool(ok), "skipped": bool(skipped), "status": status, "detail": detail})
+        print(f"[{status}] {name}" + (f" — {detail}" if detail else ""), flush=True)
+        return bool(ok)
+
+    @property
+    def ok(self) -> bool:
+        return all(i["ok"] for i in self.items)
+
+    def failed(self) -> list[dict]:
+        return [i for i in self.items if not i["ok"]]
+
+
+# --------------------------------------------------------------------- pytest
+def check_pytest(rep: Report) -> None:
+    started = time.time()
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=1200,
+        )
+    except subprocess.TimeoutExpired:
+        rep.add("全量测试 pytest", False, "超过 20 分钟未结束")
+        return
+    lines = [ln.strip() for ln in (proc.stdout + "\n" + proc.stderr).splitlines() if ln.strip()]
+    tail = " | ".join(lines[-3:])[:400]
+    rep.add("全量测试 pytest", proc.returncode == 0, f"{time.time() - started:.1f}s · {tail}")
+
+
+# --------------------------------------------------------------------- static
+def check_icon(rep: Report) -> None:
+    try:
+        from PIL import Image
+
+        path = ROOT / "assets" / "classmate.png"
+        img = Image.open(path)
+        assert img.mode == "RGBA", f"图标需要透明底 RGBA，实际 {img.mode}"
+        w, h = img.size
+        assert w >= 256 and h >= 256, f"分辨率太低：{w}x{h}"
+        assert w == h, f"应为正方形：{w}x{h}"
+        alpha = img.getchannel("A")
+        assert alpha.getpixel((0, 0)) == 0, "四角应透明"
+        gray = img.convert("L")
+        import statistics
+
+        px = [gray.getpixel((x, y)) for x in range(0, w, 8) for y in range(0, h, 8) if alpha.getpixel((x, y)) > 200]
+        assert len(px) > 500, "不透明主体太小"
+        spread = statistics.pstdev(px)
+        assert spread > 25, f"图标细节对比不足（std={spread:.1f}），可能糊成一片"
+        rep.add("皇冠图标资产", True, f"{w}x{h} RGBA，主体对比 std={spread:.1f}")
+    except Exception as exc:
+        rep.add("皇冠图标资产", False, f"{type(exc).__name__}: {exc}")
+
+
+def check_note_data(rep: Report) -> None:
+    try:
+        from classmate.note_text import normalize_note_markdown
+
+        code_markers = ("figures/code_", "figures/change_code_")
+        result_re = re.compile(r"figures/(?:change_)?run_\d+\.png")
+        go_fence_re = re.compile(r"^```(?:go|golang|go-change|golang-change)\s*$", re.MULTILINE)
+        notes = sorted((ROOT / "data" / "videos").glob("*/note.md"))
+        assert notes, "data/videos 下没有 note.md，无法检查笔记"
+        total_code = 0
+        total_result = 0
+        problems: list[str] = []
+        for path in notes:
+            raw = path.read_text(encoding="utf-8")
+            norm = normalize_note_markdown(raw)
+            again = normalize_note_markdown(norm)
+            name = path.parent.name
+            if norm != again:
+                problems.append(f"{name}: 规范化不是幂等的")
+            if "```text" in norm:
+                problems.append(f"{name}: 还残留重复的输出文本块")
+            if any(m in norm for m in code_markers):
+                problems.append(f"{name}: 还残留重复的代码截图")
+            raw_code = len(go_fence_re.findall(raw))
+            norm_code = len(go_fence_re.findall(norm))
+            raw_result = len(result_re.findall(raw))
+            norm_result = len(result_re.findall(norm))
+            if norm_code < raw_code:
+                problems.append(f"{name}: 代码块被误删（{raw_code} -> {norm_code}）")
+            if norm_result < raw_result:
+                problems.append(f"{name}: 运行结果图被误删（{raw_result} -> {norm_result}）")
+            total_code += norm_code
+            total_result += norm_result
+        if problems:
+            rep.add("笔记重复结果清理（全部数据）", False, "；".join(problems)[:500])
+        else:
+            rep.add("笔记重复结果清理（全部数据）", True, f"{len(notes)} 份笔记，保留 {total_code} 个代码块 / {total_result} 张运行结果图，无重复文本与代码截图")
+    except Exception as exc:
+        rep.add("笔记重复结果清理（全部数据）", False, f"{type(exc).__name__}: {exc}")
+
+
+# --------------------------------------------------------------------- CDP
+class CDP:
+    def __init__(self, port: int, profile: str, width: int = 1440, height: int = 1000) -> None:
+        import requests
+        from websockets.sync.client import connect
+
+        self.counter = 0
+        self.requests = requests
+        chrome = next((c for c in CHROME_CANDIDATES if c and Path(c).exists()), None)
+        if not chrome:
+            raise RuntimeError("找不到 Chrome，无法做网页实测（可用 CHROME_PATH 指定）")
+        self.proc = subprocess.Popen(
+            [
+                chrome,
+                "--headless=new",
+                "--disable-gpu",
+                "--no-sandbox",
+                "--no-first-run",
+                "--hide-scrollbars",
+                f"--window-size={width},{height}",
+                f"--remote-debugging-port={port}",
+                f"--user-data-dir={profile}",
+                "about:blank",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        ws_url = None
+        for _ in range(80):
+            try:
+                infos = self.requests.get(f"http://127.0.0.1:{port}/json/list", timeout=1).json()
+                pages = [i for i in infos if i.get("type") == "page"]
+                if pages:
+                    ws_url = pages[0]["webSocketDebuggerUrl"]
+                    break
+            except Exception:
+                pass
+            time.sleep(0.25)
+        if not ws_url:
+            self.close()
+            raise RuntimeError("Chrome CDP 没有响应")
+        self.ws = connect(ws_url, max_size=50_000_000, legacy=True)
+        self.call("Page.enable")
+        self.call("Runtime.enable")
+        self.call("Emulation.setDeviceMetricsOverride", {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": False})
+
+    def call(self, method: str, params: dict | None = None) -> dict:
+        self.counter += 1
+        mid = self.counter
+        self.ws.send(json.dumps({"id": mid, "method": method, "params": params or {}}))
+        while True:
+            msg = json.loads(self.ws.recv())
+            if msg.get("id") == mid:
+                if "error" in msg:
+                    raise RuntimeError(f"{method}: {msg['error']}")
+                return msg.get("result", {})
+
+    def js(self, expr: str):
+        res = self.call("Runtime.evaluate", {"expression": expr, "returnByValue": True, "awaitPromise": True})
+        if "exceptionDetails" in res:
+            raise RuntimeError(f"JS 异常: {res['exceptionDetails']}")
+        return res.get("result", {}).get("value")
+
+    def js_obj(self, expr: str) -> dict:
+        value = self.js(expr)
+        if isinstance(value, dict):
+            return value
+        return json.loads(value)
+
+    def navigate(self, url: str, ready_text: str = "ClassMate", timeout: float = 35.0) -> None:
+        nav = self.call("Page.navigate", {"url": url})
+        deadline = time.time() + timeout
+        last: dict | None = None
+        last_err = ""
+        while time.time() < deadline:
+            time.sleep(0.5)
+            try:
+                last = self.js_obj(
+                    "(() => ({ready: document.readyState, url: location.href, text: (document.body.innerText||'').slice(0,500), "
+                    "skeleton: !!document.querySelector('[data-testid=\"stSkeleton\"]'), "
+                    "hasApp: !!document.querySelector('[data-testid=\"stAppViewContainer\"]')}))()"
+                )
+                last_err = ""
+            except Exception as exc:
+                last_err = f"{type(exc).__name__}: {exc}"
+                continue
+            if last.get("hasApp") and not last.get("skeleton") and ready_text in last.get("text", ""):
+                return
+        raise RuntimeError(f"页面没有在 {timeout:.0f}s 内加载出来：{url} · nav={nav} · last={last} · err={last_err}")
+
+    def screenshot(self, out: Path, full: bool = False) -> None:
+        if full:
+            metrics = self.call("Page.getLayoutMetrics")
+            size = metrics.get("cssContentSize") or metrics.get("contentSize")
+            height = min(int(size["height"]), 6000)
+            params = {"format": "png", "captureBeyondViewport": True, "clip": {"x": 0, "y": 0, "width": 1440, "height": height, "scale": 1}}
+        else:
+            params = {"format": "png"}
+        shot = self.call("Page.captureScreenshot", params)
+        out.write_bytes(base64.b64decode(shot["data"]))
+
+    def close(self) -> None:
+        try:
+            if getattr(self, "ws", None) is not None:
+                self.ws.close()
+        except Exception:
+            pass
+        try:
+            self.proc.terminate()
+            self.proc.wait(timeout=5)
+        except Exception:
+            try:
+                self.proc.kill()
+            except Exception:
+                pass
+
+
+WEB_SNAPSHOT_JS = r"""
+(() => {
+  const main = document.getElementById('stMain');
+  const note = document.querySelector('.st-key-note');
+  const ind = document.querySelector('.block-indicator');
+  const nr = note ? note.getBoundingClientRect() : null;
+  const ir = ind ? ind.getBoundingClientRect() : null;
+  const text = document.body.innerText || '';
+  const exc = document.querySelectorAll('[data-testid="stException"], .stException').length;
+  const buttons = [...document.querySelectorAll('button')].map(b => (b.innerText || '').trim());
+  return JSON.stringify({
+    scrollTop: main ? Math.round(main.scrollTop) : null,
+    scrollHeight: main ? main.scrollHeight : null,
+    fav: [...document.querySelectorAll('link[rel*=icon]')].map(l => l.href.slice(0, 32)),
+    brandNaturalWidth: document.querySelector('.brand-mark') ? document.querySelector('.brand-mark').naturalWidth : 0,
+    indicator: ind ? (ind.innerText || '').trim() : null,
+    noteCenter: nr ? Math.round((nr.left + nr.right) / 2) : null,
+    indCenter: ir ? Math.round((ir.left + ir.right) / 2) : null,
+    exc,
+    hasNext: buttons.some(t => t.includes('下一块')),
+    prevCount: buttons.filter(t => t.includes('上一块')).length,
+    nextCount: buttons.filter(t => t.includes('下一块')).length,
+    text,
+  });
+})()
+"""
+
+
+def _pick_web_run() -> str:
+    preferred = ROOT / "data" / "videos" / "speed_p17_2" / "note.md"
+    if preferred.exists():
+        return "speed_p17_2"
+    candidates = []
+    for note in sorted((ROOT / "data" / "videos").glob("*/note.md")):
+        text = note.read_text(encoding="utf-8")
+        if "figures/run_" in text or "figures/change_run_" in text:
+            candidates.append(note.parent.name)
+    if not candidates:
+        raise RuntimeError("找不到带运行结果图的课程 run")
+    return candidates[0]
+
+
+def check_web(rep: Report) -> None:
+    import requests
+
+    # 服务健康
+    try:
+        h1 = requests.get(HEALTH_URL, timeout=3)
+        assert h1.status_code == 200, f"Streamlit health={h1.status_code}"
+        try:
+            h2 = requests.get(PROFILE_HEALTH_URL, timeout=3)
+            profile_detail = f"profile={h2.status_code}"
+            profile_ok = h2.status_code == 200
+        except Exception as exc:
+            profile_detail = f"profile 未响应: {exc}"
+            profile_ok = False
+        rep.add("本地服务健康", profile_ok, f"8501={h1.status_code} · {profile_detail}")
+    except Exception as exc:
+        rep.add("本地服务健康", False, f"8501 未就绪：{exc}")
+        return
+
+    try:
+        run_id = _pick_web_run()
+    except Exception as exc:
+        rep.add("网页实测", False, str(exc))
+        return
+    port = _free_port()
+    profile = tempfile.mkdtemp(prefix="cm_selfcheck_chrome_")
+    cdp: CDP | None = None
+    try:
+        cdp = CDP(port, profile)
+        url = f"{BASE_URL}/?run={run_id}&t=126"
+        cdp.navigate(url)
+        time.sleep(2.0)
+        snap = cdp.js_obj(WEB_SNAPSHOT_JS)
+        text = snap.get("text", "")
+        problems: list[str] = []
+
+        # 1) 打开页面停在最上面
+        if snap["scrollTop"] is None:
+            problems.append("找不到滚动容器 stMain")
+        elif snap["scrollTop"] > 2:
+            problems.append(f"打开页面停在 scrollTop={snap['scrollTop']}，没有回到页首")
+        # 2) 皇冠 favicon / 品牌 logo
+        if not any(f.startswith("data:image/png;base64,") for f in snap["fav"]):
+            problems.append(f"favicon 不是内置皇冠 data URL：{snap['fav']}")
+        if int(snap.get("brandNaturalWidth") or 0) < 256:
+            problems.append(f"品牌皇冠 logo 没加载好：naturalWidth={snap.get('brandNaturalWidth')}")
+        # 3) 第 1 / N 块居中、按钮不重复
+        ind = snap.get("indicator") or ""
+        if not ind.startswith("第 1 /"):
+            problems.append(f"初始块指示不对：{ind!r}")
+        if snap.get("indCenter") is None or snap.get("noteCenter") is None:
+            problems.append("找不到块指示或笔记面板")
+        elif abs(snap["indCenter"] - snap["noteCenter"]) > 2:
+            problems.append(f"块指示没居中：块中心 {snap['indCenter']} vs 笔记中心 {snap['noteCenter']}")
+        if snap.get("exc"):
+            problems.append(f"页面出现 {snap['exc']} 个报错组件")
+        if snap.get("nextCount") != 1 or snap.get("prevCount") != 1:
+            problems.append(f"块导航按钮数量不对：上一块={snap.get('prevCount')} 下一块={snap.get('nextCount')}")
+        if "removeChild" in text:
+            problems.append("页面出现 removeChild 报错文本")
+        # 4) 重复的运行结果文本（p17 的已知回归点）
+        if run_id == "speed_p17_2":
+            for marker in ('{"Age":24}', '{"Name":"fengfeng","Age":24}'):
+                if marker in text:
+                    problems.append(f"页面仍出现重复输出文本 {marker}")
+        cdp.screenshot(OUT_DIR / "web-block1.png")
+        rep.add("网页打开状态（回顶/皇冠/居中/无重复结果）", not problems, "；".join(problems)[:500] if problems else f"run={run_id} · scrollTop=0 · 第1块居中 · favicon 与 512 logo 正常 · 无重复输出")
+
+        if problems and snap.get("scrollTop") is None:
+            return
+        if not snap.get("hasNext"):
+            rep.add("网页切到下一块", False, "找不到「下一块」按钮")
+            return
+
+        # 先滚到底，再点下一块：必须回到页首，且块指示居中、无报错
+        cdp.js("(() => { const m=document.getElementById('stMain'); if (m) m.scrollTo(0, m.scrollHeight); return true; })()")
+        time.sleep(0.5)
+        before_tap = cdp.js_obj(WEB_SNAPSHOT_JS)
+        cdp.js(
+            "(() => { const b=[...document.querySelectorAll('button')].find(e=>(e.innerText||'').includes('下一块')); "
+            "if (!b) return false; b.click(); return true; })()"
+        )
+        deadline = time.time() + 10
+        snap2 = None
+        while time.time() < deadline:
+            time.sleep(0.5)
+            snap2 = cdp.js_obj(WEB_SNAPSHOT_JS)
+            if (snap2.get("indicator") or "").startswith("第 2 /"):
+                break
+        time.sleep(1.5)
+        snap2 = cdp.js_obj(WEB_SNAPSHOT_JS)
+        text2 = snap2.get("text", "")
+        p2: list[str] = []
+        if not (snap2.get("indicator") or "").startswith("第 2 /"):
+            p2.append(f"点下一块没有切到第 2 块：{snap2.get('indicator')}")
+        if snap2.get("scrollTop") is None or snap2["scrollTop"] > 2:
+            p2.append(f"切块后停在 scrollTop={snap2.get('scrollTop')}（切块前滚到 {before_tap.get('scrollTop')}）")
+        if snap2.get("indCenter") is not None and snap2.get("noteCenter") is not None and abs(snap2["indCenter"] - snap2["noteCenter"]) > 2:
+            p2.append(f"第 2 块指示没居中：{snap2['indCenter']} vs {snap2['noteCenter']}")
+        if snap2.get("exc"):
+            p2.append(f"页面出现 {snap2['exc']} 个报错组件")
+        if "removeChild" in text2 or "KeyError" in text2 or "Traceback" in text2:
+            p2.append("切块后页面出现报错/乱码文本")
+        cdp.screenshot(OUT_DIR / "web-block2.png")
+        rep.add("网页切到下一块（滚到底也能回顶）", not p2, "；".join(p2)[:500] if p2 else f"切块前 scrollTop={before_tap.get('scrollTop')} → 第2块 scrollTop={snap2.get('scrollTop')} · 居中 · 无乱码")
+
+        # 设置页：不能再有让用户写 JSON 的画像编辑器
+        cdp.js(
+            "(() => { const t=[...document.querySelectorAll('[role=tab]')].find(e=>(e.innerText||'').includes('设置')); "
+            "if (!t) return false; t.click(); return true; })()"
+        )
+        time.sleep(3.0)
+        settings = cdp.js_obj(
+            "(() => { const tas=[...document.querySelectorAll('textarea')]; "
+            "const visible=tas.filter(t => !!(t.offsetWidth || t.offsetHeight || t.getClientRects().length)); "
+            "const jsonish=tas.filter(t => /学习者画像|JSON|\"goal\"|\"style\"|^\\s*\\{/.test((t.getAttribute('aria-label')||'') + ' ' + (t.getAttribute('placeholder')||'') + ' ' + (t.value||''))); "
+            "return JSON.stringify({text: document.body.innerText || '', visibleTextareas: visible.length, jsonishTextareas: jsonish.length, "
+            "labels: visible.map(t => t.getAttribute('aria-label') || '').slice(0, 5)}); })()"
+        )
+        stext = settings.get("text", "")
+        p3: list[str] = []
+        if "桌面课伴" not in stext:
+            p3.append("设置页没有加载出「桌面课伴」区块")
+        if settings.get("visibleTextareas", 0) > 0:
+            p3.append(f"设置页有 {settings['visibleTextareas']} 个可见多行输入框：{settings.get('labels')}")
+        if settings.get("jsonishTextareas", 0) > 0:
+            p3.append(f"设置页有 {settings['jsonishTextareas']} 个疑似 JSON 画像输入框")
+        if "学习者画像" in stext or "JSON 编辑器" in stext:
+            p3.append("设置页又出现「学习者画像 / JSON 编辑器」字样")
+        cdp.screenshot(OUT_DIR / "web-settings.png")
+        rep.add("设置页无 JSON 画像编辑器", not p3, "；".join(p3)[:400] if p3 else "无可见多行输入框/JSON 画像编辑器，桌面课伴设置正常显示")
+    except Exception as exc:
+        rep.add("网页实测", False, f"{type(exc).__name__}: {exc}")
+    finally:
+        if cdp is not None:
+            cdp.close()
+        shutil.rmtree(profile, ignore_errors=True)
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+# --------------------------------------------------------------------- desktop
+def _enable_dpi_awareness() -> None:
+    if platform.system() != "Windows":
+        return
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
+
+
+def _enum_classmate_windows(pid: int) -> list[dict]:
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    items: list[dict] = []
+    proc = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+
+    def cb(hwnd, _lparam):
+        n = user32.GetWindowTextLengthW(hwnd)
+        if n:
+            buf = ctypes.create_unicode_buffer(n + 1)
+            user32.GetWindowTextW(hwnd, buf, n + 1)
+            title = buf.value
+            if "课伴" in title:
+                r = wintypes.RECT()
+                user32.GetWindowRect(hwnd, ctypes.byref(r))
+                wpid = wintypes.DWORD()
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(wpid))
+                if int(wpid.value) == int(pid):
+                    items.append(
+                        {
+                            "title": title,
+                            "pid": int(wpid.value),
+                            "left": r.left,
+                            "top": r.top,
+                            "right": r.right,
+                            "bottom": r.bottom,
+                            "w": r.right - r.left,
+                            "h": r.bottom - r.top,
+                            "visible": bool(user32.IsWindowVisible(hwnd)),
+                        }
+                    )
+        return True
+
+    user32.EnumWindows(proc(cb), 0)
+    return items
+
+
+def _process_alive(pid: int) -> bool:
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.OpenProcess(0x1000, False, int(pid))
+    if not handle:
+        return False
+    try:
+        code = ctypes.c_ulong()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return False
+        return code.value == 259
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _dpi_awareness(pid: int) -> int:
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.OpenProcess(0x1000, False, int(pid))
+    if not handle:
+        return -1
+    try:
+        val = ctypes.c_int(-1)
+        hr = ctypes.windll.shcore.GetProcessDpiAwareness(handle, ctypes.byref(val))
+        return int(val.value) if hr == 0 else -1
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _real_click(x: int, y: int) -> None:
+    user32 = ctypes.windll.user32
+    user32.SetCursorPos(int(x), int(y))
+    time.sleep(0.2)
+    user32.mouse_event(0x0002, 0, 0, 0, 0)
+    time.sleep(0.08)
+    user32.mouse_event(0x0004, 0, 0, 0, 0)
+
+
+def _wait_state(state_path: Path, want: bool, timeout: float = 5.0) -> dict | None:
+    deadline = time.time() + timeout
+    last = None
+    while time.time() < deadline:
+        time.sleep(0.25)
+        try:
+            last = json.loads(state_path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if bool(last.get("panel_open")) is want:
+            return last
+    return last
+
+
+def check_desktop(rep: Report) -> None:
+    if platform.system() != "Windows":
+        rep.add("桌面课伴实测", True, "非 Windows，跳过", skipped=True)
+        return
+    _enable_dpi_awareness()
+    state_path = ROOT / "data" / "desktop_state.json"
+    try:
+        from PIL import ImageGrab
+        import statistics
+
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        pid = int(state.get("pid") or 0)
+        assert pid and _process_alive(pid), f"桌面进程不在：pid={pid}"
+        assert state.get("orb"), "desktop_state 里 orb=false，悬浮球没开"
+        aware = _dpi_awareness(pid)
+        assert aware == 2, f"桌面进程 DPI awareness={aware}，应为 2（否则 125% 缩放下会发糊）"
+        screen = ImageGrab.grab()
+        assert screen.size[0] >= 1280 and screen.size[1] >= 720, f"屏幕尺寸异常：{screen.size}"
+
+        wins = [w for w in _enum_classmate_windows(pid) if w["visible"] and w["title"] == "课伴"]
+        orbs = [w for w in wins if w["w"] < 300]
+        assert orbs, f"找不到悬浮球窗口：{wins}"
+        orb = max(orbs, key=lambda w: w["w"])
+        assert orb["w"] >= 72 and orb["h"] >= 72, f"悬浮球太小或没按 DPI 放大：{orb['w']}x{orb['h']}"
+
+        # 真鼠标点悬浮球：面板必须打开；再点能收起；最后回到初始状态
+        initial_open = bool(state.get("panel_open"))
+        if initial_open:
+            _real_click(orb["left"] + orb["w"] // 2, orb["top"] + orb["h"] // 2)
+            state = _wait_state(state_path, False)
+            assert state and not state.get("panel_open"), "面板初始打开，点击悬浮球没有收起"
+        _real_click(orb["left"] + orb["w"] // 2, orb["top"] + orb["h"] // 2)
+        state = _wait_state(state_path, True)
+        assert state and state.get("panel_open"), "真实点击悬浮球后面板没有打开（panel_open 仍为 false）"
+        assert state.get("status"), "打开面板后状态栏为空"
+
+        panel = None
+        for _ in range(12):
+            time.sleep(0.25)
+            wins = [w for w in _enum_classmate_windows(pid) if w["visible"] and w["title"] == "课伴"]
+            panels = [w for w in wins if w["w"] >= 400]
+            if panels:
+                panel = max(panels, key=lambda w: w["w"] * w["h"])
+                break
+        assert panel, f"panel_open=true 但找不到可见面板窗口：{wins}"
+        assert panel["w"] >= 500 and panel["h"] >= 700, f"面板物理尺寸偏小（可能未按 DPI 放大）：{panel['w']}x{panel['h']}"
+
+        shot = ImageGrab.grab()
+        shot.save(OUT_DIR / "desktop.png")
+        crop = shot.crop((max(0, panel["left"] - 8), max(0, panel["top"] - 8), min(shot.width, panel["right"] + 8), min(shot.height, panel["bottom"] + 8)))
+        crop.save(OUT_DIR / "desktop-panel.png")
+        gray = crop.convert("L")
+        sample = [gray.getpixel((x, y)) for x in range(0, gray.width, 6) for y in range(0, gray.height, 6)]
+        spread = statistics.pstdev(sample)
+        assert spread > 12, f"面板截图几乎一片纯色（std={spread:.1f}），可能没画出来"
+
+        # 验证点击可以收起
+        orb_now = next((w for w in wins if w["title"] == "课伴" and w["w"] < 300), orb)
+        _real_click(orb_now["left"] + orb_now["w"] // 2, orb_now["top"] + orb_now["h"] // 2)
+        state = _wait_state(state_path, False)
+        assert state and not state.get("panel_open"), "再点悬浮球面板没有收起"
+
+        # 恢复到自检开始前的状态
+        if initial_open:
+            _real_click(orb_now["left"] + orb_now["w"] // 2, orb_now["top"] + orb_now["h"] // 2)
+            _wait_state(state_path, True)
+
+        rep.add(
+            "桌面课伴实测（DPI/皇冠球/真点击/清晰面板）",
+            True,
+            f"pid={pid} awareness=2 · 悬浮球 {orb['w']}x{orb['h']} · 面板 {panel['w']}x{panel['h']} · 真点击能开能关 · 截图对比 std={spread:.1f}",
+        )
+    except Exception as exc:
+        rep.add("桌面课伴实测（DPI/皇冠球/真点击/清晰面板）", False, f"{type(exc).__name__}: {exc}")
+
+
+def main() -> int:
+    _ensure_venv()
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+    ap = argparse.ArgumentParser(description="课伴交付前全量自检")
+    ap.add_argument("--skip-pytest", action="store_true", help="跳过 pytest（只测静态数据、网页和桌面）")
+    ap.add_argument("--no-web", action="store_true", help="跳过 Chrome 网页实测")
+    ap.add_argument("--no-desktop", action="store_true", help="跳过桌面课伴实测")
+    args = ap.parse_args()
+
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    rep = Report()
+    print("== 课伴自检 ==", flush=True)
+    if not args.skip_pytest:
+        check_pytest(rep)
+    check_icon(rep)
+    check_note_data(rep)
+    if not args.no_web:
+        check_web(rep)
+    if not args.no_desktop:
+        check_desktop(rep)
+
+    data = {
+        "ok": rep.ok,
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        "checks": rep.items,
+        "screenshots": sorted(p.name for p in OUT_DIR.glob("*.png")),
+    }
+    (OUT_DIR / "report.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    failed = rep.failed()
+    print(f"\n结果：{'全部通过' if rep.ok else f'{len(failed)} 项失败'} · 报告 {OUT_DIR / 'report.json'}", flush=True)
+    if failed:
+        for item in failed:
+            print(f"  - {item['name']}: {item['detail']}", flush=True)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

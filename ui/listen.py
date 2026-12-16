@@ -181,6 +181,31 @@ def _select_block(run_id: str, index: int) -> None:
     st.session_state[f"note_block_{run_id}"] = int(index)
 
 
+def _scroll_to_top(key: str) -> None:
+    """Bring the reading pane back to the top when the page opens or the block changes.
+
+    Streamlit keeps the previous scroll offset across reruns, so switching a block
+    used to land at the bottom of the new block. The parent page remembers the
+    last key: same block = no jump (typing in the tutor must not yank the page);
+    new block or fresh tab = jump to the top.
+    """
+    components.html(
+        f"""<script>
+        (function () {{
+          const win = window.parent;
+          const doc = win.document;
+          const key = {json.dumps(key)};
+          if (win.__classmateScrollKey === key) return;
+          win.__classmateScrollKey = key;
+          const main = doc.getElementById("stMain") || doc.querySelector('[data-testid="stMain"]');
+          try {{ if (main) main.scrollTo({{ top: 0, behavior: "instant" }}); }} catch (e) {{ if (main) main.scrollTop = 0; }}
+          try {{ win.scrollTo(0, 0); }} catch (e) {{}}
+        }})();
+        </script>""",
+        height=0,
+    )
+
+
 def _open_assistant_only(run_id: str) -> None:
     st.session_state[f"assistant_open_{run_id}"] = True
 
@@ -398,7 +423,10 @@ def _render_note_panel(work_dir: Path, timeline: dict[str, Any], run_id: str, no
                     args=(run_id, index - 1),
                 )
             with mid_col:
-                st.caption(f"第 {index + 1} / {len(sections)} 块")
+                st.markdown(
+                    f'<div class="block-indicator">第 {index + 1} / {len(sections)} 块</div>',
+                    unsafe_allow_html=True,
+                )
             with next_col:
                 st.button(
                     "下一块 →",
@@ -439,6 +467,7 @@ def render() -> None:
     playhead = _live_playhead(run_id, timeline, t)
     note_path = work_dir / "note.md"
     state = _note_state(note_path, run_id)
+    _scroll_to_top(f"{run_id}:{state['index']}")
     _run_header(run, timeline, run_id)
 
     show_assistant = assistant.is_open(run_id) or assistant.has_pending(run_id)

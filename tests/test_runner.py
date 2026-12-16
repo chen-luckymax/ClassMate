@@ -73,7 +73,8 @@ def test_start_job_uses_unique_run_ids_and_browser_cookies(monkeypatch, tmp_path
     settings = _settings(tmp_path)
     first = runner.start_job(settings, "https://www.bilibili.com/video/BV1xx", cookies_from_browser="edge")
     second = runner.start_job(settings, "https://www.bilibili.com/video/BV1xx", cookies_from_browser="edge")
-    assert first["run_id"] != second["run_id"]
+    more = {runner.start_job(settings, "https://www.bilibili.com/video/BV1xx", cookies_from_browser="edge")["run_id"] for _ in range(4)}
+    assert len({first["run_id"], second["run_id"]} | more) == 6  # Windows 时钟粒度很粗，连续启动也不能撞 ID
     assert first["cookies_from_browser"] == "edge"
     assert "--cookies-from-browser" in captured["args"]
     assert "edge" in captured["args"]

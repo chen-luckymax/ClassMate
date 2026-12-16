@@ -608,8 +608,10 @@ class FloatingAssistant:
         self._orb_origin = (0, 0)
         self._orb_status_item: Any = None
         self._orb_tip: Any = None
+        self._panel_shown = False
 
         if root is None:
+            desktop_theme.enable_dpi_awareness()
             self.root = tk.Tk()
             self.root.title("课伴")
             self.root.overrideredirect(True)
@@ -621,6 +623,14 @@ class FloatingAssistant:
         else:
             self.root = root
 
+        self.panel_width = desktop_theme.px(self.PANEL_WIDTH)
+        self.panel_height = desktop_theme.px(self.PANEL_HEIGHT)
+        try:
+            self.panel_height = min(self.panel_height, max(desktop_theme.px(420), int(self.root.winfo_screenheight()) - desktop_theme.px(72)))
+            self.panel_width = min(self.panel_width, max(desktop_theme.px(320), int(self.root.winfo_screenwidth()) - desktop_theme.px(24)))
+        except Exception:
+            pass
+
         self._build()
         self._bind_shortcuts()
         if self._owns_root:
@@ -628,6 +638,9 @@ class FloatingAssistant:
         self._place_window()
         if hidden:
             self.root.withdraw()
+            self._panel_shown = False
+        else:
+            self._panel_shown = True
 
         self.hotkey: HotkeyListener | None = None
         if hotkey:
@@ -646,7 +659,12 @@ class FloatingAssistant:
         self.conversations = getattr(self, "conversations", {})
         self._answer_links = getattr(self, "_answer_links", [])
         self._build_header(tk)
-        body = tk.Frame(self.root, bg=desktop_theme.PAPER, padx=14, pady=12)
+        body = tk.Frame(
+            self.root,
+            bg=desktop_theme.PAPER,
+            padx=desktop_theme.px(15),
+            pady=desktop_theme.px(13),
+        )
         body.pack(fill="both", expand=True)
         self.body = body
         self._build_context(body)
@@ -668,29 +686,29 @@ class FloatingAssistant:
         self.header = tk.Frame(
             self.root,
             bg=desktop_theme.CARD,
-            height=58,
+            height=desktop_theme.px(62),
             highlightthickness=1,
             highlightbackground=desktop_theme.LINE,
         )
         self.header.pack(fill="x")
         self.header.pack_propagate(False)
 
-        self._icon_photo = desktop_theme.load_icon_photo(self.header, 32)
+        self._icon_photo = desktop_theme.load_icon_photo(self.header, desktop_theme.px(38))
         if self._icon_photo is not None:
             self.icon_label = tk.Label(self.header, image=self._icon_photo, bg=desktop_theme.CARD)
-            self.icon_label.pack(side="left", padx=(14, 9), pady=10)
+            self.icon_label.pack(side="left", padx=(desktop_theme.px(16), desktop_theme.px(10)), pady=desktop_theme.px(8))
         else:
             self.icon_label = tk.Label(
                 self.header,
-                text="◐",
+                text="♛",
                 bg=desktop_theme.CARD,
                 fg=desktop_theme.ACCENT,
                 font=desktop_theme.font(20, "bold"),
             )
-            self.icon_label.pack(side="left", padx=(14, 9), pady=6)
+            self.icon_label.pack(side="left", padx=(desktop_theme.px(16), desktop_theme.px(10)), pady=desktop_theme.px(6))
 
         title_box = tk.Frame(self.header, bg=desktop_theme.CARD)
-        title_box.pack(side="left", fill="y", pady=8)
+        title_box.pack(side="left", fill="y", pady=desktop_theme.px(9))
         title_row = tk.Frame(title_box, bg=desktop_theme.CARD)
         title_row.pack(anchor="w")
         self.title = tk.Label(
@@ -708,7 +726,7 @@ class FloatingAssistant:
             fg=desktop_theme.WARN,
             font=desktop_theme.font(8),
         )
-        self.dot.pack(side="left", padx=(6, 0))
+        self.dot.pack(side="left", padx=(desktop_theme.px(7), 0))
         self.subtitle = tk.Label(
             title_box,
             text="陪你一起上课 · 不懂就问",
@@ -724,7 +742,7 @@ class FloatingAssistant:
             bg=desktop_theme.CARD,
             fg=desktop_theme.MUTED,
             font=desktop_theme.font(12),
-            padx=14,
+            padx=desktop_theme.px(16),
             cursor="hand2",
         )
         self.close.pack(side="right", fill="y")
@@ -735,8 +753,8 @@ class FloatingAssistant:
 
     def _build_context(self, body) -> None:
         tk = self.tk
-        self.context_card = desktop_theme.card(body, padx=12, pady=10)
-        self.context_card.pack(fill="x", pady=(0, 8))
+        self.context_card = desktop_theme.card(body, padx=13, pady=11)
+        self.context_card.pack(fill="x", pady=(0, desktop_theme.px(9)))
 
         top = tk.Frame(self.context_card, bg=desktop_theme.CARD)
         top.pack(fill="x")
@@ -771,9 +789,9 @@ class FloatingAssistant:
             font=desktop_theme.font(10, "bold"),
             anchor="w",
             justify="left",
-            wraplength=370,
+            wraplength=desktop_theme.px(440),
         )
-        self.target.pack(fill="x", pady=(4, 1))
+        self.target.pack(fill="x", pady=(desktop_theme.px(4), desktop_theme.px(1)))
         self.meta = tk.Label(
             self.context_card,
             textvariable=self.meta_var,
@@ -782,12 +800,12 @@ class FloatingAssistant:
             font=desktop_theme.font(8),
             anchor="w",
             justify="left",
-            wraplength=370,
+            wraplength=desktop_theme.px(440),
         )
         self.meta.pack(fill="x")
 
         time_row = tk.Frame(self.context_card, bg=desktop_theme.CARD)
-        time_row.pack(fill="x", pady=(7, 0))
+        time_row.pack(fill="x", pady=(desktop_theme.px(8), 0))
         tk.Label(
             time_row,
             text="定位",
@@ -808,7 +826,7 @@ class FloatingAssistant:
             highlightbackground=desktop_theme.LINE,
             highlightcolor=desktop_theme.ACCENT,
         )
-        self.time_entry.pack(side="left", padx=(6, 5), ipady=2)
+        self.time_entry.pack(side="left", padx=(desktop_theme.px(7), desktop_theme.px(6)), ipady=desktop_theme.px(3))
         self.time_entry.bind("<KeyRelease>", self._mark_time_edit)
         self.time_entry.bind("<Button-1>", self._mark_time_edit)
         self.time_entry.bind("<Return>", lambda _event: self._apply_time())
@@ -834,7 +852,7 @@ class FloatingAssistant:
             pady=8,
             state="disabled",
         )
-        self.help_btn.pack(fill="x", pady=(0, 8))
+        self.help_btn.pack(fill="x", pady=(0, desktop_theme.px(9)))
 
     def _build_answer(self, body) -> None:
         tk = self.tk
@@ -845,7 +863,7 @@ class FloatingAssistant:
             highlightbackground=desktop_theme.LINE,
             highlightcolor=desktop_theme.LINE,
         )
-        wrapper.pack(fill="both", expand=True, pady=(0, 8))
+        wrapper.pack(fill="both", expand=True, pady=(0, desktop_theme.px(9)))
         self._answer_scroll = tk.Scrollbar(wrapper, orient="vertical")
         self._answer_scroll.pack(side="right", fill="y")
         self.answer = tk.Text(
@@ -858,27 +876,27 @@ class FloatingAssistant:
             bg=desktop_theme.CARD,
             fg=desktop_theme.INK,
             font=desktop_theme.font(9),
-            padx=12,
-            pady=10,
-            spacing1=1,
-            spacing3=2,
+            padx=desktop_theme.px(12),
+            pady=desktop_theme.px(10),
+            spacing1=desktop_theme.px(2),
+            spacing3=desktop_theme.px(3),
             state="disabled",
             cursor="arrow",
             yscrollcommand=self._answer_scroll.set,
         )
         self._answer_scroll.configure(command=self.answer.yview)
         self.answer.pack(side="left", fill="both", expand=True)
-        self.answer.tag_configure("sys", foreground=desktop_theme.MUTED, font=desktop_theme.font(9), spacing1=3, spacing3=6)
-        self.answer.tag_configure("user_label", foreground=desktop_theme.ACCENT, font=desktop_theme.font(8, "bold"), spacing1=8)
-        self.answer.tag_configure("assistant_label", foreground=desktop_theme.TEAL, font=desktop_theme.font(8, "bold"), spacing1=10)
-        self.answer.tag_configure("body", foreground=desktop_theme.INK, font=desktop_theme.font(10), spacing1=2, spacing3=4)
-        self.answer.tag_configure("error", foreground=desktop_theme.BAD, font=desktop_theme.font(9), spacing1=2, spacing3=4)
+        self.answer.tag_configure("sys", foreground=desktop_theme.MUTED, font=desktop_theme.font(9), spacing1=desktop_theme.px(4), spacing3=desktop_theme.px(7))
+        self.answer.tag_configure("user_label", foreground=desktop_theme.ACCENT, font=desktop_theme.font(8, "bold"), spacing1=desktop_theme.px(9))
+        self.answer.tag_configure("assistant_label", foreground=desktop_theme.TEAL, font=desktop_theme.font(8, "bold"), spacing1=desktop_theme.px(11))
+        self.answer.tag_configure("body", foreground=desktop_theme.INK, font=desktop_theme.font(10), spacing1=desktop_theme.px(2), spacing3=desktop_theme.px(5))
+        self.answer.tag_configure("error", foreground=desktop_theme.BAD, font=desktop_theme.font(9), spacing1=desktop_theme.px(2), spacing3=desktop_theme.px(4))
         self.answer.tag_configure("ts", foreground=desktop_theme.ACCENT, font=desktop_theme.font(9, "bold"), underline=True)
 
     def _build_quick(self, body) -> None:
         tk = self.tk
         quick = tk.Frame(body, bg=desktop_theme.PAPER)
-        quick.pack(fill="x", pady=(0, 6))
+        quick.pack(fill="x", pady=(0, desktop_theme.px(7)))
         self.quick_btns: list[Any] = []
         presets = (
             ("说人话", "这里讲得太绕了，请用大白话再讲一遍，并配一个生活化的例子。"),
@@ -898,13 +916,13 @@ class FloatingAssistant:
                 pady=3,
                 state="disabled",
             )
-            btn.grid(row=0, column=index, sticky="ew", padx=(0 if index == 0 else 3, 0))
+            btn.grid(row=0, column=index, sticky="ew", padx=(0 if index == 0 else desktop_theme.px(4), 0))
             self.quick_btns.append(btn)
 
     def _build_question(self, body) -> None:
         tk = self.tk
         row = tk.Frame(body, bg=desktop_theme.PAPER)
-        row.pack(fill="x", pady=(0, 6))
+        row.pack(fill="x", pady=(0, desktop_theme.px(7)))
         self.question_var = tk.StringVar()
         self.question = tk.Entry(
             row,
@@ -919,7 +937,7 @@ class FloatingAssistant:
             highlightbackground=desktop_theme.LINE,
             highlightcolor=desktop_theme.ACCENT,
         )
-        self.question.pack(side="left", fill="x", expand=True, ipady=5)
+        self.question.pack(side="left", fill="x", expand=True, ipady=desktop_theme.px(6))
         self._question_placeholder = "这一段哪里没懂？直接问…"
         self.question.insert(0, self._question_placeholder)
         self.question.configure(fg="#8a938d")
@@ -938,7 +956,7 @@ class FloatingAssistant:
             padx=9,
             pady=5,
         )
-        self.send_btn.pack(side="left", padx=(6, 0))
+        self.send_btn.pack(side="left", padx=(desktop_theme.px(7), 0))
         self.voice_btn = desktop_theme.button(
             row,
             "语音",
@@ -948,7 +966,7 @@ class FloatingAssistant:
             padx=8,
             pady=5,
         )
-        self.voice_btn.pack(side="left", padx=(6, 0))
+        self.voice_btn.pack(side="left", padx=(desktop_theme.px(7), 0))
 
     def _build_actions(self, body) -> None:
         actions = self.tk.Frame(body, bg=desktop_theme.PAPER)
@@ -986,9 +1004,9 @@ class FloatingAssistant:
             font=desktop_theme.font(8),
             anchor="w",
             justify="left",
-            wraplength=390,
+            wraplength=desktop_theme.px(455),
         )
-        self.status_label.pack(fill="x", pady=(6, 0))
+        self.status_label.pack(fill="x", pady=(desktop_theme.px(7), 0))
 
     # -- floating ball --------------------------------------------------
 
@@ -1006,7 +1024,7 @@ class FloatingAssistant:
         desktop_theme.apply_window_icon(orb)
         self.orb = orb
 
-        size = self.ORB_SIZE
+        size = desktop_theme.px(self.ORB_SIZE)
         canvas = tk.Canvas(
             orb,
             width=size,
@@ -1018,30 +1036,18 @@ class FloatingAssistant:
         )
         canvas.pack(fill="both", expand=True)
         self.orb_canvas = canvas
-        photo = desktop_theme.load_icon_photo(orb, size - 6)
+        photo = desktop_theme.load_icon_photo(orb, size)
         if photo is not None:
             canvas.create_image(size // 2, size // 2, image=photo)
         else:
             canvas.create_oval(5, 5, size - 5, size - 5, fill=desktop_theme.INK, outline=desktop_theme.ACCENT, width=2)
-            canvas.create_arc(
-                18,
-                18,
-                size - 18,
-                size - 18,
-                start=90,
-                extent=180,
-                fill=desktop_theme.CARD,
-                outline=desktop_theme.CARD,
+            canvas.create_polygon(
+                size * 0.28, size * 0.36, size * 0.42, size * 0.56, size * 0.5, size * 0.28,
+                size * 0.58, size * 0.56, size * 0.72, size * 0.36, size * 0.66, size * 0.68,
+                size * 0.34, size * 0.68, fill="#ffffff", outline="",
             )
-        self._orb_status_item = canvas.create_oval(
-            size - 20,
-            size - 20,
-            size - 4,
-            size - 4,
-            fill=desktop_theme.WARN,
-            outline=desktop_theme.CARD,
-            width=2,
-        )
+        # 悬浮球就是网站标签页里的那枚皇冠徽章，不加多余的小圆点，保持干净一致。
+        self._orb_status_item = None
 
         screen_w = orb.winfo_screenwidth()
         screen_h = orb.winfo_screenheight()
@@ -1058,13 +1064,15 @@ class FloatingAssistant:
         orb.geometry(f"{size}x{size}+{x}+{y}")
         self._orb_visible = True
 
-        for widget in (canvas, orb):
-            widget.bind("<ButtonPress-1>", self._orb_press)
-            widget.bind("<B1-Motion>", self._orb_motion)
-            widget.bind("<ButtonRelease-1>", self._orb_release)
-            widget.bind("<Button-3>", self._orb_menu)
-            widget.bind("<Enter>", self._show_orb_tip)
-            widget.bind("<Leave>", self._hide_orb_tip)
+        # Tk fires a binding on the Toplevel *and* the child Canvas for one
+        # click. Binding both made the first handler open the panel and the
+        # second immediately close it again. Bind the canvas only.
+        canvas.bind("<ButtonPress-1>", self._orb_press)
+        canvas.bind("<B1-Motion>", self._orb_motion)
+        canvas.bind("<ButtonRelease-1>", self._orb_release)
+        canvas.bind("<Button-3>", self._orb_menu)
+        canvas.bind("<Enter>", self._show_orb_tip)
+        canvas.bind("<Leave>", self._hide_orb_tip)
 
     def _orb_press(self, event) -> None:
         self._orb_dragged = False
@@ -1115,7 +1123,7 @@ class FloatingAssistant:
             webbrowser.open("http://127.0.0.1:8501/")
 
     def _show_orb_tip(self, _event=None) -> None:
-        if not self.orb or self._orb_tip is not None:
+        if not self.orb or self._orb_tip is not None or self._panel_is_visible():
             return
         try:
             tip = self.tk.Toplevel(self.orb)
@@ -1129,15 +1137,15 @@ class FloatingAssistant:
                 bg=desktop_theme.INK,
                 fg=desktop_theme.CARD,
                 font=desktop_theme.font(8),
-                padx=8,
-                pady=4,
+                padx=desktop_theme.px(9),
+                pady=desktop_theme.px(5),
             )
             label.pack()
             self.orb.update_idletasks()
-            x = self.orb.winfo_x() - 104
-            y = self.orb.winfo_y() + 20
-            if x < 4:
-                x = self.orb.winfo_x() + self.ORB_SIZE + 4
+            x = self.orb.winfo_x() - desktop_theme.px(108)
+            y = self.orb.winfo_y() + desktop_theme.px(22)
+            if x < desktop_theme.px(4):
+                x = self.orb.winfo_x() + desktop_theme.px(self.ORB_SIZE) + desktop_theme.px(4)
             tip.geometry(f"+{max(4, x)}+{max(4, y)}")
             self._orb_tip = tip
         except Exception:
@@ -1164,18 +1172,20 @@ class FloatingAssistant:
     def _place_window(self) -> None:
         try:
             self.root.update_idletasks()
-            width, height = self.PANEL_WIDTH, self.PANEL_HEIGHT
+            width, height = self.panel_width, self.panel_height
             screen_w = self.root.winfo_screenwidth()
             screen_h = self.root.winfo_screenheight()
             if self.orb is not None and self.orb.winfo_exists():
                 ox, oy = self.orb.winfo_x(), self.orb.winfo_y()
-                x = ox - width - 14
-                y = oy - 180
+                x = ox - width - desktop_theme.px(14)
+                y = oy - desktop_theme.px(180)
             else:
-                x = screen_w - width - 24
-                y = screen_h - height - 110
-            x = max(8, min(x, max(8, screen_w - width - 8)))
-            y = max(8, min(y, max(8, screen_h - height - 60)))
+                x = screen_w - width - desktop_theme.px(24)
+                y = screen_h - height - desktop_theme.px(110)
+            margin_x = desktop_theme.px(8)
+            margin_y = desktop_theme.px(8)
+            x = max(margin_x, min(x, max(margin_x, screen_w - width - margin_x)))
+            y = max(margin_y, min(y, max(margin_y, screen_h - height - desktop_theme.px(56))))
             self.root.geometry(f"{width}x{height}+{x}+{y}")
         except Exception:
             pass
@@ -1843,14 +1853,17 @@ class FloatingAssistant:
     # -- lifecycle ------------------------------------------------------
 
     def _panel_is_visible(self) -> bool:
-        try:
-            return self.root.state() != "withdrawn"
-        except Exception:
-            return False
+        # ``overrideredirect`` windows on Windows can keep reporting state()
+        # == "normal" after withdraw(), which made the ball believe the panel
+        # was already open and hide it on every click. Track our own flag.
+        return bool(getattr(self, "_panel_shown", False))
 
     def show_panel(self) -> None:
         self._place_window()
+        self._panel_shown = True
+        self._hide_orb_tip()
         self.root.deiconify()
+        self.root.update_idletasks()
         self.root.lift()
         try:
             self.root.attributes("-topmost", True)
@@ -1859,9 +1872,18 @@ class FloatingAssistant:
             pass
         self._refresh_once()
         self.status_var.set("已呼出。直接问，或者点「这一段没懂」。")
+        try:
+            self._write_state()
+        except Exception:
+            pass
 
     def hide(self) -> None:
+        self._panel_shown = False
         self.root.withdraw()
+        try:
+            self._write_state()
+        except Exception:
+            pass
 
     def toggle(self) -> None:
         if self._panel_is_visible():
@@ -1929,6 +1951,7 @@ def run_desktop(settings: Settings, *, hotkey: str = "ctrl+alt+c", hidden: bool 
     if os.name != "nt":
         print("desktop assistant is Windows-only for now.")
         return 2
+    desktop_theme.enable_dpi_awareness()
     try:
         app = FloatingAssistant(settings, hotkey=hotkey, hidden=hidden)
     except Exception as exc:

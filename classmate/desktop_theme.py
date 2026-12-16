@@ -7,11 +7,57 @@ floating ball, the panel title bar and the practice window.
 
 from __future__ import annotations
 
+import ctypes
+import os
 from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 ICON_PATH = ROOT / "assets" / "classmate.png"
+
+_AWARE = False
+_SCALE: float | None = None
+
+
+def enable_dpi_awareness() -> None:
+    """Make Tk render at native pixels on 125%/150% Windows displays.
+
+    Without this Windows bitmap-stretches the whole window, which is why the
+    floating panel looked soft and its icon edges were fuzzy.
+    """
+    global _AWARE, _SCALE
+    if _AWARE or os.name != "nt":
+        return
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)  # per-monitor aware
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
+    _AWARE = True
+    _SCALE = None
+
+
+def ui_scale() -> float:
+    """Pixels per 96-DPI pixel for the current display (1.0 at 100%)."""
+    global _SCALE
+    if _SCALE is None:
+        value = 1.0
+        if os.name == "nt":
+            try:
+                dpi = float(ctypes.windll.user32.GetDpiForSystem())
+                if dpi > 0:
+                    value = max(1.0, min(2.5, dpi / 96.0))
+            except Exception:
+                value = 1.0
+        _SCALE = round(value, 3)
+    return _SCALE
+
+
+def px(value: float) -> int:
+    """Scale a 96-DPI layout pixel value for the current display."""
+    return int(round(float(value) * ui_scale()))
 
 INK = "#1d2421"
 MUTED = "#6d756f"
@@ -117,8 +163,8 @@ def button(
         activeforeground=active_fg,
         disabledforeground="#b7afa2",
         font=font(size, "bold" if bold else "normal"),
-        padx=padx,
-        pady=pady,
+        padx=px(padx),
+        pady=px(pady),
         cursor="hand2",
         state=state,
         anchor=anchor,
@@ -137,8 +183,8 @@ def card(parent: Any, *, bg: str = CARD, border: str = LINE, padx: int = 12, pad
     return tk.Frame(
         parent,
         bg=bg,
-        padx=padx,
-        pady=pady,
+        padx=px(padx),
+        pady=px(pady),
         highlightthickness=1,
         highlightbackground=border,
         highlightcolor=border,
