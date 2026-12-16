@@ -57,17 +57,15 @@ def test_missing_run_without_job_falls_back_to_hero(tmp_path, monkeypatch):
     assert "ClassMate" in text
 
 
-def test_live_mode_renders_start_form_without_crashing(tmp_path, monkeypatch):
+def test_live_tab_renders_start_form_without_crashing(tmp_path, monkeypatch):
     data_dir = tmp_path / "data"
     monkeypatch.setenv("CLASSMATE_DATA_DIR", str(data_dir))
     monkeypatch.setenv("CLASSMATE_ENABLE_OCR", "false")
     app = AppTest.from_file(APP, default_timeout=30)
     app.run()
-    assert app.sidebar.radio, "sidebar should expose the mode switch"
-    app.sidebar.radio[0].set_value("旁听").run()
     assert not app.exception
-    text = " ".join(str(x.value) for x in app.markdown)
-    assert "旁听模式" in text
+    # Navigation is task tabs now; live capture is its own tab, not a sidebar mode.
+    assert any("旁听" in str(tab.label) for tab in app.tabs)
     assert any("开始旁听" in str(button.label) for button in app.button)
 
 
@@ -169,8 +167,9 @@ def test_desktop_panel_shows_running_state(tmp_path, monkeypatch):
     app = AppTest.from_file(APP, default_timeout=30)
     app.run()
     assert not app.exception
-    assert any("停止桌面助手" in str(button.label) for button in app.sidebar.button)
-    text = " ".join(str(x.value) for x in app.sidebar.caption) + " " + " ".join(str(x.value) for x in app.sidebar.success)
+    # The desktop assistant lives on the 我的 tab now, not in the sidebar.
+    assert any("停止桌面助手" in str(button.label) for button in app.button)
+    text = " ".join(str(x.value) for x in app.caption) + " " + " ".join(str(x.value) for x in app.success)
     assert "运行中" in text
     assert "Go 数组越界" in text
 
