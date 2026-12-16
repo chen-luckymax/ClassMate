@@ -29,7 +29,7 @@ ClassMate 的桌面课伴「小页」是一个**能陪课、能答疑、有情�
 
 - 代码边界：`pet_animations`（纯数据/动作曲线/关键帧，无 Qt 依赖）、`pet_physics`（甩出物理，无 Qt 依赖）、`pet_focus`（专注/休息计时器，无 Qt 依赖）、`pet_journal`（专注事件与汇总，无 Qt 依赖）、`structured_quiz`（笔记小测抽取/判分/不确定门控，无 Qt 依赖）、`pet_review`（错题队列与概念回写，无 Qt 依赖）、`pet_render`（立绘缓存 + 2.5D 绘制 + 分层随动）、`pet_effects`（粒子）、`pet_bubble`（气泡布局）、`pet_window`（窗口交互、勿扰/减少动态、甩出接入）、`pet_app`（托盘/菜单/热键/专注日志/错题提醒）、`pet_controller`（跟课/问答/专注状态，勿扰跳过前台探测，历史限 40 条）、`pet_card` + `pet_quiz_page`（问答 + 做一题 + 小测三页签），`self_check` 与 `code_audit` 做交付前硬检查。
 - 防回归：离屏 Qt 测试覆盖立绘透明与不重复、眨眼关键帧与无整图镜像、每动作可见位移/旋转/透视、菜单分组/emoji、快捷互动、点击弹性、悬停视差、四档尺寸持久化、2.5D 光照与透视像素差、气泡逐字不压框、隐藏停表、甩出物理落地/反弹/静止、专注计时/日志/汇总、勿扰隐私门控与持久化、问答卡三页签与小测判分、错题优先与每日提醒；`scripts/self_check.py` 额外验证 17 张素材 + 眨眼帧几何/哈希、manifest、动作库深度参数、甩出物理、小测不确定门控、错题回写、专注日志、陪伴能力入口与真实 Windows 桌面上的透明置顶窗口、真点击开关面板、热键和动画像素变化，并留存截图证据。
-- 实测结果以仓库当前测试与 `artifacts/self-check/latest/report.json` 为准（全量 pytest 445 项通过 + 全量自检 12 项 PASS）。
+- 实测结果以仓库当前测试与 `artifacts/self-check/latest/report.json` 为准（全量 pytest 446 项通过 + 全量自检 12 项 PASS）。
 
 ## 与 DeepSeek「大肥鱼」的差异判断（答辩口径）
 

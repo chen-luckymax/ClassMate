@@ -14,6 +14,7 @@ from pathlib import Path
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (
     QColor,
+    QImage,
     QLinearGradient,
     QPainter,
     QPixmap,
@@ -237,10 +238,8 @@ def _paint_pose(
     frame: PoseFrame,
     bank: SpriteBank,
     pose: str,
-    opacity: float,
 ) -> None:
-    if opacity <= 0.002:
-        return
+    """Paint one pose at full opacity; callers handle cross-fading."""
     pix = bank.lit(pose)
     if pix.isNull():
         return
@@ -249,10 +248,9 @@ def _paint_pose(
     glow = max(0.0, min(1.0, frame.glow))
     target = QRectF(-w * 0.5, -h * 0.5, w, h)
     painter.save()
-    painter.setOpacity(max(0.0, min(1.0, opacity)))
     if glow > 0.02:
         painter.save()
-        painter.setOpacity(min(0.78, 0.22 + 0.46 * glow) * opacity)
+        painter.setOpacity(min(0.78, 0.22 + 0.46 * glow))
         painter.drawPixmap(
             QRectF(-w * 0.5 - w * 0.012, -h * 0.5 - h * 0.014, w, h),
             rim,
@@ -265,11 +263,59 @@ def _paint_pose(
         painter.drawPixmap(target, pix, QRectF(pix.rect()))
     if glow > 0.02:
         painter.save()
-        painter.setOpacity(min(0.52, 0.10 + 0.36 * glow) * opacity)
+        painter.setOpacity(min(0.52, 0.10 + 0.36 * glow))
         shift = (frame.yaw / 45.0) * w * 0.08
         painter.drawPixmap(target.translated(shift, 0.0), sheen, QRectF(sheen.rect()))
         painter.restore()
     painter.restore()
+
+
+def _apply_character_transform(painter: QPainter, w: float, h: float, frame: PoseFrame) -> None:
+    painter.translate(w * 0.5 + frame.dx * w, h * 0.5 + frame.dy * h)
+    # Keep the feet planted while rotating / squashing / stretching.
+    foot_y = h * (FOOT_ANCHOR_Y - 0.5)
+    painter.translate(0.0, foot_y)
+    painter.rotate(frame.rotation)
+    sx = frame.scale_x * (-1.0 if frame.mirror else 1.0)
+    painter.scale(sx, frame.scale_y)
+    painter.translate(0.0, -foot_y)
+    if abs(frame.yaw) > 0.05 or abs(frame.pitch) > 0.05:
+        painter.setTransform(perspective_transform(frame.yaw, frame.pitch, w), True)
+
+
+def _render_pose_layer(
+    w: float,
+    h: float,
+    frame: PoseFrame,
+    bank: SpriteBank,
+    pose: str,
+    dpr: float,
+) -> QImage:
+    """Render one full opaque pose into a transparent logical-size image."""
+    image = QImage(
+        max(1, int(round(w * dpr))),
+        max(1, int(round(h * dpr))),
+        QImage.Format_ARGB32_Premultiplied,
+    )
+    image.setDevicePixelRatio(dpr)
+    image.fill(Qt.transparent)
+    p = QPainter(image)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    _apply_character_transform(p, w, h, frame)
+    _paint_pose(p, w, h, frame, bank, pose)
+    p.end()
+    return image
+
+
+def _weighted_layer(image: QImage, weight: float) -> QImage:
+    """Scale premultiplied colour + alpha by ``weight`` without dimming."""
+    out = image.copy()
+    p = QPainter(out)
+    p.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+    p.fillRect(out.rect(), QColor(255, 255, 255, int(round(255 * max(0.0, min(1.0, weight))))))
+    p.end()
+    return out
 
 
 def draw_character(
@@ -286,20 +332,28 @@ def draw_character(
     base = bank.pixmap(frame.pose)
     if base.isNull():
         return
-    painter.save()
-    painter.translate(w * 0.5 + frame.dx * w, h * 0.5 + frame.dy * h)
-    # Keep the feet planted while rotating / squashing / stretching.
-    foot_y = h * (FOOT_ANCHOR_Y - 0.5)
-    painter.translate(0.0, foot_y)
-    painter.rotate(frame.rotation)
-    sx = frame.scale_x * (-1.0 if frame.mirror else 1.0)
-    painter.scale(sx, frame.scale_y)
-    painter.translate(0.0, -foot_y)
-    if abs(frame.yaw) > 0.05 or abs(frame.pitch) > 0.05:
-        painter.setTransform(perspective_transform(frame.yaw, frame.pitch, w), True)
     blend = max(0.0, min(1.0, float(frame.blend)))
     prev = frame.prev_pose
     if prev and prev != frame.pose and blend < 0.999:
-        _paint_pose(painter, w, h, frame, bank, prev, 1.0 - blend)
-    _paint_pose(painter, w, h, frame, bank, frame.pose, blend)
+        # True cross-fade: render both poses at full opacity and blend their
+        # premultiplied pixels. Drawing two half-transparent copies directly
+        # (the old approach) made the whole body dip to ~75% alpha mid-fade,
+        # which read as a full-sprite flicker during every blink.
+        dpr = float(painter.device().devicePixelRatioF()) if painter.device() is not None else 1.0
+        dpr = max(1.0, dpr)
+        prev_layer = _render_pose_layer(w, h, frame, bank, prev, dpr)
+        cur_layer = _render_pose_layer(w, h, frame, bank, frame.pose, dpr)
+        composite = QImage(prev_layer.size(), QImage.Format_ARGB32_Premultiplied)
+        composite.setDevicePixelRatio(dpr)
+        composite.fill(Qt.transparent)
+        cp = QPainter(composite)
+        cp.setCompositionMode(QPainter.CompositionMode_Plus)
+        cp.drawImage(0.0, 0.0, _weighted_layer(prev_layer, 1.0 - blend))
+        cp.drawImage(0.0, 0.0, _weighted_layer(cur_layer, blend))
+        cp.end()
+        painter.drawImage(0.0, 0.0, composite)
+        return
+    painter.save()
+    _apply_character_transform(painter, w, h, frame)
+    _paint_pose(painter, w, h, frame, bank, frame.pose)
     painter.restore()

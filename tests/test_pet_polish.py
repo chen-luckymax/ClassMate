@@ -370,6 +370,53 @@ def test_card_quiz_tab_loads_note_grades_and_emits(pa, monkeypatch):
     assert pa.card.status_label.geometry().bottom() <= pa.card.height()
 
 
+def test_blink_crossfade_keeps_body_opaque_and_changes_only_eyes(qapp):
+    from PySide6.QtCore import Qt as _Qt
+    from PySide6.QtGui import QImage, QPainter
+
+    from classmate.pet_animations import PoseFrame
+    from classmate.pet_render import SpriteBank, draw_character
+
+    bank = SpriteBank()
+    size = 160
+
+    def render(frame: PoseFrame) -> QImage:
+        image = QImage(size, size, QImage.Format_ARGB32_Premultiplied)
+        image.fill(_Qt.transparent)
+        painter = QPainter(image)
+        draw_character(painter, size, size, frame, bank)
+        painter.end()
+        return image
+
+    def rgba(image: QImage) -> bytes:
+        return bytes(image.convertToFormat(QImage.Format_RGBA8888).constBits())
+
+    idle = render(PoseFrame("idle"))
+    blink = render(PoseFrame("idle_blink"))
+    fade = render(PoseFrame("idle_blink", prev_pose="idle", blend=0.5))
+    idle_bytes, blink_bytes, fade_bytes = rgba(idle), rgba(blink), rgba(fade)
+    idle_alpha = idle_bytes[3::4]
+    fade_alpha = fade_bytes[3::4]
+    # The old crossfade painted two half-transparent sprites over each other,
+    # dropping the body to ~75% alpha and flashing the whole character.
+    assert max(fade_alpha) == 255
+    assert abs(sum(fade_alpha) / len(fade_alpha) - sum(idle_alpha) / len(idle_alpha)) < 0.5
+    xs: list[int] = []
+    ys: list[int] = []
+    for index in range(0, len(idle_bytes), 4):
+        if idle_bytes[index:index + 4] != blink_bytes[index:index + 4]:
+            pixel = index // 4
+            xs.append(pixel % size)
+            ys.append(pixel // size)
+    assert len(xs) >= 100, "blink frame must differ from idle at the eyes"
+    out_of_face = sum(
+        1 for x, y in zip(xs, ys)
+        if not (size * 0.25 <= x <= size * 0.75 and size * 0.20 <= y <= size * 0.55)
+    )
+    bbox = f"x={min(xs)}..{max(xs)} y={min(ys)}..{max(ys)} diff_px={len(xs)} outside={out_of_face}"
+    assert out_of_face <= max(2, len(xs) // 50), f"blink changed pixels outside the face ({bbox})"
+
+
 def test_quick_interact_actions_and_menu_entries(pa):
     from PySide6.QtWidgets import QMenu
 
