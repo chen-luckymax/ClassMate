@@ -180,14 +180,17 @@ class PetController(QObject):
     # -- periodic refresh ----------------------------------------------
 
     def refresh(self) -> None:
-        try:
-            snap = capture_foreground() or {}
-        except Exception:
-            snap = {}
-        try:
-            self._apply_foreground(snap)
-        except Exception as exc:
-            self._set_status(f"识别出错：{type(exc).__name__}: {exc}")
+        # Quiet mode must not probe the foreground window (privacy: no screen /
+        # window snooping while the learner is in a meeting or self-study).
+        if not self.dnd:
+            try:
+                snap = capture_foreground() or {}
+            except Exception:
+                snap = {}
+            try:
+                self._apply_foreground(snap)
+            except Exception as exc:
+                self._set_status(f"识别出错：{type(exc).__name__}: {exc}")
         self._refresh_pending()
         self._refresh_playhead()
         self.tick_focus()

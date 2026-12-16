@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import time
+from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QPoint, QRectF, Qt, QTimer
@@ -14,9 +17,19 @@ from .desktop_hotkey import HotkeyListener
 from .desktop_runs import desktop_command_path, read_desktop_state
 from .pet_animations import ACTIONS, MENU_GROUPS
 from .pet_controller import PetController
+from .pet_journal import record_focus_event, summarize_focus, summary_line
+from .pet_review import load_review_queue, load_review_state, mark_reminder, pick_daily_reminder
 from .pet_window import ASSET_DIR, PET_SIZES, AskCard, PetWindow
 from .practice_text import result_view
 from .utils import atomic_write_json, read_json
+
+# One-click care shortcuts: (action key, menu label, spoken line).
+QUICK_INTERACTS: tuple[tuple[str, str, str], ...] = (
+    ("shy", "🌸 摸摸头", "嘿嘿，摸摸头最开心啦～"),
+    ("eat", "🍚 喂饭", "啊——张嘴，今日份白米饭来啦！"),
+    ("icecream", "🍦 吃冰激凌", "冰激凌时间！草莓和香草我都要～"),
+    ("sleep", "😴 哄睡", "好啦，我去梦里充电，有事叫我～"),
+)
 
 
 def make_tray_icon() -> QIcon:
@@ -75,6 +88,9 @@ class PetApp:
         self._last_cmd_key: tuple[Any, str] | None = None
         self._closed = False
         self._tray_dnd_action = None
+        self._focus_started_mono = 0.0
+        self._focus_planned = 0
+        self._focus_kind = ""
         self.controller.geometry_provider = self._pet_geometry
         self.controller.card_geometry_provider = self._card_geometry
         self.controller.own_hwnds.update(
@@ -96,9 +112,11 @@ class PetApp:
         self._pulse_timer.start()
         self.controller.refresh()
         self.pet.show()
+        self._restore_focus_summary()
         if not hidden and bool(read_desktop_state(settings).get("panel_open")):
             self.show_card()
         QTimer.singleShot(350, self._report_hotkey_error)
+        QTimer.singleShot(900, self._maybe_review_reminder)
 
     # -- placement / persistence ---------------------------------------
 
@@ -213,6 +231,7 @@ class PetApp:
         self.card.runMenuRequested.connect(self._show_switch_menu)
         self.card.timestampClicked.connect(self.controller.open_site)
         self.card.practiceFinished.connect(self._on_practice_finished)
+        self.card.quizFinished.connect(self._on_quiz_finished)
         self.controller.answerReady.connect(self._on_answer_ready)
         self.controller.focusChanged.connect(self._sync_quiet)
         self.controller.dndChanged.connect(self._on_dnd_changed)
@@ -229,6 +248,10 @@ class PetApp:
         ask_action.triggered.connect(self.show_card)
         practice_action = menu.addAction("📝 做一题")
         practice_action.triggered.connect(self.show_practice)
+        quiz_action = menu.addAction("🧠 小测一题")
+        quiz_action.triggered.connect(self.show_quiz)
+        interact_menu = menu.addMenu("💗 互动小页")
+        self._populate_interact_menu(interact_menu)
         focus_action = menu.addAction("⏱️ 专注 25 分钟")
         focus_action.triggered.connect(lambda _checked=False: self._start_focus("focus"))
         random_action = menu.addAction("🎲 随机动作")
@@ -297,6 +320,11 @@ class PetApp:
         self.show_card()
         self.card.switch_tab("practice")
 
+    def show_quiz(self) -> None:
+        """Open the ask card directly on the grounded quiz tab."""
+        self.show_card()
+        self.card.switch_tab("quiz")
+
     def hide_card(self) -> None:
         self.card.hide()
         self.controller.set_ask_open(False)
@@ -323,6 +351,10 @@ class PetApp:
         except Exception:
             tone = ""
         self.pet.play_action("happy" if tone == "success" else "think", announce=False)
+
+    def _on_quiz_finished(self, result: dict[str, Any]) -> None:
+        verdict = str((result or {}).get("verdict") or "")
+        self.pet.play_action("happy" if verdict == "correct" else "think", announce=False)
 
     # -- menus ----------------------------------------------------------
 
@@ -368,6 +400,24 @@ class PetApp:
         site_action.triggered.connect(self.controller.open_site)
         menu.exec(point)
 
+    def _populate_interact_menu(self, menu: QMenu) -> list[Any]:
+        added: list[Any] = []
+        for key, label, line in QUICK_INTERACTS:
+            action = menu.addAction(label)
+            action.setData(key)
+            action.setToolTip(line)
+            action.triggered.connect(lambda _checked=False, k=key: self.quick_interact(k))
+            added.append(action)
+        return added
+
+    def quick_interact(self, key: str) -> bool:
+        """One-click care actions (pat / feed / ice cream / tuck in)."""
+        entry = next((item for item in QUICK_INTERACTS if item[0] == key), None)
+        if entry is None:
+            return False
+        action_key, _label, line = entry
+        return self.pet.play_action(action_key, announce=True, line=line)
+
     def _populate_action_menu(self, menu: QMenu) -> list[Any]:
         added: list[Any] = []
         for index, (group, keys) in enumerate(MENU_GROUPS):
@@ -396,6 +446,10 @@ class PetApp:
         ask_action.triggered.connect(self.show_card)
         practice_action = menu.addAction("📝 做一题")
         practice_action.triggered.connect(self.show_practice)
+        quiz_action = menu.addAction("🧠 小测一题")
+        quiz_action.triggered.connect(self.show_quiz)
+        interact_menu = menu.addMenu("💗 互动小页")
+        self._populate_interact_menu(interact_menu)
         random_action = menu.addAction("🎲 随机动作")
         random_action.triggered.connect(lambda _checked=False: self.pet.play_random_action())
         actions_menu = menu.addMenu("✨ 动作")
@@ -456,6 +510,10 @@ class PetApp:
         start_break.triggered.connect(lambda _checked=False: self._start_focus("break"))
 
     def _start_focus(self, kind: str) -> None:
+        self._focus_kind = kind
+        self._focus_planned = self.controller.focus.duration_for(kind)
+        self._focus_started_mono = time.monotonic()
+        self.card.clear_focus_summary()
         self.controller.start_focus(kind)
         minutes = max(1, self.controller.focus.duration // 60)
         self.pet.play_action("read" if kind == "focus" else "stretch", announce=False)
@@ -464,11 +522,51 @@ class PetApp:
             self.pet.say(text, 2800)
 
     def _stop_focus(self) -> None:
+        was_active = self.controller.focus.active()
+        kind = self._focus_kind or self.controller.focus.kind or "focus"
+        planned = self._focus_planned or self.controller.focus.duration
+        elapsed = planned
+        if self._focus_started_mono > 0:
+            elapsed = min(planned, max(1, int(round(time.monotonic() - self._focus_started_mono))))
         self.controller.stop_focus()
+        if was_active and planned > 0:
+            self._record_focus_session(kind, planned, elapsed, completed=False)
         if not self.controller.dnd:
             self.pet.say("计时结束啦，回到陪课状态。", 2000)
 
+    def _focus_log_path(self) -> Path:
+        return Path(self.settings.data_dir) / "pet_focus_log.json"
+
+    def _today(self) -> str:
+        return datetime.now().date().isoformat()
+
+    def _record_focus_session(self, kind: str, planned: int, elapsed: int, *, completed: bool) -> dict[str, Any]:
+        record_focus_event(
+            self._focus_log_path(),
+            kind=kind,
+            planned_seconds=planned,
+            elapsed_seconds=elapsed,
+            completed=completed,
+        )
+        summary = summarize_focus(self._focus_log_path(), today=self._today())
+        self.card.show_focus_summary(summary_line(summary))
+        return summary
+
+    def _restore_focus_summary(self) -> None:
+        try:
+            summary = summarize_focus(self._focus_log_path(), today=self._today())
+            line = summary_line(summary)
+            if line:
+                self.card.show_focus_summary(line)
+        except Exception:
+            pass
+
     def _on_focus_finished(self, kind: str) -> None:
+        planned = self._focus_planned or (25 * 60 if kind == "focus" else 5 * 60)
+        if planned > 0:
+            self._record_focus_session(kind if kind in {"focus", "break"} else "focus", planned, planned, completed=True)
+        self._focus_started_mono = 0.0
+        self._focus_planned = 0
         if self.controller.dnd:
             return
         self.pet.play_action("stretch" if kind == "focus" else "happy", announce=False)
@@ -476,6 +574,27 @@ class PetApp:
         self.pet.say(text, 3200)
         if self.tray is not None and not self.card.isVisible():
             self.tray.showMessage("课伴", text, QSystemTrayIcon.Information, 3000)
+
+    def _maybe_review_reminder(self) -> bool:
+        """Nudge once a day about one wrong question (silent in DND / focus)."""
+        try:
+            if self._closed or self.controller.dnd or self.controller.focus.active() or not self.pet.isVisible():
+                return False
+            queue = load_review_queue(self.settings)
+            if not queue:
+                return False
+            state = load_review_state(self.settings)
+            item, next_state = pick_daily_reminder(queue, state, self._today())
+            if item is None:
+                return False
+            mark_reminder(self.settings, next_state)
+            text = f"🔁 今天有 1 道错题等你复习：{item.short_question}"
+            self.pet.say(text, 4600)
+            if self.tray is not None:
+                self.tray.showMessage("课伴", text, QSystemTrayIcon.Information, 3000)
+            return True
+        except Exception:
+            return False
 
     def _sync_quiet(self, *_args) -> None:
         self.pet.set_quiet(bool(self.controller.dnd or self.controller.focus.active()))
@@ -529,6 +648,8 @@ class PetApp:
         if self._ticks % 10 == 0:
             self._report_hotkey_error()
             self.controller.refresh()
+        if self._ticks % 100 == 0:
+            self._maybe_review_reminder()
 
     def _check_command(self) -> None:
         path = desktop_command_path(self.settings)

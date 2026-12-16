@@ -29,7 +29,14 @@ from .desktop_practice import describe_result, load_run_exercises, result_body, 
 from .exercises import question_for_display
 from .pet_animations import CONTROLLER_ACTION_MAP, get_action
 from .pet_controller import QUICK_PROMPTS, PetController
+from .pet_quiz_page import QuizPage
 from .pet_render import shared_bank
+from .pet_review import (
+    concept_for_exercise,
+    load_review_queue,
+    prioritize_exercises,
+    record_review_pass,
+)
 from .utils import format_timestamp, parse_timestamp
 
 _CARD_STATE_POSES = {"idle": "idle", "think": "think", "listen": "listen", "happy": "happy", "sleep": "sleep"}
@@ -123,6 +130,7 @@ class AskCard(QWidget):
     runMenuRequested = Signal(QPoint)
     timestampClicked = Signal(float)
     practiceFinished = Signal(dict)
+    quizFinished = Signal(dict)
     _practiceArrived = Signal(int, dict)
 
     def __init__(self, controller: PetController) -> None:
@@ -131,10 +139,12 @@ class AskCard(QWidget):
         self._bank = shared_bank()
         self._status_text = ""
         self._status_color = ""
+        self._focus_summary_text = ""
         self._tab_index = 0
         self._practice_run_id: str | None = None
         self._practice_note_stamp: float | None = None
         self._practice_exercises: list = []
+        self._practice_wrong_keys: set[str] = set()
         self._practice_index = 0
         self._practice_busy = False
         self._practice_token = 0
@@ -184,8 +194,11 @@ class AskCard(QWidget):
         self.stack.setObjectName("stack")
         self.ask_page = self._build_ask_page()
         self.practice_page = self._build_practice_page()
+        self.quiz_page = QuizPage(self.controller)
+        self.quiz_page.quizFinished.connect(self.quizFinished.emit)
         self.stack.addWidget(self.ask_page)
         self.stack.addWidget(self.practice_page)
+        self.stack.addWidget(self.quiz_page)
         layout.addWidget(self.stack, 1)
         self.status_label = QLabel("")
         self.status_label.setObjectName("status")
@@ -196,12 +209,14 @@ class AskCard(QWidget):
         row.setSpacing(4)
         self.ask_tab_btn = QPushButton("💬 问课伴")
         self.practice_tab_btn = QPushButton("📝 做一题")
-        self.tab_btns = [self.ask_tab_btn, self.practice_tab_btn]
+        self.quiz_tab_btn = QPushButton("🧠 小测")
+        self.tab_btns = [self.ask_tab_btn, self.practice_tab_btn, self.quiz_tab_btn]
+        tab_names = ("ask", "practice", "quiz")
         for index, btn in enumerate(self.tab_btns):
             btn.setObjectName("tab")
             btn.setCheckable(True)
             btn.setCursor(Qt.PointingHandCursor)
-            btn.clicked.connect(lambda _checked=False, i=index: self.switch_tab("practice" if i == 1 else "ask"))
+            btn.clicked.connect(lambda _checked=False, i=index: self.switch_tab(tab_names[i]))
             row.addWidget(btn)
         row.addStretch(1)
         return row
@@ -426,6 +441,8 @@ class AskCard(QWidget):
                 selection-background-color:#FBE7D8; font-family:'Microsoft YaHei'; font-size:12px; }
             QLabel#practiceMeta { color:#9B8A78; font-family:'Microsoft YaHei'; font-size:11px; }
             QLabel#practiceLabel { color:#9B8A78; font-family:'Microsoft YaHei'; font-size:11px; }
+            QRadioButton#quizOption { color:#3B2E26; font-family:'Microsoft YaHei'; font-size:12px; spacing:6px; padding:1px 2px; }
+            QRadioButton#quizOption::indicator { width:12px; height:12px; }
             QPlainTextEdit#practiceBox { background:#FFFDF9; border:1px solid #EFE2D1; border-radius:10px;
                 padding:5px 7px; color:#3B2E26; font-family:'Microsoft YaHei'; font-size:12px; }
             QPlainTextEdit#practiceCode { background:#FFFDF9; border:1px solid #E5D5C2; border-radius:10px;
@@ -472,6 +489,8 @@ class AskCard(QWidget):
         self.practice_submit_btn.setFixedHeight(30)
         self.practice_reset_btn.setFixedHeight(30)
         self.practice_next_btn.setFixedHeight(30)
+        self.quiz_page.submit_btn.setFixedHeight(30)
+        self.quiz_page.next_btn.setFixedHeight(30)
 
     # -- updates --------------------------------------------------------
 
@@ -489,6 +508,8 @@ class AskCard(QWidget):
             self._practice_busy = False
             if self._tab_index == 1:
                 self.refresh_practice()
+            elif self._tab_index == 2:
+                self.quiz_page.refresh_quiz(force=True)
         elif self._tab_index == 1 and not self._practice_exercises:
             self.refresh_practice()
 
@@ -498,8 +519,21 @@ class AskCard(QWidget):
             self.focus_chip.setText(text)
             self.focus_chip.setToolTip("小页在陪你计时；右键「专注陪伴」可结束")
             self.focus_chip.show()
-        else:
-            self.focus_chip.hide()
+            return
+        if self._focus_summary_text:
+            self.focus_chip.setText(self._focus_summary_text)
+            self.focus_chip.setToolTip("今日专注记录；开始新一轮专注后更新")
+            self.focus_chip.show()
+            return
+        self.focus_chip.hide()
+
+    def show_focus_summary(self, text: str) -> None:
+        self._focus_summary_text = str(text or "").strip()
+        self.refresh_focus()
+
+    def clear_focus_summary(self) -> None:
+        self._focus_summary_text = ""
+        self.refresh_focus()
 
     def refresh_conversation(self) -> None:
         self.chat.setHtml(build_chat_html(self.controller))
@@ -520,7 +554,7 @@ class AskCard(QWidget):
     # -- tabs / practice ------------------------------------------------
 
     def switch_tab(self, name: str = "ask", *, focus: bool = True) -> None:
-        index = 1 if name == "practice" else 0
+        index = {"ask": 0, "practice": 1, "quiz": 2}.get(name, 0)
         self._tab_index = index
         self.stack.setCurrentIndex(index)
         for i, btn in enumerate(self.tab_btns):
@@ -532,6 +566,8 @@ class AskCard(QWidget):
             self.refresh_practice()
             if focus and self.practice_code.isEnabled():
                 self.practice_code.setFocus()
+        elif index == 2:
+            self.quiz_page.refresh_quiz()
         else:
             self.set_status(self.controller.status)
             if focus:
@@ -562,11 +598,18 @@ class AskCard(QWidget):
                 exercises = list(load_run_exercises(str(run.get("work_dir") or "")))
             except Exception:
                 exercises = []
+        try:
+            queue = load_review_queue(self.controller.settings)
+        except Exception:
+            queue = []
+        exercises, wrong_keys = prioritize_exercises(exercises, queue)
+        self._practice_wrong_keys = wrong_keys
         self._practice_exercises = exercises
         self.practice_pick.blockSignals(True)
         self.practice_pick.clear()
         for i, exercise in enumerate(exercises):
-            self.practice_pick.addItem(f"{i + 1}. {exercise.label}")
+            prefix = "🔁 错题 · " if getattr(exercise, "key", "") in wrong_keys else ""
+            self.practice_pick.addItem(f"{i + 1}. {prefix}{exercise.label}")
         self.practice_pick.setCurrentIndex(0 if exercises else -1)
         self.practice_pick.blockSignals(False)
         self.practice_count.setText(f"{len(exercises)} 道题" if exercises else "")
@@ -594,8 +637,13 @@ class AskCard(QWidget):
         statement = question_for_display(exercise.question) or exercise.label
         self.practice_statement.setPlainText(statement.replace("`", ""))
         self.practice_code.setPlainText(exercise.code)
-        self.practice_result.setPlainText("改完代码点「提交批改」：本机沙箱真实运行并对照题面批改，不靠猜。")
-        self.set_status(f"已加载：{exercise.label}。改完代码点「提交批改」。")
+        is_wrong = getattr(exercise, "key", "") in self._practice_wrong_keys
+        if is_wrong:
+            self.practice_result.setPlainText("🔁 这是错题复习：上次没通过。再做对一次，就能从错题本里划掉并记进已掌握概念。")
+            self.set_status(f"🔁 错题复习：{exercise.label}。改完点「提交批改」。")
+        else:
+            self.practice_result.setPlainText("改完代码点「提交批改」：本机沙箱真实运行并对照题面批改，不靠猜。")
+            self.set_status(f"已加载：{exercise.label}。改完代码点「提交批改」。")
         self._update_practice_controls()
 
     def _current_practice(self):
@@ -660,7 +708,23 @@ class AskCard(QWidget):
                 result = submit_exercise(settings, run_id=run_id, exercise=exercise, code=code)
             except Exception as exc:  # a crash in grading must not kill the card
                 result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+            passed = False
+            if isinstance(result, dict) and result.get("ok"):
+                result = dict(result)
+                verdict = str(result.get("verdict") or "")
+                result["review_verdict"] = verdict
+                result["exercise_key"] = getattr(exercise, "key", "")
+                passed = verdict == "correct" or result.get("correct") is True
             self._practiceArrived.emit(token, result)
+            if passed:
+                # Writing the concept back may touch the optional profile service;
+                # keep it off the result path so the card updates immediately.
+                threading.Thread(
+                    target=record_review_pass,
+                    args=(settings, getattr(exercise, "key", ""), concept_for_exercise(exercise)),
+                    name="classmate-pet-review",
+                    daemon=True,
+                ).start()
 
         threading.Thread(target=worker, name="classmate-pet-practice", daemon=True).start()
 
@@ -670,6 +734,22 @@ class AskCard(QWidget):
         self._practice_busy = False
         self._update_practice_controls()
         headline, color = describe_result(result)
+        exercise = self._current_practice()
+        key = getattr(exercise, "key", "") if exercise is not None else ""
+        verdict = str(result.get("review_verdict") or result.get("verdict") or "") if isinstance(result, dict) else ""
+        if key and verdict == "correct":
+            if key in self._practice_wrong_keys:
+                self._practice_wrong_keys.discard(key)
+                idx = self.practice_pick.currentIndex()
+                if idx >= 0:
+                    self.practice_pick.setItemText(idx, f"{idx + 1}. {exercise.label}")
+                headline = f"{headline} · 已从错题本移除，记进已掌握概念"
+        elif key and verdict == "incorrect":
+            if key not in self._practice_wrong_keys:
+                self._practice_wrong_keys.add(key)
+                idx = self.practice_pick.currentIndex()
+                if idx >= 0:
+                    self.practice_pick.setItemText(idx, f"{idx + 1}. 🔁 错题 · {exercise.label}")
         self.set_status(headline, color)
         try:
             self.practice_result.setPlainText(result_body(result))

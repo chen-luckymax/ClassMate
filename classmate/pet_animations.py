@@ -31,12 +31,32 @@ POSES: tuple[str, ...] = (
     "icecream",
 )
 SPRITE_FILES: dict[str, str] = {pose: f"xiaoye_{pose}.png" for pose in POSES}
+# Extra expression frames that are not standalone poses but participate in
+# keyframe timelines (e.g. the closed-eye blink of the idle loop).
+FRAME_FILES: dict[str, str] = {"idle_blink": "xiaoye_idle_blink.png"}
+IMAGE_FILES: dict[str, str] = {**SPRITE_FILES, **FRAME_FILES}
+CANVAS_SIZE = 512
+# Normalised foot anchor shared by every original artwork so squash, stretch
+# and rotation pivot around the ground contact instead of the sprite centre.
+FOOT_ANCHOR_X = 0.5
+FOOT_ANCHOR_Y = 0.955
+POSE_FADE_SECONDS = 0.10
 PET_SIZES: list[tuple[str, int]] = [
     ("迷你", 96),
     ("小", 112),
     ("标准", 136),
     ("大", 168),
 ]
+
+
+@dataclass(frozen=True)
+class Keyframe:
+    """A timed alternate artwork frame inside a loop (relative seconds)."""
+
+    pose: str
+    start: float
+    end: float
+    fade: float = 0.07
 
 
 @dataclass(frozen=True)
@@ -52,6 +72,9 @@ class PoseFrame:
     yaw: float = 0.0       # degrees around vertical axis (2.5D perspective turn)
     pitch: float = 0.0     # degrees around horizontal axis (subtle 2.5D nod)
     glow: float = 0.0      # 0..1 rim-light / specular highlight pulse
+    prev_pose: str = ""    # optional outgoing pose for a short cross-fade
+    blend: float = 1.0     # 0..1 weight of ``pose`` during a cross-fade
+    wind: float = 0.0      # -1..1 layered hair / ribbon follow-through amount
 
 
 @dataclass(frozen=True)
@@ -68,6 +91,7 @@ class ActionSpec:
     loop: bool = False
     menu: bool = True
     emoji: str = ""
+    keyframes: tuple[Keyframe, ...] = ()
 
 
 _DEFAULT = {
@@ -81,6 +105,7 @@ _DEFAULT = {
     "yaw": 0.0,
     "pitch": 0.0,
     "glow": 0.35,
+    "wind": 0.0,
 }
 
 
@@ -104,6 +129,7 @@ def _breathe(spec: ActionSpec, t: float, p: float) -> dict:
         yaw=2.0 * s3,
         pitch=0.9 * s2,
         glow=0.32 + 0.12 * s,
+        wind=0.52 * s2 + 0.24 * s3,
     )
 
 
@@ -160,17 +186,15 @@ def _jump(spec: ActionSpec, t: float, p: float) -> dict:
 def _spin(spec: ActionSpec, t: float, p: float) -> dict:
     angle = math.tau * p
     sn = math.sin(angle)
-    cs = math.cos(angle)
     lift = math.sin(math.pi * p)
     side = abs(sn)
-    # 2.5D spin: turn in perspective and mirror at the side, instead of
-    # collapsing the card to a paper-thin sliver like the old flip did.
+    # 2.5D turn in perspective: squeeze and swing with yaw instead of mirroring
+    # the whole artwork (which would swap the star clip and ribbons L/R).
     return _p(
-        mirror=cs < -1e-6,
         dx=0.016 * sn,
-        scale_x=1.0 - 0.16 * side,
+        scale_x=1.0 - 0.22 * side,
         scale_y=1.0 + 0.040 * lift,
-        rotation=4.5 * lift + 3.5 * sn,
+        rotation=4.5 * lift + 5.8 * sn,
         dy=-0.105 * lift,
         shadow=1.0 - 0.30 * lift,
         yaw=34.0 * sn,
@@ -188,7 +212,6 @@ def _dance(spec: ActionSpec, t: float, p: float) -> dict:
         dx=0.058 * s * settle,
         dy=-0.068 * bounce,
         rotation=9.5 * s,
-        mirror=s < 0,
         scale_x=1.0 + 0.018 * bounce,
         scale_y=1.0 - 0.024 * math.cos(2.0 * phase),
         shadow=1.0 - 0.28 * bounce,
@@ -205,7 +228,6 @@ def _wiggle(spec: ActionSpec, t: float, p: float) -> dict:
         dx=0.040 * s,
         dy=-0.012 * abs(s),
         rotation=7.2 * s,
-        mirror=s < 0,
         scale_x=1.0 + 0.018 * math.sin(2.0 * phase),
         scale_y=1.0 - 0.014 * math.sin(2.0 * phase),
         shadow=1.0 - 0.07 * abs(s),
@@ -222,7 +244,6 @@ def _kick(spec: ActionSpec, t: float, p: float) -> dict:
     k = math.sin(math.pi * hp) ** 0.9
     sign = -1.0 if idx == 0 else 1.0
     return _p(
-        mirror=idx == 1,
         dx=0.022 * sign * k,
         dy=-0.050 * k,
         rotation=5.2 * sign * k,
@@ -342,6 +363,7 @@ def _read(spec: ActionSpec, t: float, p: float) -> dict:
         yaw=6.0 * s,
         pitch=-2.4 * s2,
         glow=0.35 + 0.15 * abs(s),
+        wind=0.46 * math.sin(math.tau * t / 2.9 + 0.6) + 0.16 * s,
     )
 
 
@@ -465,7 +487,8 @@ def _spec(key: str, label: str, pose: str, duration: float, motion: str, **kwarg
 
 
 _ACTION_LIST: tuple[ActionSpec, ...] = (
-    _spec("idle", "待机", "idle", 4.0, "breathe", loop=True, menu=False, emoji="🌿"),
+    _spec("idle", "待机", "idle", 4.0, "breathe", loop=True, menu=False, emoji="🌿",
+          keyframes=(Keyframe("idle_blink", 1.55, 1.72, fade=0.07),)),
     _spec("wave", "挥挥手", "wave", 1.5, "wave", effect="sparkles", emoji="👋",
           lines=("嗨～我在呢", "有问题随时点我呀", "嗨嗨，看到你啦", "今天也一起加油吧", "挥挥～"), in_idle=True, weight=2.0),
     _spec("happy", "开心", "happy", 2.0, "cheer", effect="sparkles", emoji="✨",
@@ -605,4 +628,9 @@ def compute_pose(
     p = max(0.0, min(1.0, local_t / spec.duration)) if spec.duration > 0 else 0.0
     builder = _MOTION_BUILDERS.get(spec.motion, _breathe)
     params = builder(spec, local_t, p)
-    return PoseFrame(pose=spec.pose, **params)
+    pose = spec.pose
+    for keyframe in spec.keyframes:
+        if keyframe.pose in FRAME_FILES and keyframe.start <= local_t < keyframe.end:
+            pose = keyframe.pose
+            break
+    return PoseFrame(pose=pose, **params)

@@ -974,7 +974,8 @@ def test_focus_session_shows_chip_finishes_and_respects_quiet(pa):
     assert finished == ["focus"]
     assert not pa.controller.focus.active()
     assert pa.pet.quiet is False, "finishing focus restores normal idle behaviour"
-    assert pa.card.focus_chip.isHidden()
+    assert not pa.card.focus_chip.isHidden()
+    assert "今日专注 1 次 · 25 分钟" in pa.card.focus_chip.text()
     assert "专注完成" in pa.controller.status
     assert pa.controller.focus.rounds_completed == 1
 

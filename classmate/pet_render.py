@@ -21,7 +21,15 @@ from PySide6.QtGui import (
     QTransform,
 )
 
-from .pet_animations import ACTIONS, POSE_ACTION_MAP, SPRITE_FILES, PoseFrame, resolve_state_action
+from .pet_animations import (
+    ACTIONS,
+    FOOT_ANCHOR_Y,
+    IMAGE_FILES,
+    POSE_ACTION_MAP,
+    SPRITE_FILES,
+    PoseFrame,
+    resolve_state_action,
+)
 
 ASSET_DIR = Path(__file__).resolve().parents[1] / "assets" / "pet"
 
@@ -37,13 +45,13 @@ class SpriteBank:
         self._sheen: dict[str, QPixmap] = {}
 
     def _key(self, pose: str) -> str:
-        return pose if pose in SPRITE_FILES else "idle"
+        return pose if pose in IMAGE_FILES else "idle"
 
     def pixmap(self, pose: str) -> QPixmap:
         key = self._key(pose)
         pix = self._cache.get(key)
         if pix is None:
-            path = self.asset_dir / SPRITE_FILES[key]
+            path = self.asset_dir / IMAGE_FILES[key]
             pix = QPixmap(str(path))
             if pix.isNull() and key != "idle":
                 return self.pixmap("idle")
@@ -131,7 +139,7 @@ class SpriteBank:
         return out
 
     def preload(self) -> None:
-        for pose in SPRITE_FILES:
+        for pose in IMAGE_FILES:
             self.pixmap(pose)
 
 
@@ -196,6 +204,74 @@ def perspective_transform(yaw_deg: float, pitch_deg: float, w: float) -> QTransf
     )
 
 
+SWAY_SLICES = 8
+
+
+def _paint_sliced_body(painter: QPainter, w: float, h: float, pix: QPixmap, wind: float) -> None:
+    """Draw the body as 8 slightly sheared vertical slices for hair/ribbon lag."""
+    src_w = float(pix.width())
+    src_h = float(pix.height())
+    n = SWAY_SLICES
+    center = (n - 1) / 2.0
+    for i in range(n):
+        frac = (i - center) / center
+        weight = frac * frac
+        # Outer slices sway more; a phase term makes the edge lag behind.
+        offset = wind * w * 0.022 * weight * math.cos(frac * 1.25)
+        sx0 = src_w * i / n
+        strip_src_w = src_w / n
+        overlap_src = min(src_w - (sx0 + strip_src_w), src_w * 0.005)
+        dest_x = -w * 0.5 + w * i / n + offset - 0.35
+        dest_w = w / n + 0.7 + max(0.0, overlap_src) / src_w * w
+        painter.drawPixmap(
+            QRectF(dest_x, -h * 0.5, dest_w, h),
+            pix,
+            QRectF(sx0, 0.0, strip_src_w + max(0.0, overlap_src), src_h),
+        )
+
+
+def _paint_pose(
+    painter: QPainter,
+    w: float,
+    h: float,
+    frame: PoseFrame,
+    bank: SpriteBank,
+    pose: str,
+    opacity: float,
+) -> None:
+    if opacity <= 0.002:
+        return
+    pix = bank.lit(pose)
+    if pix.isNull():
+        return
+    rim = bank.rim(pose)
+    sheen = bank.sheen(pose)
+    glow = max(0.0, min(1.0, frame.glow))
+    target = QRectF(-w * 0.5, -h * 0.5, w, h)
+    painter.save()
+    painter.setOpacity(max(0.0, min(1.0, opacity)))
+    if glow > 0.02:
+        painter.save()
+        painter.setOpacity(min(0.78, 0.22 + 0.46 * glow) * opacity)
+        painter.drawPixmap(
+            QRectF(-w * 0.5 - w * 0.012, -h * 0.5 - h * 0.014, w, h),
+            rim,
+            QRectF(rim.rect()),
+        )
+        painter.restore()
+    if abs(frame.wind) > 0.012:
+        _paint_sliced_body(painter, w, h, pix, frame.wind)
+    else:
+        painter.drawPixmap(target, pix, QRectF(pix.rect()))
+    if glow > 0.02:
+        painter.save()
+        painter.setOpacity(min(0.52, 0.10 + 0.36 * glow) * opacity)
+        shift = (frame.yaw / 45.0) * w * 0.08
+        painter.drawPixmap(target.translated(shift, 0.0), sheen, QRectF(sheen.rect()))
+        painter.restore()
+    painter.restore()
+
+
 def draw_character(
     painter: QPainter,
     w: float,
@@ -210,32 +286,20 @@ def draw_character(
     base = bank.pixmap(frame.pose)
     if base.isNull():
         return
-    pix = bank.lit(frame.pose)
-    rim = bank.rim(frame.pose)
-    sheen = bank.sheen(frame.pose)
-    glow = max(0.0, min(1.0, frame.glow))
     painter.save()
     painter.translate(w * 0.5 + frame.dx * w, h * 0.5 + frame.dy * h)
+    # Keep the feet planted while rotating / squashing / stretching.
+    foot_y = h * (FOOT_ANCHOR_Y - 0.5)
+    painter.translate(0.0, foot_y)
     painter.rotate(frame.rotation)
     sx = frame.scale_x * (-1.0 if frame.mirror else 1.0)
     painter.scale(sx, frame.scale_y)
+    painter.translate(0.0, -foot_y)
     if abs(frame.yaw) > 0.05 or abs(frame.pitch) > 0.05:
         painter.setTransform(perspective_transform(frame.yaw, frame.pitch, w), True)
-    if glow > 0.02:
-        painter.save()
-        painter.setOpacity(min(0.78, 0.22 + 0.46 * glow))
-        painter.drawPixmap(
-            QRectF(-w * 0.5 - w * 0.012, -h * 0.5 - h * 0.014, w, h),
-            rim,
-            QRectF(rim.rect()),
-        )
-        painter.restore()
-    target = QRectF(-w * 0.5, -h * 0.5, w, h)
-    painter.drawPixmap(target, pix, QRectF(pix.rect()))
-    if glow > 0.02:
-        painter.save()
-        painter.setOpacity(min(0.52, 0.10 + 0.36 * glow))
-        shift = (frame.yaw / 45.0) * w * 0.08
-        painter.drawPixmap(target.translated(shift, 0.0), sheen, QRectF(sheen.rect()))
-        painter.restore()
+    blend = max(0.0, min(1.0, float(frame.blend)))
+    prev = frame.prev_pose
+    if prev and prev != frame.pose and blend < 0.999:
+        _paint_pose(painter, w, h, frame, bank, prev, 1.0 - blend)
+    _paint_pose(painter, w, h, frame, bank, frame.pose, blend)
     painter.restore()

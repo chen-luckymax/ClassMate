@@ -130,11 +130,12 @@ def check_pet_assets(rep: Report) -> None:
     """小页 17 张立绘、21 套动作、四档尺寸与 2.5D 曲线是否完整。"""
     try:
         from PIL import Image
-        from classmate.pet_animations import ACTIONS, ALL_MENU_KEYS, PET_SIZES, POSES, SPRITE_FILES, compute_pose
+        from classmate.pet_animations import ACTIONS, ALL_MENU_KEYS, FRAME_FILES, PET_SIZES, POSES, SPRITE_FILES, compute_pose
 
         assert len(POSES) >= 17 and set(SPRITE_FILES) == set(POSES), "立绘姿态表不完整"
         hashes: set[str] = set()
-        for pose, filename in SPRITE_FILES.items():
+
+        def _check_sprite(filename: str) -> None:
             path = ROOT / "assets" / "pet" / filename
             assert path.exists(), f"缺少立绘 {filename}"
             hashes.add(hashlib.md5(path.read_bytes()).hexdigest())
@@ -145,7 +146,24 @@ def check_pet_assets(rep: Report) -> None:
             alpha_pixels = getattr(alpha, "get_flattened_data", alpha.getdata)()
             opaque = sum(1 for value in alpha_pixels if value > 180)
             assert opaque > 512 * 512 * 0.12, f"{filename} 主体太小或空白（{opaque}）"
+
+        for _pose, filename in SPRITE_FILES.items():
+            _check_sprite(filename)
         assert len(hashes) == len(POSES), "存在重复/一样的立绘素材"
+        assert "idle_blink" in FRAME_FILES, "缺少眨眼关键帧"
+        _check_sprite(FRAME_FILES["idle_blink"])
+        assert len(hashes) == len(POSES) + 1, "眨眼帧与立绘重复"
+        manifest_path = ROOT / "assets" / "pet" / "manifest.json"
+        assert manifest_path.exists(), "缺少动作清单 manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        canvas = manifest.get("canvas") or {}
+        assert canvas.get("width") == 512 and canvas.get("height") == 512, "manifest 画布尺寸不对"
+        anchor = canvas.get("anchor") or {}
+        assert abs(float(anchor.get("x", 0)) - 0.5) < 1e-6 and abs(float(anchor.get("y", 0)) - 0.955) < 1e-6, "manifest 脚底锚点不对"
+        assert set(manifest.get("actions") or {}) == set(ACTIONS), "manifest 动作表与代码不一致"
+        assert any(kf.get("pose") == "idle_blink" for kf in manifest["actions"]["idle"].get("keyframes") or []), "manifest 未登记眨眼关键帧"
+        for filename in (manifest.get("frames") or {}).values():
+            assert (manifest_path.parent / filename).exists(), f"manifest 引用了不存在的帧 {filename}"
         assert [px for _label, px in PET_SIZES] == [96, 112, 136, 168], f"桌宠四档尺寸异常：{PET_SIZES}"
         assert len(ACTIONS) >= 21 and len(ALL_MENU_KEYS) >= 17, "动作库数量退回"
         for key in ALL_MENU_KEYS:
@@ -161,13 +179,14 @@ def check_pet_assets(rep: Report) -> None:
         assert max(abs(f.yaw) for f in spin) >= 25.0, "转圈缺少透视转角"
         assert "bounce" in ACTIONS and ACTIONS["bounce"].effect == "burst", "点击弹性反馈动作缺失"
         rep.add(
-            "桌宠素材与2.5D动作库（17姿/21动作/四档尺寸/体积光曲线）",
+            "桌宠素材与2.5D动作库（17姿/眨眼帧/21动作/四档尺寸/体积光曲线）",
             True,
-            f"{len(POSES)} 张 512px RGBA 各异 · 菜单 {len(ALL_MENU_KEYS)} 项分 3 组·每组≥4 台词"
+            f"{len(POSES)} 张 512px RGBA 各异 + 1 张眨眼关键帧 · manifest 与代码动作一致"
+            f" · 菜单 {len(ALL_MENU_KEYS)} 项分 3 组·每组≥4 台词"
             f" · {len(ACTIONS)} 套动作带 yaw/pitch/glow 曲线 · 四档 {[px for _l, px in PET_SIZES]}px",
         )
     except Exception as exc:
-        rep.add("桌宠素材与2.5D动作库（17姿/21动作/四档尺寸/体积光曲线）", False, f"{type(exc).__name__}: {exc}")
+        rep.add("桌宠素材与2.5D动作库（17姿/眨眼帧/21动作/四档尺寸/体积光曲线）", False, f"{type(exc).__name__}: {exc}")
 
 
 def check_pet_companion(rep: Report) -> None:
@@ -188,20 +207,144 @@ def check_pet_companion(rep: Report) -> None:
         assert "def hideEvent" in window_src and "self._timer.stop()" in window_src, "隐藏桌宠没有停表"
         assert "def set_quiet" in window_src and "def set_reduced_motion" in window_src, "缺少勿扰/减少动态实现"
         card_src = (ROOT / "classmate" / "pet_card.py").read_text(encoding="utf-8")
-        for marker in ("def switch_tab", "def refresh_practice", "def _submit_practice", "practiceFinished"):
-            assert marker in card_src, f"问答卡练习页签缺少 {marker}"
+        for marker in ("def switch_tab", "def refresh_practice", "def _submit_practice", "practiceFinished", "quizFinished", "quiz_tab_btn", "def show_focus_summary"):
+            assert marker in card_src, f"问答卡缺少 {marker}"
         app_src = (ROOT / "classmate" / "pet_app.py").read_text(encoding="utf-8")
-        for marker in ("📝 做一题", "⏱️ 专注陪伴", "🤫 勿扰模式", "🌀 减少动态", "def show_practice"):
+        for marker in ("📝 做一题", "🧠 小测一题", "💗 互动小页", "⏱️ 专注陪伴", "🤫 勿扰模式", "🌀 减少动态", "def show_practice", "def show_quiz", "def quick_interact", "def _maybe_review_reminder"):
             assert marker in app_src, f"桌宠菜单入口缺少 {marker}"
+        controller_src = (ROOT / "classmate" / "pet_controller.py").read_text(encoding="utf-8")
+        assert "if not self.dnd" in controller_src and "capture_foreground" in controller_src, "勿扰模式没有拦住前台探测"
         assert MAX_HISTORY_MESSAGES == 40, f"对话历史上限异常：{MAX_HISTORY_MESSAGES}"
         rep.add(
-            "桌宠陪伴能力（专注25/5·勿扰·减少动态·历史40条·问答卡做一题）",
+            "桌宠陪伴能力（专注25/5·勿扰隐私·历史40条·三页签问答卡·快捷互动）",
             True,
-            f"FocusTimer 25/5 分钟可完成/切换 · 隐藏停表 · 对话历史上限 {MAX_HISTORY_MESSAGES} 条"
-            " · 问答卡含练习题页签与真实判分入口 · 右键/托盘入口齐全",
+            f"FocusTimer 25/5 分钟可完成/切换 · 隐藏停表 · 勿扰不探测前台 · 对话历史上限 {MAX_HISTORY_MESSAGES} 条"
+            " · 问答卡含问课伴/做一题/小测三页签 · 快捷互动与专注汇总入口齐全",
         )
     except Exception as exc:
         rep.add("桌宠陪伴能力（专注25/5·勿扰·减少动态·历史40条·问答卡做一题）", False, f"{type(exc).__name__}: {exc}")
+
+
+def check_pet_polish(rep: Report) -> None:
+    """P1–P3 桌宠质感与学习闭环：眨眼/无镜像/甩出物理/分层随动/小测/错题队列/专注日志。"""
+    title = "桌宠质感与学习闭环（眨眼/甩出/随动/小测/错题本/专注日志）"
+    try:
+        from classmate import profile as profile_mod
+        from classmate.config import Settings
+        from classmate.pet_animations import ACTIONS, FRAME_FILES, compute_pose
+        from classmate.pet_journal import record_focus_event, summarize_focus, summary_line
+        from classmate.pet_physics import is_settled, launch, launch_velocity, step_throw
+        from classmate.pet_review import (
+            build_review_queue,
+            pick_daily_reminder,
+            prioritize_exercises,
+            record_review_pass,
+        )
+        from classmate.structured_quiz import build_note_questions, grade_structured, quiz_result_html
+
+        # P1: blink + no whole-sprite mirror + wind sway signal
+        assert compute_pose("idle", 1.62).pose == "idle_blink" and "idle_blink" in FRAME_FILES
+        assert any(abs(compute_pose("idle", t).wind) > 0.02 for t in (0.2, 0.5, 0.8, 1.1))
+        for key, spec in ACTIONS.items():
+            for i in range(12):
+                frame = compute_pose(key, spec.duration * i / 12.0, loop=True)
+                assert not getattr(frame, "mirror", False), f"{key} 仍在整图镜像"
+        render_src = (ROOT / "classmate" / "pet_render.py").read_text(encoding="utf-8")
+        assert "SWAY_SLICES" in render_src and "_paint_sliced_body" in render_src, "缺少头发/缎带分层随动"
+        assert "FOOT_ANCHOR_Y" in render_src and "prev_pose" in render_src, "缺少脚底锚点或双 pose 交叉淡入"
+
+        # P2: throw physics + window wiring
+        assert launch_velocity(10.0, 10.0) is None
+        body = launch(600.0, 200.0, 900.0, -500.0)
+        assert body is not None
+        bounds = (0.0, 0.0, 1280.0, 720.0)
+        for _ in range(900):
+            body = step_throw(body, 1.0 / 60.0, bounds, 160.0, 160.0)
+            assert 0.0 <= body.x <= 1280.0 - 160.0 and 0.0 <= body.y <= 720.0 - 160.0
+            if is_settled(body):
+                break
+        assert is_settled(body) and body.bounces >= 1, "甩出物理没有落地/反弹/静止"
+        window_src = (ROOT / "classmate" / "pet_window.py").read_text(encoding="utf-8")
+        for marker in ("def start_throw", "def _step_throw", "def _finish_throw", "def throw_active"):
+            assert marker in window_src, f"桌宠窗口缺少甩出接入 {marker}"
+
+        # P3: grounded quiz
+        note = (
+            "## 1. 转 JSON\n"
+            "先建一个结构体变量，再调 `json.Marshal` 把它变成字节切片。\n"
+            "反过来要用 `json.Unmarshal` 还原，通常来自 `encoding/json` 包。\n"
+            "改了会怎样：不检查 err 就调用 `json.Marshal` 可能拿到空结果，调试可用 `%+v` 打印。\n"
+        )
+        questions = build_note_questions(note, limit=4)
+        confirmed = [q for q in questions if q.certainty == "confirmed"]
+        assert confirmed, "笔记抽不出结构化小测题"
+        q = confirmed[0]
+        assert q.options[q.answer_index] == q.answer_text and "____" in q.prompt
+        assert grade_structured(q, q.answer_index)["verdict"] == "correct"
+        wrong = grade_structured(q, (q.answer_index + 1) % len(q.options))
+        assert wrong["verdict"] == "incorrect" and wrong["correct"] is False
+        sparse = build_note_questions("## 改了会怎样\n改了会怎样：不检查 err 就调用 `foo.Bar` 可能出错。\n", limit=2)
+        assert sparse and sparse[0].certainty == "uncertain"
+        assert grade_structured(sparse[0], 0)["correct"] is None, "不确定题不应瞎判"
+        assert "&lt;" in quiz_result_html(
+            {"title": "t", "prompt": "p", "options": ["a", "b", "c", "d"], "answer_index": 0,
+             "answer_text": "<x>", "explanation": "e", "source_anchor": "s", "kind": "cloze"},
+            {"verdict": "correct", "title": "ok", "answer_index": 0, "answer_text": "<x>",
+             "explanation": "e", "source_anchor": "s"},
+        )
+
+        # P3: review queue + daily gate + mastery write-back
+        rows = [
+            {"id": 1, "exercise_key": "a", "run_id": "r", "question": "A", "passed": 0, "verdict": "incorrect"},
+            {"id": 2, "exercise_key": "a", "run_id": "r", "question": "A2", "passed": 0, "verdict": "incorrect"},
+            {"id": 3, "exercise_key": "b", "run_id": "r", "question": "B", "passed": 1, "verdict": "correct"},
+            {"id": 4, "exercise_key": "c", "run_id": "r", "question": "C", "passed": 0, "verdict": "uncertain"},
+        ]
+        queue = build_review_queue(rows, run_id="r")
+        assert [item.exercise_key for item in queue] == ["a"] and queue[0].fail_count == 2
+        ordered, wrong_keys = prioritize_exercises(
+            [type("Ex", (), {"key": "x", "title": "标题", "source": "出处"})(),
+             type("Ex", (), {"key": "a", "title": "A", "source": "出处"})()],
+            queue,
+        )
+        assert wrong_keys == {"a"} and ordered[0].key == "a"
+        item, state = pick_daily_reminder(queue, {"version": 1, "reminded": {}, "mastered": {}}, "2026-12-16")
+        assert item is not None and pick_daily_reminder(queue, state, "2026-12-16")[0] is None
+        with tempfile.TemporaryDirectory(prefix="cm_check_review_") as tmp:
+            settings = Settings(data_dir=Path(tmp) / "data")
+            calls: list[str] = []
+
+            class FakeStore:
+                def __init__(self, _settings):
+                    pass
+
+                def add_learned_concept(self, concept):
+                    calls.append(concept)
+
+                def close(self):
+                    pass
+
+            original = profile_mod.ProfileStore
+            profile_mod.ProfileStore = FakeStore
+            try:
+                assert record_review_pass(settings, "a", "结构体转 JSON", today="2026-12-16") is True
+            finally:
+                profile_mod.ProfileStore = original
+            assert calls == ["结构体转 JSON"], "错题答对后没有写回已掌握概念"
+            journal_path = Path(tmp) / "pet_focus_log.json"
+            record_focus_event(journal_path, kind="focus", planned_seconds=1500, elapsed_seconds=1500,
+                               completed=True, now=datetime(2026, 12, 15, 10, 0))
+            record_focus_event(journal_path, kind="focus", planned_seconds=1500, elapsed_seconds=1500,
+                               completed=True, now=datetime(2026, 12, 16, 10, 0))
+            record_focus_event(journal_path, kind="break", planned_seconds=300, elapsed_seconds=300,
+                               completed=True, now=datetime(2026, 12, 16, 10, 30))
+            summary = summarize_focus(journal_path, today="2026-12-16")
+            assert summary["today_sessions"] == 1 and summary["today_minutes"] == 25.0
+            assert summary["today_break_minutes"] == 5.0 and summary["streak_days"] == 2
+            assert "今日专注 1 次" in summary_line(summary) and "连续 2 天" in summary_line(summary)
+        rep.add(title, True, "眨眼关键帧+无整图镜像+8 段随动+交叉淡入 · 甩出物理落地反弹静止 · 笔记小测确认/不确定门控 · 错题队列与每日一次提醒 · 专注日志今日/连续汇总")
+    except Exception as exc:
+        rep.add(title, False, f"{type(exc).__name__}: {exc}")
 
 
 def check_code_audit(rep: Report) -> None:
@@ -846,6 +989,7 @@ def main() -> int:
     check_icon(rep)
     check_pet_assets(rep)
     check_pet_companion(rep)
+    check_pet_polish(rep)
     check_code_audit(rep)
     check_note_data(rep)
     if not args.no_web:

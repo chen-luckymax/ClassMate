@@ -1,0 +1,498 @@
+{
+  "schema_version": 1,
+  "id": "classmate-xiaoye",
+  "name": "小页 · 课伴",
+  "author": "ClassMate 项目",
+  "license": {
+    "type": "original",
+    "owner": "ClassMate 项目",
+    "note": "ClassMate 原创角色与立绘素材，仅随本项目使用；禁止搬运竞品素材（如大肥鱼）或未经许可商用。"
+  },
+  "canvas": {
+    "width": 512,
+    "height": 512,
+    "anchor": {
+      "x": 0.5,
+      "y": 0.955
+    }
+  },
+  "sizes": [
+    {
+      "label": "迷你",
+      "px": 96
+    },
+    {
+      "label": "小",
+      "px": 112
+    },
+    {
+      "label": "标准",
+      "px": 136
+    },
+    {
+      "label": "大",
+      "px": 168
+    }
+  ],
+  "poses": {
+    "idle": "xiaoye_idle.png",
+    "wave": "xiaoye_wave.png",
+    "happy": "xiaoye_happy.png",
+    "think": "xiaoye_think.png",
+    "listen": "xiaoye_listen.png",
+    "sleep": "xiaoye_sleep.png",
+    "yawn": "xiaoye_yawn.png",
+    "stretch": "xiaoye_stretch.png",
+    "eat": "xiaoye_eat.png",
+    "read": "xiaoye_read.png",
+    "dance": "xiaoye_dance.png",
+    "kick": "xiaoye_kick.png",
+    "ball": "xiaoye_ball.png",
+    "shy": "xiaoye_shy.png",
+    "pout": "xiaoye_pout.png",
+    "surprised": "xiaoye_surprised.png",
+    "icecream": "xiaoye_icecream.png"
+  },
+  "frames": {
+    "idle_blink": "xiaoye_idle_blink.png"
+  },
+  "menu_groups": [
+    {
+      "label": "✨ 活力",
+      "actions": [
+        "wave",
+        "jump",
+        "spin",
+        "dance",
+        "wiggle",
+        "kick",
+        "ball"
+      ]
+    },
+    {
+      "label": "🍊 陪伴",
+      "actions": [
+        "stretch",
+        "yawn",
+        "eat",
+        "icecream",
+        "read",
+        "shy",
+        "think",
+        "listen"
+      ]
+    },
+    {
+      "label": "💭 小情绪",
+      "actions": [
+        "pout",
+        "sleep"
+      ]
+    }
+  ],
+  "actions": {
+    "idle": {
+      "label": "待机",
+      "pose": "idle",
+      "duration": 4.0,
+      "motion": "breathe",
+      "effect": "",
+      "loop": true,
+      "in_idle": false,
+      "menu": false,
+      "weight": 1.0,
+      "emoji": "🌿",
+      "lines": [],
+      "keyframes": [
+        {
+          "pose": "idle_blink",
+          "start": 1.55,
+          "end": 1.72,
+          "fade": 0.07
+        }
+      ]
+    },
+    "wave": {
+      "label": "挥挥手",
+      "pose": "wave",
+      "duration": 1.5,
+      "motion": "wave",
+      "effect": "sparkles",
+      "loop": false,
+      "in_idle": true,
+      "menu": true,
+      "weight": 2.0,
+      "emoji": "👋",
+      "lines": [
+        "嗨～我在呢",
+        "有问题随时点我呀",
+        "嗨嗨，看到你啦",
+        "今天也一起加油吧",
+        "挥挥～"
+      ],
+      "keyframes": []
+    },
+    "happy": {
+      "label": "开心",
+      "pose": "happy",
+      "duration": 2.0,
+      "motion": "cheer",
+      "effect": "sparkles",
+      "loop": false,
+      "in_idle": false,
+      "menu": true,
+      "weight": 1.0,
+      "emoji": "✨",
+      "lines": [
+        "太棒啦！",
+        "好开心～",
+        "嘿嘿，被夸啦",
+        "今天状态满分！"
+      ],
+      "keyframes": []
+    },
+    "jump": {
+      "label": "蹦蹦跳跳",
+      "pose": "happy",
+      "duration": 1.8,
+      "motion": "jump",
+      "effect": "stars",
+      "loop": false,
+      "in_idle": true,
+      "menu": true,
+      "weight": 1.5,
+      "emoji": "🐰",
+      "lines": [
+        "好耶！",
+        "蹦跶一下～",
+        "坐久了要活动活动",
+        "跳一跳，精神好",
+        "嘿咻嘿咻～"
+      ],
+      "keyframes": []
+    },
+    "spin": {
+      "label": "转个圈圈",
+      "pose": "happy",
+      "duration": 1.5,
+      "motion": "spin",
+      "effect": "sparkles",
+      "loop": false,
+      "in_idle": true,
+      "menu": true,
+      "weight": 1.2,
+      "emoji": "🌀",
+      "lines": [
+        "转个圈圈～",
+        "看我的！",
+        "小裙子转起来啦",
+        "嗖——"
+      ],
+      "keyframes": []
+    },
+    "dance": {
+      "label": "跳个舞",
+      "pose": "dance",
+      "duration": 2.4,
+      "motion": "dance",
+      "effect": "notes",
+      "loop": false,
+      "in_idle": true,
+      "menu": true,
+      "weight": 1.2,
+      "emoji": "💃",
+      "lines": [
+        "学习间隙，跳个舞！",
+        "啦啦啦～",
+        "来点音乐吧",
+        "跟我一起晃晃～"
+      ],
+      "keyframes": []
+    },
+    "wiggle": {
+      "label": "扭一扭",
+      "pose": "dance",
+      "duration": 1.4,
+      "motion": "wiggle",
+      "effect": "notes",
+      "loop": false,
+      "in_idle": true,
+      "menu": true,
+      "weight": 1.4,
+      "emoji": "🎵",
+      "lines": [
+        "扭一扭～",
+        "活动一下！",
+        "肩颈放松一下",
+        "左扭扭，右扭扭"
+      ],
+      "keyframes": []
+    },
+    "kick": {
+      "label": "踢毽子",
+      "pose": "kick",
+      "duration": 1.8,
+      "motion": "kick",
+      "effect": "shuttle",
+      "loop": false,
+      "in_idle": true,
+      "menu": true,
+      "weight": 0.9,
+      "emoji": "🪶",
+      "lines": [
+        "看我一脚！",
+        "嘿咻！",
+        "一、二、三……",
+        "别让毽子掉啦",
+        "我还能踢十个！"
+      ],
+      "keyframes": []
+    },
+    "ball": {
+      "label": "抛接小球",
+      "pose": "ball",
+      "duration": 2.2,
+      "motion": "ball",
+      "effect": "ball",
+      "loop": false,
+      "in_idle": true,
+      "menu": true,
+      "weight": 0.9,
+      "emoji": "🏐",
+      "lines": [
+        "接住小球！",
+        "抛高高～",
+        "这次一定接得住",
+        "看准啦！",
+        "嘿，再来一次"
+      ],
+      "keyframes": []
+    },
+    "stretch": {
+      "label": "伸懒腰",
+      "pose": "stretch",
+      "duration": 2.4,
+      "motion": "stretch",
+      "effect": "sparkles",
+      "loop": false,
+      "in_idle": true,
+      "menu": true,
+      "weight": 1.8,
+      "emoji": "🌤️",
+      "lines": [
+        "伸个懒腰～",
+        "唔——舒服",
+        "坐直，伸一伸",
+        "呼吸一下新鲜空气",
+        "咔哒，肩膀松啦"
+      ],
+      "keyframes": []
+    },
+    "yawn": {
+      "label": "打哈欠",
+      "pose": "yawn",
+      "duration": 2.4,
+      "motion": "yawn",
+      "effect": "zzz",
+      "loop": false,
+      "in_idle": true,
+      "menu": true,
+      "weight": 1.4,
+      "emoji": "🥱",
+      "lines": [
+        "哈欠～有点困了",
+        "困困…",
+        "眼皮打架了",
+        "再坚持一会儿…"
+      ],
+      "keyframes": []
+    },
+    "sleep": {
+      "label": "睡一会儿",
+      "pose": "sleep",
+      "duration": 4.0,
+      "motion": "sleep",
+      "effect": "zzz",
+      "loop": false,
+      "in_idle": false,
+      "menu": true,
+      "weight": 1.0,
+      "emoji": "😴",
+      "lines": [
+        "眯一小会儿…",
+        "晚安啦～",
+        "充电中，请稍后",
+        "梦里也要学习吗…"
+      ],
+      "keyframes": []
+    },
+    "eat": {
+      "label": "干饭",
+      "pose": "eat",
+      "duration": 2.4,
+      "motion": "eat",
+      "effect": "crumbs",
+      "loop": false,
+      "in_idle": true,
+      "menu": true,
+      "weight": 1.0,
+      "emoji": "🍚",
+      "lines": [
+        "干饭时间！",
+        "白米饭最香啦～",
+        "吃饱才有力气学习",
+        "一大口！",
+        "唔姆唔姆～"
+      ],
+      "keyframes": []
+    },
+    "icecream": {
+      "label": "吃冰激凌",
+      "pose": "icecream",
+      "duration": 2.4,
+      "motion": "icecream",
+      "effect": "hearts",
+      "loop": false,
+      "in_idle": true,
+      "menu": true,
+      "weight": 0.9,
+      "emoji": "🍦",
+      "lines": [
+        "冰激凌最好吃啦！",
+        "甜甜的～",
+        "夏天就要吃冰激凌",
+        "舔一口，嘿嘿",
+        "第二口留给你"
+      ],
+      "keyframes": []
+    },
+    "read": {
+      "label": "看书",
+      "pose": "read",
+      "duration": 2.8,
+      "motion": "read",
+      "effect": "pages",
+      "loop": false,
+      "in_idle": true,
+      "menu": true,
+      "weight": 1.5,
+      "emoji": "📖",
+      "lines": [
+        "我陪你一起看书～",
+        "这段我记下啦",
+        "认真看书中的小页",
+        "这个知识点有点意思",
+        "一起读完这一节吧"
+      ],
+      "keyframes": []
+    },
+    "shy": {
+      "label": "摸摸头",
+      "pose": "shy",
+      "duration": 1.6,
+      "motion": "shy",
+      "effect": "hearts",
+      "loop": false,
+      "in_idle": true,
+      "menu": true,
+      "weight": 1.3,
+      "emoji": "🌸",
+      "lines": [
+        "嘿嘿，别夸我啦…",
+        "再摸一下也可以",
+        "有点不好意思…",
+        "头发要被你摸乱啦",
+        "开心～"
+      ],
+      "keyframes": []
+    },
+    "think": {
+      "label": "思考",
+      "pose": "think",
+      "duration": 2.0,
+      "motion": "think",
+      "effect": "dots",
+      "loop": false,
+      "in_idle": true,
+      "menu": true,
+      "weight": 1.2,
+      "emoji": "💭",
+      "lines": [
+        "让我想想…",
+        "嗯…让我理一理",
+        "这个问题有点意思",
+        "等等，我快想通了",
+        "再给我三秒钟…"
+      ],
+      "keyframes": []
+    },
+    "listen": {
+      "label": "倾听",
+      "pose": "listen",
+      "duration": 2.0,
+      "motion": "listen",
+      "effect": "rings",
+      "loop": false,
+      "in_idle": false,
+      "menu": true,
+      "weight": 1.0,
+      "emoji": "👂",
+      "lines": [
+        "我在听～",
+        "你说，我听着呢",
+        "嗯嗯，然后呢？",
+        "我认真听着呢",
+        "继续说呀"
+      ],
+      "keyframes": []
+    },
+    "pout": {
+      "label": "生气",
+      "pose": "pout",
+      "duration": 1.8,
+      "motion": "pout",
+      "effect": "anger",
+      "loop": false,
+      "in_idle": true,
+      "menu": true,
+      "weight": 0.4,
+      "emoji": "😤",
+      "lines": [
+        "哼，不理你啦！",
+        "别弄乱我头发啦",
+        "再摇我真的生气啦",
+        "哼！",
+        "要道歉才理你"
+      ],
+      "keyframes": []
+    },
+    "drag": {
+      "label": "被拎",
+      "pose": "surprised",
+      "duration": 1.0,
+      "motion": "dangle",
+      "effect": "",
+      "loop": false,
+      "in_idle": false,
+      "menu": false,
+      "weight": 1.0,
+      "emoji": "🫧",
+      "lines": [],
+      "keyframes": []
+    },
+    "bounce": {
+      "label": "点一下",
+      "pose": "happy",
+      "duration": 0.55,
+      "motion": "click_bounce",
+      "effect": "burst",
+      "loop": false,
+      "in_idle": false,
+      "menu": false,
+      "weight": 1.0,
+      "emoji": "💫",
+      "lines": [],
+      "keyframes": []
+    }
+  }
+}

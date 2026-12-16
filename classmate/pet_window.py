@@ -20,6 +20,7 @@ from .pet_animations import (
     MENU_GROUPS,
     PET_SIZES,
     POSES,
+    POSE_FADE_SECONDS,
     SPRITE_FILES,
     choose_idle_action,
     compute_pose,
@@ -32,6 +33,13 @@ from .pet_bubble import SpeechBubble
 from .pet_card import AskCard, build_chat_html
 from .pet_controller import PetController
 from .pet_effects import draw_effects
+from .pet_physics import (
+    ThrowBody,
+    is_settled,
+    launch as launch_throw,
+    settle_immediately,
+    step_throw,
+)
 from .pet_render import ASSET_DIR, SpriteBank, draw_character, load_sprite, shared_bank
 
 __all__ = [
@@ -79,13 +87,21 @@ class PetWindow(QWidget):
         self._grab_offset = QPoint()
         self._drag_started = 0.0
         self._drag_last_x = 0
+        self._drag_last_y = 0
         self._drag_last_t = 0.0
         self._drag_last_dir = 0
         self._drag_vx = 0.0
+        self._drag_vy = 0.0
         self._drag_flips = 0
+        self._throw: ThrowBody | None = None
+        self._throw_last_t = 0.0
+        self._throw_bounces = 0
         self._active_key: str | None = None
         self._active_start = 0.0
         self._active_duration = 0.0
+        self._shown_pose = ""
+        self._fade_from = ""
+        self._fade_start = 0.0
         self._last_idle_key = ""
         self._rng = random.Random()
         self._next_idle_at = time.monotonic() + self._rng.uniform(5.0, 8.0)
@@ -155,6 +171,15 @@ class PetWindow(QWidget):
         if enabled:
             self._active_key = None
             self._hover = False
+            self._fade_from = ""
+            self._shown_pose = ""
+            if self._throw is not None:
+                body = settle_immediately(self._throw, self._throw_bounds(), float(self.width()), float(self.height()))
+                self.move(round(body.x), round(body.y))
+                self._throw = None
+                self._drag_vx = 0.0
+                self._drag_vy = 0.0
+                self.moved.emit(self.pos())
         self.update()
 
     def set_quiet(self, enabled: bool) -> None:
@@ -189,7 +214,7 @@ class PetWindow(QWidget):
             self.bubble.show_for(text, self.frameGeometry(), duration_ms)
 
     def active_action(self) -> str:
-        if self._drag_active:
+        if self._drag_active or self._throw is not None:
             return "drag"
         if self._active_key is not None:
             if time.monotonic() - self._active_start < self._active_duration:
@@ -206,12 +231,79 @@ class PetWindow(QWidget):
         target_y = self._pointer_y if self._hover and not self._drag_active else 0.0
         self._sway_x += (target_x - self._sway_x) * 0.24
         self._sway_y += (target_y - self._sway_y) * 0.24
+        if self._throw is not None and not self._drag_active:
+            now = time.monotonic()
+            dt = max(0.0, now - self._throw_last_t)
+            self._throw_last_t = now
+            self._step_throw(dt)
         self._maybe_trigger_idle()
         self.update()
 
+    # -- throw physics --------------------------------------------------
+
+    def _throw_bounds(self) -> tuple[float, float, float, float]:
+        probe = self.pos() + QPoint(self.width() // 2, self.height() // 2)
+        screen = QGuiApplication.screenAt(probe) or QGuiApplication.primaryScreen()
+        if screen is None:
+            return (0.0, 0.0, float(max(self.width(), 1920)), float(max(self.height(), 1080)))
+        area = screen.availableGeometry()
+        return (
+            float(area.x()),
+            float(area.y()),
+            float(area.x() + area.width()),
+            float(area.y() + area.height()),
+        )
+
+    def start_throw(self, vx: float, vy: float) -> bool:
+        """Fling the pet from its current position with release velocity."""
+        body = launch_throw(self.x(), self.y(), vx, vy)
+        if body is None:
+            return False
+        self._throw = body
+        self._throw_last_t = time.monotonic()
+        self._throw_bounces = 0
+        self._active_key = None
+        self._drag_vx = body.vx
+        self._drag_vy = body.vy
+        self.bubble.hide_bubble()
+        self.update()
+        return True
+
+    def _step_throw(self, dt: float) -> None:
+        if self._throw is None:
+            return
+        body = step_throw(
+            self._throw,
+            dt,
+            self._throw_bounds(),
+            float(self.width()),
+            float(self.height()),
+        )
+        self._throw = body
+        self._drag_vx = body.vx
+        self._drag_vy = body.vy
+        self.move(round(body.x), round(body.y))
+        if is_settled(body):
+            self._throw_bounces = body.bounces
+            self._finish_throw()
+
+    def _finish_throw(self) -> None:
+        bounces = self._throw_bounces
+        self._throw = None
+        self._drag_vx = 0.0
+        self._drag_vy = 0.0
+        self._next_idle_at = time.monotonic() + self._rng.uniform(6.0, 10.0)
+        self.moved.emit(self.pos())
+        self.play_action("bounce", announce=False)
+        if bounces >= 1 and not self.quiet:
+            self.say("嘿咻——安全落地！")
+
+    def throw_active(self) -> bool:
+        return self._throw is not None
+
     def _maybe_trigger_idle(self, now: float | None = None) -> str | None:
         moment = time.monotonic() if now is None else float(now)
-        if self._drag_active or self._active_key is not None:
+        if self._drag_active or self._throw is not None or self._active_key is not None:
             return None
         if self.quiet or self.reduced_motion:
             return None
@@ -251,8 +343,11 @@ class PetWindow(QWidget):
 
     def sample(self, now: float | None = None):
         moment = time.monotonic() if now is None else float(now)
-        if self._drag_active:
-            t = max(0.0, moment - self._drag_started)
+        if self._drag_active or self._throw is not None:
+            if self._throw is not None:
+                t = self._throw.elapsed
+            else:
+                t = max(0.0, moment - self._drag_started)
             frame = compute_pose("drag", t, dragging=True, drag_vx=self._drag_vx)
             return "drag", t, 1.0, frame
         if self._active_key is not None and moment - self._active_start < self._active_duration:
@@ -271,8 +366,10 @@ class PetWindow(QWidget):
             frame = compute_pose(key, t, loop=loop)
             duration = spec.duration
         if self.reduced_motion:
+            static_pose = frame.pose if frame.pose in SPRITE_FILES else get_action(key).pose
             frame = replace(
                 frame,
+                pose=static_pose,
                 scale_x=1.0,
                 scale_y=1.0,
                 rotation=0.0,
@@ -283,7 +380,12 @@ class PetWindow(QWidget):
                 yaw=0.0,
                 pitch=0.0,
                 glow=0.35,
+                prev_pose="",
+                blend=1.0,
+                wind=0.0,
             )
+            self._shown_pose = static_pose
+            self._fade_from = ""
         elif self._hover and not self._drag_active:
             frame = replace(
                 frame,
@@ -295,7 +397,24 @@ class PetWindow(QWidget):
                 pitch=frame.pitch - self._sway_y * 5.5,
                 glow=min(1.0, frame.glow + 0.16),
             )
+        if not self.reduced_motion:
+            frame = self._apply_pose_fade(frame, moment)
         return key, t, duration, frame
+
+    def _apply_pose_fade(self, frame, moment: float):
+        """Short cross-fade whenever the artwork pose changes (<=100 ms)."""
+        if frame.pose != self._shown_pose:
+            if self._shown_pose:
+                self._fade_from = self._shown_pose
+                self._fade_start = moment
+            self._shown_pose = frame.pose
+        if self._fade_from and self._fade_from != frame.pose:
+            dt = max(0.0, moment - self._fade_start)
+            if dt < POSE_FADE_SECONDS:
+                alpha = max(0.0, min(1.0, dt / POSE_FADE_SECONDS))
+                return replace(frame, prev_pose=self._fade_from, blend=alpha)
+            self._fade_from = ""
+        return frame
 
     def current_frame(self, now: float | None = None):
         return self.sample(now)[3]
@@ -328,10 +447,18 @@ class PetWindow(QWidget):
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.LeftButton:
+            if self._throw is not None:
+                body = settle_immediately(self._throw, self._throw_bounds(), float(self.width()), float(self.height()))
+                self._throw = None
+                self.move(round(body.x), round(body.y))
+                self._drag_vx = 0.0
+                self._drag_vy = 0.0
+                self.moved.emit(self.pos())
             self._press_global = event.globalPosition().toPoint()
             self._grab_offset = event.position().toPoint()
             self._drag_active = False
             self._drag_vx = 0.0
+            self._drag_vy = 0.0
             self._drag_flips = 0
             self._drag_last_dir = 0
             self.setCursor(Qt.ClosedHandCursor)
@@ -354,13 +481,16 @@ class PetWindow(QWidget):
                 self._drag_started = time.monotonic()
                 self._drag_last_t = self._drag_started
                 self._drag_last_x = global_pos.x()
+                self._drag_last_y = global_pos.y()
                 self._drag_last_dir = 0
                 self._drag_vx = 0.0
+                self._drag_vy = 0.0
                 self._drag_flips = 0
                 self.bubble.hide_bubble()
             if self._drag_active:
                 now = time.monotonic()
                 step_x = global_pos.x() - self._drag_last_x
+                step_y = global_pos.y() - self._drag_last_y
                 dt = now - self._drag_last_t
                 # Count raw direction reversals, not smoothed velocity: fast shakes
                 # (and synthetic tests under load) can batch or skip frames and
@@ -370,11 +500,14 @@ class PetWindow(QWidget):
                     if self._drag_last_dir and direction * self._drag_last_dir < 0:
                         self._drag_flips += 1
                     self._drag_last_dir = direction
-                    if dt >= 0.001:
-                        vx = max(-2400.0, min(2400.0, step_x / dt))
-                        self._drag_vx = 0.55 * self._drag_vx + 0.45 * vx
-                        self._drag_last_t = now
+                if (abs(step_x) >= 6.0 or abs(step_y) >= 6.0) and dt >= 0.001:
+                    vx = max(-2400.0, min(2400.0, step_x / dt))
+                    vy = max(-2400.0, min(2400.0, step_y / dt))
+                    self._drag_vx = 0.55 * self._drag_vx + 0.45 * vx
+                    self._drag_vy = 0.55 * self._drag_vy + 0.45 * vy
+                    self._drag_last_t = now
                     self._drag_last_x = global_pos.x()
+                    self._drag_last_y = global_pos.y()
                 target = global_pos - self._grab_offset
                 self.move(self._clamp_to_screen(target))
                 self.moved.emit(self.pos())
@@ -387,19 +520,33 @@ class PetWindow(QWidget):
         if event.button() == Qt.LeftButton and self._press_global is not None:
             was_drag = self._drag_active
             flips = self._drag_flips
+            release_vx = self._drag_vx
+            release_vy = self._drag_vy
+            if time.monotonic() - self._drag_last_t > 0.12:
+                release_vx = 0.0
+                release_vy = 0.0
             self._press_global = None
             self._drag_active = False
-            self._drag_vx = 0.0
             self.setCursor(Qt.OpenHandCursor)
-            self.update()
             if was_drag:
                 self._next_idle_at = time.monotonic() + self._rng.uniform(6.0, 10.0)
-                self.moved.emit(self.pos())
                 if flips >= 3:
+                    self._drag_vx = 0.0
+                    self._drag_vy = 0.0
+                    self.moved.emit(self.pos())
                     self.play_action("pout", announce=True, line="别摇啦，晕乎乎…")
+                elif self.start_throw(release_vx, release_vy):
+                    pass  # physics ticks will emit ``moved`` once it lands
+                else:
+                    self._drag_vx = 0.0
+                    self._drag_vy = 0.0
+                    self.moved.emit(self.pos())
             else:
+                self._drag_vx = 0.0
+                self._drag_vy = 0.0
                 self.play_action("bounce", announce=False)
                 self.clicked.emit()
+            self.update()
             event.accept()
             return
         super().mouseReleaseEvent(event)

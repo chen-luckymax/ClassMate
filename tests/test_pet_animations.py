@@ -55,7 +55,8 @@ def test_every_action_visibly_moves_beyond_sway():
     assert moving >= 15, f"only {moving} actions have strong full-body motion"
 
     spin = [compute_pose("spin", 1.5 * f) for f in (0.0, 0.25, 0.5, 0.75)]
-    assert any(f.mirror for f in spin) and any(not f.mirror for f in spin)
+    assert not any(f.mirror for f in spin), "turning must not flip the whole sprite (star clip / ribbon stay put)"
+    assert max(f.scale_x for f in spin) - min(f.scale_x for f in spin) >= 0.15, "spin should show side-turn squeeze instead of mirroring"
     assert min(f.scale_x for f in spin) >= 0.70, "2.5D spin should turn in perspective, not collapse to a paper sliver"
     assert max(abs(f.yaw) for f in spin) >= 25.0
     jump = [compute_pose("jump", 1.8 * f) for f in (0.0, 0.25, 0.5)]
