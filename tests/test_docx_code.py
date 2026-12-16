@@ -6,7 +6,13 @@ from PIL import Image
 from classmate.docx_export import note_to_docx
 
 
-def test_word_uses_code_figure_instead_of_duplicating_text(tmp_path):
+def test_word_keeps_the_code_and_drops_its_screenshot(tmp_path):
+    """The example is copyable code; the screenshot of the same code is dropped.
+
+    This reverses the old rule (Word printed the picture and threw the listing
+    away). The learner asked for code on screen and a picture only for the
+    result, and ``note_text`` now applies that to Word and the web view alike.
+    """
     note = tmp_path / "note.md"
     (tmp_path / "figures").mkdir()
     Image.new("RGB", (80, 40), (32, 34, 33)).save(tmp_path / "figures" / "code_01.png")
@@ -21,7 +27,27 @@ def test_word_uses_code_figure_instead_of_duplicating_text(tmp_path):
     doc = Document(str(out))
     text = "\n".join(p.text for p in doc.paragraphs)
 
-    # The code picture is the thing the reader looks at; duplicating the same
-    # listing as a text block made the note twice as long.
-    assert "for i := 0" not in text
+    assert "for i := 0" in text
+    assert len(doc.inline_shapes) == 0
+
+
+def test_word_keeps_the_result_picture_and_drops_its_text_copy(tmp_path):
+    note = tmp_path / "note.md"
+    (tmp_path / "figures").mkdir()
+    Image.new("RGB", (80, 40), (240, 240, 240)).save(tmp_path / "figures" / "run_01.png")
+    note.write_text(
+        "## 练习\n\n"
+        "```go\npackage main\n```\n\n"
+        "运行结果：\n\n"
+        "```text\n张三\n```\n\n"
+        "![运行结果](figures/run_01.png)\n",
+        encoding="utf-8",
+    )
+
+    out = note_to_docx(note)
+    doc = Document(str(out))
+    text = "\n".join(p.text for p in doc.paragraphs)
+
+    assert "package main" in text
+    assert "张三" not in text
     assert len(doc.inline_shapes) == 1

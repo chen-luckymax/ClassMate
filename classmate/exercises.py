@@ -22,6 +22,8 @@ _BOLD_LABEL = re.compile(
 _FENCE_OPEN = re.compile(r"^\s*(?P<mark>```|~~~)(?P<info>[^\n]*)$")
 _SOURCE_LINE = re.compile(r"^\s*>\s*来源[:：]")
 _MULTI_BLANK = re.compile(r"\n{3,}")
+_IMAGE_MD = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_RESULT_LABEL = re.compile(r"^\s*(?:(?:改后|修改后)\s*)?(?:运行\s*)?(?:结果|输出)\s*[:：]\s*$")
 
 EXERCISE_KEYWORDS = ("试一试", "上手练习", "动手练习", "课后练习", "综合练习", "练习")
 _GO_LANG_PREFIX = "go"
@@ -61,6 +63,26 @@ def exercise_key_for(question: str) -> str:
 def _is_exercise_title(text: str) -> bool:
     normalized = (text or "").strip()
     return any(keyword in normalized for keyword in EXERCISE_KEYWORDS)
+
+
+def question_for_display(question: str) -> str:
+    """The statement as shown next to the editor.
+
+    Extraction keeps every non-code line, so a note that wrote ``运行结果：``
+    above an output fence leaves a label with nothing under it, and figures the
+    note body already shows would render a second time inside the card. Both are
+    dropped here. The stored question — and with it the exercise key, the
+    submission history and the grading input — is deliberately left untouched.
+    """
+    kept: list[str] = []
+    for line in (question or "").splitlines():
+        cleaned = _IMAGE_MD.sub("", line).rstrip()
+        if _RESULT_LABEL.match(cleaned):
+            continue
+        if line.strip() and not cleaned.strip():
+            continue  # the line was nothing but a figure
+        kept.append(cleaned)
+    return _MULTI_BLANK.sub("\n\n", "\n".join(kept).strip())
 
 
 def _clean_question(lines: list[str]) -> str:

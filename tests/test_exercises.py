@@ -1,6 +1,6 @@
 """Tests for extracting answerable exercises from generated notes."""
 
-from classmate.exercises import extract_exercises, exercise_key_for
+from classmate.exercises import extract_exercises, exercise_key_for, question_for_display
 
 
 SECTION_NOTE = """## 03 结构体与方法 [00:12]
@@ -200,3 +200,57 @@ def test_keys_are_stable_for_same_note():
 def test_exercise_key_helper():
     assert exercise_key_for("a b\nc") == exercise_key_for("abc")
     assert exercise_key_for("") == ""
+
+
+def test_display_question_drops_dangling_result_label():
+    note = """## 练习
+
+```go
+package main
+func main() {}
+```
+
+运行结果：
+
+```text
+{"name":"fengfeng"}
+```
+
+- 改这里：把 tag 改成 json:"age,omitempty"。
+"""
+    ex = extract_exercises(note)[0]
+    # Extraction keeps the label; the card must not show it with nothing under it.
+    assert "运行结果：" in ex.question
+    shown = question_for_display(ex.question)
+    assert "运行结果" not in shown
+    assert "改这里" in shown
+
+
+def test_display_question_drops_figures_but_keeps_inline_text():
+    question = "![代码](figures/code_04.png)\n\n看这段：\n\n![](figures/run_04.png)\n\n改后运行结果：{\"age\":24}"
+    shown = question_for_display(question)
+    assert "figures/" not in shown
+    assert "看这段" in shown
+    assert "改后运行结果：{\"age\":24}" in shown
+
+
+def test_display_question_is_idempotent_and_keeps_stored_question():
+    note = """### 试一试
+
+题面。
+
+```go
+package main
+func main() {}
+```
+
+运行结果：
+
+```text
+ok
+```
+"""
+    ex = extract_exercises(note)[0]
+    once = question_for_display(ex.question)
+    assert question_for_display(once) == once
+    assert ex.question == extract_exercises(note)[0].question

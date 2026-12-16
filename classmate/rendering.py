@@ -5,6 +5,7 @@ import html
 import re
 from pathlib import Path
 
+from .note_text import normalize_note_markdown
 from .utils import escape_model_html, parse_timestamp, sanitize_html
 
 
@@ -16,6 +17,7 @@ def image_data_uri(path: Path) -> str:
 
 def render_note(note_path: Path, run_id: str) -> str:
     text = note_path.read_text(encoding="utf-8")
+    text = normalize_note_markdown(text)
     text = re.sub(r'<a id="[^"]+"></a>', "", text)
 
     def image_repl(match: re.Match[str]) -> str:

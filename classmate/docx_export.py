@@ -32,6 +32,8 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
 
+from .note_text import normalize_note_markdown
+
 INK = RGBColor(0x1A, 0x1A, 0x1A)
 MUTED = RGBColor(0x6B, 0x6B, 0x6B)
 ACCENT = RGBColor(0xB4, 0x3C, 0x1E)
@@ -236,7 +238,12 @@ def _image_after(lines: list[str], start: int, marker: str, window: int) -> tupl
 
 
 def parse_note(text: str) -> list[Block]:
-    """Read the note into blocks. Order and content only; no styling decisions."""
+    """Read the note into blocks. Order and content only; no styling decisions.
+
+    The shared example/result rule is applied first, so Word and the web view
+    never disagree about which half of a duplicated pair the reader sees.
+    """
+    text = normalize_note_markdown(text)
     lines = text.split("\n")
     blocks: list[Block] = []
     i = 0

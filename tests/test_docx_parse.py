@@ -51,11 +51,17 @@ def test_standalone_bold_becomes_a_heading():
     assert blocks[1].kind == "paragraph"
 
 
-def test_go_fence_with_a_rendered_figure_drops_the_text_copy():
-    """Word shows the picture; a second copyable listing would be duplication."""
+def test_go_fence_with_a_rendered_figure_keeps_the_code_and_drops_the_figure():
+    """The example is code you can copy; the screenshot of the same code is noise.
+
+    This used to be the other way round (Word printed the picture and threw the
+    listing away). The learner asked for code on screen and a picture for the
+    result, so the shared rule in ``note_text`` now decides, for both renderers.
+    """
     blocks = parse_note("```go\npackage main\n```\n\n![代码图](figures/code_1.png)\n")
-    assert all(block.kind != "code" for block in blocks)
-    assert any(block.kind == "image" for block in blocks)
+    assert [block.kind for block in blocks] == ["code"]
+    assert blocks[0].text == "package main"
+    assert all(block.kind != "image" for block in blocks)
 
 
 def test_go_fence_without_a_figure_stays_as_text():
