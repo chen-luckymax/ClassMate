@@ -466,6 +466,50 @@ def test_action_menu_has_group_headers_and_emoji(pa):
         assert ACTIONS[key].label in action.text()
 
 
+def test_menu_toggles_bubble_pin_and_hide(pa):
+    pa.pet.show()
+    pa.pet._next_idle_at = time.monotonic() + 999.0
+    QApplication.processEvents()
+    menu = pa._build_pet_menu()
+    by_text = {action.text(): action for action in menu.actions() if not action.isSeparator()}
+    for label in ("💭 说话气泡", "📌 置顶显示", "🙈 隐藏小页"):
+        assert label in by_text
+    bubble_action = by_text["💭 说话气泡"]
+    pin_action = by_text["📌 置顶显示"]
+    assert bubble_action.isCheckable() and bubble_action.isChecked()
+    assert pin_action.isCheckable() and pin_action.isChecked()
+
+    pa.pet.say("气泡开关测试", 1000)
+    QApplication.processEvents()
+    assert pa.pet.bubble.isVisible()
+    bubble_action.trigger()
+    QApplication.processEvents()
+    assert not pa.pet.bubble_enabled and not pa.pet.bubble.isVisible()
+    pa.pet.say("不应该出现", 1000)
+    assert not pa.pet.bubble.isVisible()
+    saved = json.loads((pa.settings.data_dir / "pet_ui.json").read_text(encoding="utf-8"))
+    assert saved["bubble"] is False and saved["pinned"] is True
+    bubble_action.trigger()
+    QApplication.processEvents()
+    assert pa.pet.bubble_enabled
+
+    pin_action.trigger()
+    QApplication.processEvents()
+    assert not pa.pet.is_pinned()
+    saved = json.loads((pa.settings.data_dir / "pet_ui.json").read_text(encoding="utf-8"))
+    assert saved["pinned"] is False
+    pin_action.trigger()
+    QApplication.processEvents()
+    assert pa.pet.is_pinned()
+
+    by_text["🙈 隐藏小页"].trigger()
+    QApplication.processEvents()
+    assert not pa.pet.isVisible()
+    pa.show_pet()
+    QApplication.processEvents()
+    assert pa.pet.isVisible()
+
+
 def test_drag_moves_pet_saves_position_without_opening_card(pa):
     pa.pet.show()
     start = pa.pet.pos()

@@ -79,6 +79,8 @@ class PetApp:
             {int(self.pet.winId()), int(self.card.winId()), int(self.pet.bubble.winId())}
         )
         self._connect()
+        self.pet.set_bubble_enabled(self._saved_flag("bubble", True))
+        self.pet.set_pinned(self._saved_flag("pinned", True))
         self._place_pet(self._saved_position())
         self._build_tray()
         self._start_hotkey(hotkey_spec)
@@ -101,6 +103,10 @@ class PetApp:
         except (TypeError, ValueError):
             size = 136
         return size if size in allowed else 136
+
+    def _saved_flag(self, name: str, default: bool) -> bool:
+        value = self.ui_state.get(name, default)
+        return bool(value) if isinstance(value, bool) else default
 
     def _saved_position(self) -> QPoint | None:
         pos = self.ui_state.get("pos") or {}
@@ -165,6 +171,8 @@ class PetApp:
         payload = {
             "size": self.pet.sprite_size(),
             "pos": {"x": self.pet.x(), "y": self.pet.y()},
+            "bubble": bool(self.pet.bubble_enabled),
+            "pinned": bool(self.pet.is_pinned()),
         }
         self.ui_state = payload
         try:
@@ -246,6 +254,10 @@ class PetApp:
         self.controller._set_status(f"全局热键没注册上：{self.hotkey.error}")
 
     # -- show / hide ----------------------------------------------------
+
+    def hide_pet(self) -> None:
+        self.pet.hide()
+        self.hide_card()
 
     def show_pet(self) -> None:
         self.pet.show()
@@ -345,7 +357,7 @@ class PetApp:
                 added.append(action)
         return added
 
-    def _show_pet_menu(self, point: QPoint) -> None:
+    def _build_pet_menu(self) -> QMenu:
         menu = QMenu(self.pet)
         menu.setStyleSheet(self._menu_style())
         ask_action = menu.addAction("💬 问小页")
@@ -354,6 +366,17 @@ class PetApp:
         random_action.triggered.connect(lambda _checked=False: self.pet.play_random_action())
         actions_menu = menu.addMenu("✨ 动作")
         self._populate_action_menu(actions_menu)
+        menu.addSeparator()
+        bubble_action = menu.addAction("💭 说话气泡")
+        bubble_action.setCheckable(True)
+        bubble_action.setChecked(self.pet.bubble_enabled)
+        bubble_action.triggered.connect(self._set_bubble_enabled)
+        pin_action = menu.addAction("📌 置顶显示")
+        pin_action.setCheckable(True)
+        pin_action.setChecked(self.pet.is_pinned())
+        pin_action.triggered.connect(self._set_pinned)
+        hide_action = menu.addAction("🙈 隐藏小页")
+        hide_action.triggered.connect(self.hide_pet)
         menu.addSeparator()
         site_action = menu.addAction("🌐 打开网页")
         site_action.triggered.connect(self.controller.open_site)
@@ -369,7 +392,19 @@ class PetApp:
         menu.addSeparator()
         quit_action = menu.addAction("👋 退出课伴")
         quit_action.triggered.connect(self.quit)
+        return menu
+
+    def _show_pet_menu(self, point: QPoint) -> None:
+        menu = self._build_pet_menu()
         menu.exec(point)
+
+    def _set_bubble_enabled(self, enabled: bool) -> None:
+        self.pet.set_bubble_enabled(enabled)
+        self._save_ui_state()
+
+    def _set_pinned(self, enabled: bool) -> None:
+        self.pet.set_pinned(enabled)
+        self._save_ui_state()
 
     def _set_pet_size(self, px: int) -> None:
         area = self.pet.geometry()

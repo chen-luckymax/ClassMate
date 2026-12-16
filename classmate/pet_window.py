@@ -66,6 +66,7 @@ class PetWindow(QWidget):
         self._reactive = is_reactive_state(initial_state)
         self._state_started = time.monotonic()
         self._size = int(size)
+        self.bubble_enabled = True
         self._hover = False
         self._pointer_x = 0.0
         self._pointer_y = 0.0
@@ -135,8 +136,27 @@ class PetWindow(QWidget):
         self.play_action(key, announce=announce)
         return key
 
+    def set_bubble_enabled(self, enabled: bool) -> None:
+        self.bubble_enabled = bool(enabled)
+        if not self.bubble_enabled:
+            self.bubble.hide_bubble()
+
+    def is_pinned(self) -> bool:
+        return bool(self.windowFlags() & Qt.WindowStaysOnTopHint)
+
+    def set_pinned(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        if self.is_pinned() == enabled:
+            return
+        was_visible = self.isVisible()
+        self.setWindowFlag(Qt.WindowStaysOnTopHint, enabled)
+        if was_visible:
+            self.show()
+            if enabled:
+                self.raise_()
+
     def say(self, text: str, duration_ms: int = 2200) -> None:
-        if str(text or "").strip() and self.isVisible():
+        if self.bubble_enabled and str(text or "").strip() and self.isVisible():
             self.bubble.show_for(text, self.frameGeometry(), duration_ms)
 
     def active_action(self) -> str:
