@@ -14,46 +14,51 @@ import streamlit as st
 
 from classmate.archive import Archive
 from classmate.exercises import ExerciseStarter, extract_exercises, question_for_display
+from classmate.practice_text import history_label, result_view, statement_guide
 
 from .context import list_runs, service, settings
 
-_VERDICT_LABEL = {
-    "correct": "判定：正确",
-    "incorrect": "判定：还不对",
-    "blocked": "代码没有进入运行（沙箱拦截或环境缺工具链）",
-    "uncertain": "暂时无法自动判定对错",
-}
-
 
 def _render_grade_result(result: dict[str, Any]) -> None:
-    if not result.get("ok", True):
-        st.error(str(result.get("error") or "提交失败"))
-        return
-    verdict = str(result.get("verdict") or "uncertain")
-    correct = result.get("correct")
-    if correct is True:
-        st.success(_VERDICT_LABEL["correct"])
-    elif correct is False:
-        st.error(_VERDICT_LABEL.get(verdict, "判定：还不对"))
+    view = result_view(result)
+    tone = view["tone"]
+    if tone == "success":
+        st.success(str(view["title"]))
+    elif tone == "error":
+        st.error(str(view["title"]))
     else:
-        st.warning(_VERDICT_LABEL.get(verdict, _VERDICT_LABEL["uncertain"]))
+        st.warning(str(view["title"]))
+    if view["detail"]:
+        st.code(str(view["detail"]), language="text")
+        return
+    for block in view["blocks"]:
+        st.markdown(f"**{block['label']}**")
+        if block["kind"] in {"output", "error"}:
+            st.code(block["text"], language="text")
+        elif block["kind"] == "hint":
+            st.info(block["text"])
+        else:
+            st.markdown(block["text"])
+    for note in view["notes"]:
+        st.caption(note)
 
-    feedback = str(result.get("feedback") or "").strip()
-    if feedback:
-        st.markdown(feedback)
-    stdout = str(result.get("stdout") or "").strip()
-    stderr = str(result.get("stderr") or "").strip()
-    if stdout:
-        st.caption("标准输出")
-        st.code(stdout[:4000], language="text")
-    if stderr and correct is not True:
-        st.caption("错误输出")
-        st.code(stderr[:4000], language="text")
-    if result.get("pitfall_recorded"):
-        st.caption("已把这次的稳定报错记入错题本，后续生成会参考。")
-    warnings = result.get("warnings") or []
-    if warnings:
-        st.caption("部分环节降级：" + "、".join(str(w) for w in warnings))
+
+def _render_statement(statement: str) -> None:
+    """Show the statement as three steps: what to do, what you'll see, why."""
+    guide = statement_guide(statement)
+    if not (guide["goal"] or guide["expect"] or guide["why"]):
+        st.markdown(statement)
+        return
+    if guide["other"]:
+        st.markdown(guide["other"])
+    steps = (
+        ("① 你要做的事", guide["goal"]),
+        ("② 改完应该看到", guide["expect"]),
+        ("③ 为什么这样改", guide["why"]),
+    )
+    for heading, body in steps:
+        if body:
+            st.markdown(f"{heading}：{body}")
 
 
 def _render_history(rows: list[dict[str, Any]]) -> None:
@@ -61,10 +66,7 @@ def _render_history(rows: list[dict[str, Any]]) -> None:
         return
     st.markdown("**最近提交**")
     for row in rows[:6]:
-        verdict = row.get("verdict") or ("passed" if row.get("passed") else "submitted")
-        stamp = str(row.get("created_at") or "")
-        kind = str(row.get("error_kind") or "")
-        st.caption(f"{stamp} · {verdict}" + (f" · {kind}" if kind else ""))
+        st.caption(history_label(row))
 
 
 def _render_editor(run_id: str, exercises: list[ExerciseStarter], scope: str, show_statement: bool = True) -> None:
@@ -79,7 +81,7 @@ def _render_editor(run_id: str, exercises: list[ExerciseStarter], scope: str, sh
         exercise = exercises[chosen]
     statement = question_for_display(exercise.question)
     if statement and show_statement:
-        st.markdown(statement)
+        _render_statement(statement)
 
     code_key = f"practice_code_{scope}_{run_id}_{exercise.key}"
     if code_key not in st.session_state:
@@ -87,7 +89,7 @@ def _render_editor(run_id: str, exercises: list[ExerciseStarter], scope: str, sh
     st.text_area("你的代码（可直接修改）", key=code_key, height=280)
 
     if st.button("提交批改", type="primary", key=f"practice_submit_{scope}_{run_id}_{exercise.key}"):
-        with st.spinner("运行并批改中…"):
+        with st.spinner("正在运行你的代码并批改…"):
             try:
                 result = service().submit_exercise(
                     {
@@ -120,10 +122,8 @@ def render_card(run_id: str, note_path: Path) -> None:
     with st.container(border=True, key="practice-card"):
         st.markdown("#### 动手练习")
         st.caption(f"这一节有 {len(exercises)} 段可提交代码 · 在本机沙箱真实运行，并对照题面批改。")
-        # The statement is already on screen in the note's 练习 section; repeating
-        # it here would be the duplication this card exists to avoid.
-        st.caption("题面和提示就在上面的「练习」一节；代码已经填好，改完点「提交批改」。")
-        _render_editor(run_id, exercises, scope="note", show_statement=False)
+        st.caption("先看懂题面的 ① ② ③ 再改代码；提交后会先给你看运行输出和报错，再解释哪里不对、怎么改。")
+        _render_editor(run_id, exercises, scope="note")
 
 
 @st.cache_data(ttl=10, show_spinner=False)
@@ -167,7 +167,7 @@ def render_page() -> None:
     )
     entry = entries[chosen]
     with st.container(border=True, key="practice-page"):
-        st.caption(f"来自：{entry['run_title']}（{entry['run_id']}）")
+        st.caption(f"来自：{entry['run_title']}")
         _render_editor(entry["run_id"], [entry["exercise"]], scope="page")
 
     with Archive(settings()) as archive:
@@ -182,5 +182,4 @@ def render_page() -> None:
         if recent:
             with st.expander("全部最近提交", expanded=False):
                 for row in recent:
-                    verdict = row.get("verdict") or ("passed" if row.get("passed") else "submitted")
-                    st.caption(f"{row.get('created_at', '')} · {verdict} · {str(row.get('question') or '')[:40]}")
+                    st.caption(f"{history_label(row)} · {str(row.get('question') or '')[:40]}")

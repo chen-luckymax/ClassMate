@@ -231,7 +231,7 @@ def test_overlay_practice_button_follows_note_and_opens_window(tmp_path: Path, m
         assert app.run is not None and app.run["run_id"] == "run_practice"
 
         app._on_practice_done({"ok": True, "verdict": "correct", "correct": True})
-        assert "判定：正确" in app.status_var.get()
+        assert "做对了" in app.status_var.get()
     finally:
         app.destroy()
 

@@ -18,15 +18,11 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .exercises import ExerciseStarter, extract_exercises, question_for_display
+from .practice_text import result_view
 from .utils import truncate_text
 
-# verdict -> (headline, colour). Same wording as the web card.
-VERDICTS: dict[str, tuple[str, str]] = {
-    "correct": ("判定：正确", "#116b63"),
-    "incorrect": ("判定：还不对", "#9b2c1d"),
-    "blocked": ("代码没有进入运行（沙箱拦截或环境缺工具链）", "#9a5b16"),
-    "uncertain": ("暂时无法自动判定对错", "#9a5b16"),
-}
+# tone -> colour, matching the web card's success / error / warning.
+_TONE_COLORS = {"success": "#116b63", "error": "#9b2c1d", "warning": "#9a5b16"}
 FAILED_COLOR = "#9b2c1d"
 MUTED_COLOR = "#6d7771"
 
@@ -56,31 +52,21 @@ def submit_exercise(settings: Any, *, run_id: str, exercise: ExerciseStarter, co
 
 def describe_result(result: dict[str, Any]) -> tuple[str, str]:
     """(headline, colour) for the status line above the result box."""
-    if not result.get("ok", True):
-        return f"提交失败：{result.get('error') or '未知错误'}", FAILED_COLOR
-    verdict = str(result.get("verdict") or "uncertain")
-    return VERDICTS.get(verdict, VERDICTS["uncertain"])
+    view = result_view(result)
+    if view["detail"]:
+        return f"提交失败：{view['detail']}", FAILED_COLOR
+    return str(view["title"]), _TONE_COLORS.get(str(view["tone"]), MUTED_COLOR)
 
 
 def result_body(result: dict[str, Any]) -> str:
-    """Feedback, real output, errors and warnings as plain text."""
-    if not result.get("ok", True):
-        return str(result.get("error") or "提交失败")
+    """Plain-language blocks in reading order: output, error, meaning, how to fix."""
+    view = result_view(result)
+    if view["detail"]:
+        return str(view["detail"])
     parts: list[str] = []
-    feedback = str(result.get("feedback") or "").strip()
-    if feedback:
-        parts.append(feedback)
-    stdout = str(result.get("stdout") or "").strip()
-    if stdout:
-        parts.append("标准输出：\n" + stdout[:4000])
-    stderr = str(result.get("stderr") or "").strip()
-    if stderr and result.get("correct") is not True:
-        parts.append("错误输出：\n" + stderr[:4000])
-    if result.get("pitfall_recorded"):
-        parts.append("已把这次的稳定报错记入错题本，后续生成会参考。")
-    warnings = [str(w) for w in (result.get("warnings") or [])]
-    if warnings:
-        parts.append("部分环节降级：" + "、".join(warnings))
+    for block in view["blocks"]:
+        parts.append(f"{block['label']}：\n{block['text']}")
+    parts.extend(view["notes"])
     return "\n\n".join(parts) or "（没有额外说明）"
 
 

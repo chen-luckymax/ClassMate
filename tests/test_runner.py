@@ -145,4 +145,36 @@ def test_live_status_reads_chunks_and_stop_file(tmp_path):
 
     assert runner.stop_live_job(out) is True
     assert (out / "STOP").exists()
+    assert (out / "STOP").read_text(encoding="utf-8") == "note"
+
+    assert runner.stop_live_job(out, note=False) is True
+    assert (out / "STOP").read_text(encoding="utf-8") == "stop"
+
+
+def test_start_live_note_job_builds_live_note_command(monkeypatch, tmp_path):
+    captured = {}
+
+    class FakeProc:
+        pid = 6262
+
+    monkeypatch.setattr(runner.subprocess, "Popen", lambda args, **kw: (captured.update(args=args, kw=kw), FakeProc())[1])
+    settings = _settings(tmp_path)
+    out = tmp_path / "live" / "live_1"
+    job = runner.start_live_note_job(settings, out_dir=out, subject="Go", scenario="course")
+
+    assert job["pid"] == 6262
+    assert (out / "note_job.json").exists()
+    args = captured["args"]
+    assert args[1:4] == ["-m", "classmate.cli", "live-note"]
+    assert str(out) in args
+    assert "course" in args
+
+
+def test_live_status_reports_note_building_from_note_job(tmp_path):
+    settings = _settings(tmp_path)
+    out = tmp_path / "live" / "live_2"
+    out.mkdir(parents=True)
+    (out / "note_job.json").write_text('{"pid": 99999999, "log": ""}', encoding="utf-8")
+    info = runner.live_status(settings, out)
+    assert info["note_building"] is False  # fake pid is not alive
 

@@ -19,6 +19,8 @@ from __future__ import annotations
 import re
 
 FENCE_OPEN = re.compile(r"^\s*(`{3,}|~{3,})\s*([^\s`]*)")
+FENCE_MARK = re.compile(r"^\s*(`{3,}|~{3,})")
+SECTION_HEADING = re.compile(r"^##\s+(.+?)\s*#*\s*$")
 IMAGE_LINE = re.compile(r"^!\[.*?\]\(([^)\n]+)\)\s*$")
 
 CODE_LANGS = {"go", "golang"}
@@ -80,3 +82,40 @@ def normalize_note_markdown(text: str) -> str:
     if not drop:
         return text
     return "\n".join(line for index, line in enumerate(lines) if index not in drop)
+
+
+def split_note_sections(text: str) -> dict[str, object]:
+    """Split a note into a preamble and ``##`` sections for one-at-a-time reading.
+
+    A 15-minute lesson easily runs to 300+ lines; scrolling that on screen is
+    tiring even when every line is useful. Headings inside fenced code are
+    ignored, so a Go comment starting with ``##`` never starts a section.
+    Returns ``{"preamble": str, "sections": [{"title": str, "markdown": str}]}``.
+    """
+    lines = (text or "").split("\n")
+    preamble: list[str] = []
+    sections: list[dict[str, str]] = []
+    current: dict[str, str] | None = None
+    fence: str = ""
+    for line in lines:
+        if fence:
+            if line.strip().startswith(fence):
+                fence = ""
+        else:
+            opened = FENCE_MARK.match(line)
+            if opened:
+                fence = opened.group(1)[0] * len(opened.group(1))
+            else:
+                heading = SECTION_HEADING.match(line)
+                if heading:
+                    current = {"title": heading.group(1).strip(), "markdown": line + "\n"}
+                    sections.append(current)
+                    continue
+        if current is None:
+            preamble.append(line)
+        else:
+            current["markdown"] += line + "\n"
+    return {
+        "preamble": "\n".join(preamble).strip(),
+        "sections": sections,
+    }

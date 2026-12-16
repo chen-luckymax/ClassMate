@@ -101,7 +101,7 @@ ${CSGCLAW_BASE_URL}/api/v1/agents/${CLASSMATE_BRIDGE_AGENT_ID}/llm
 .venv\Scripts\python.exe -m classmate quick "https://www.bilibili.com/video/BV..." --start 05:30 --minutes 3
 ```
 
-UI 侧边栏也有“快速片段笔记”：填视频/链接、开始时间、处理几分钟即可。当前单次片段限制 1–15 分钟。
+命令行仍保留片段处理（`python -m classmate quick ...`）：填视频/链接、开始时间、处理几分钟即可（单次 1–15 分钟）；网页顶部已去掉「片段笔记」入口，聚焦听课。
 
 ### 换产出类型
 

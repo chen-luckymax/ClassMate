@@ -211,36 +211,6 @@ def start_run(
     st.rerun()
 
 
-def start_quick_run(source: str, start: str, minutes: int, scenario: str | None = None) -> None:
-    if settings().background_runs:
-        try:
-            job = service().start_quick(source, start=start, minutes=int(minutes), background=True, scenario=scenario)
-        except Exception as exc:
-            st.error(f"启动失败：{type(exc).__name__}: {exc}")
-            return
-        st.session_state["run_id"] = job["run_id"]
-        st.query_params["run"] = job["run_id"]
-        st.rerun()
-        return
-    bar = st.progress(0)
-    status = st.status(f"ClassMate 正在处理 {start} 起的 {minutes} 分钟…", expanded=True)
-
-    def cb(message: str, value: float) -> None:
-        bar.progress(min(1.0, max(0.0, value)))
-        status.write(message)
-
-    try:
-        result = service().start_quick(source, start=start, minutes=int(minutes), background=False, scenario=scenario, progress=cb)
-    except Exception as exc:
-        status.update(label="片段处理失败", state="error", expanded=True)
-        st.error(f"{type(exc).__name__}: {exc}")
-        return
-    status.update(label="片段处理完成", state="complete", expanded=False)
-    st.session_state["run_id"] = result["run_id"]
-    st.query_params["run"] = result["run_id"]
-    st.rerun()
-
-
 def _scenario_picker(key: str) -> str:
     label = st.selectbox("产出类型", list(SCENARIO_OPTIONS), key=key, help="决定骨架和校验规则。")
     st.caption(SCENARIO_HELP[SCENARIO_OPTIONS[label]])
@@ -268,20 +238,3 @@ def new_run_dialog() -> None:
         cookies_from_browser.strip() or None,
         scenario=scenario,
     )
-
-
-@st.dialog("快速片段笔记")
-def quick_run_dialog() -> None:
-    st.caption("看到 5:30 有疑问？只处理当前 1–15 分钟，不用等整段长视频。")
-    scenario = _scenario_picker("dlg_quick_scenario")
-    with st.form("quick_run", clear_on_submit=False):
-        source = st.text_input("本地视频或 B 站链接", placeholder=r"D:\course\lesson.mp4 或 https://www.bilibili.com/video/BV...")
-        start = st.text_input("从哪开始", value="05:30")
-        minutes = st.slider("处理几分钟", 1, 15, 3)
-        submitted = st.form_submit_button("生成片段笔记", use_container_width=True, type="primary")
-    if not submitted:
-        return
-    if not source.strip():
-        st.error("先填视频路径或链接。")
-        return
-    start_quick_run(source.strip(), start.strip() or "00:00", int(minutes), scenario=scenario)

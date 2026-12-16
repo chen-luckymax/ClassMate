@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -92,5 +93,17 @@ def select_run(run_id: str) -> None:
 
 
 def run_label(run: dict[str, Any]) -> str:
-    mark = "✓" if run.get("status") == "completed" else "…" if run.get("status") in {"running", "starting"} else "!"
-    return f"{mark} {run['run_id'][:32]}"
+    """Readable picker label: status mark + video title + last-touched date."""
+    status = run.get("status")
+    mark = "✓" if status == "completed" else "…" if status in {"running", "starting"} else "!"
+    title = str(run.get("title") or "").strip() or str(run.get("run_id") or "")
+    if len(title) > 32:
+        title = title[:31] + "…"
+    modified = run.get("modified")
+    stamp = ""
+    if isinstance(modified, (int, float)) and modified > 0:
+        try:
+            stamp = datetime.fromtimestamp(float(modified)).strftime("%m-%d %H:%M")
+        except (OverflowError, OSError, ValueError):
+            stamp = ""
+    return f"{mark} {title}" + (f" · {stamp}" if stamp else "")

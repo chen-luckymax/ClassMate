@@ -97,17 +97,17 @@ def test_load_run_exercises_missing_note_is_empty(tmp_path: Path) -> None:
 
 
 def test_describe_result_maps_each_verdict() -> None:
-    assert describe_result({"ok": True, "verdict": "correct"})[0] == "判定：正确"
-    assert describe_result({"ok": True, "verdict": "incorrect"})[0] == "判定：还不对"
-    assert "没有进入运行" in describe_result({"ok": True, "verdict": "blocked"})[0]
-    assert "无法自动判定" in describe_result({"ok": True, "verdict": "uncertain"})[0]
+    assert describe_result({"ok": True, "verdict": "correct"})[0] == "做对了"
+    assert describe_result({"ok": True, "verdict": "incorrect"})[0] == "还不对，再改改"
+    assert "没跑起来" in describe_result({"ok": True, "verdict": "blocked"})[0]
+    assert "判断不了对错" in describe_result({"ok": True, "verdict": "uncertain"})[0]
     # Missing/unknown verdict degrades to "uncertain", never to a pass.
     assert describe_result({"ok": True})[0] == describe_result({"ok": True, "verdict": "whatever"})[0]
     failed = describe_result({"ok": False, "error": "boom"})
     assert "boom" in failed[0]
 
 
-def test_result_body_orders_feedback_then_output_and_hides_stderr_when_correct() -> None:
+def test_result_body_shows_output_then_plain_explanation() -> None:
     correct = {
         "ok": True,
         "verdict": "correct",
@@ -117,8 +117,8 @@ def test_result_body_orders_feedback_then_output_and_hides_stderr_when_correct()
         "stderr": "harmless warning",
     }
     body = result_body(correct)
-    assert body.index("改对了") < body.index("标准输出")
-    assert "错误输出" not in body
+    assert body.index("你的程序运行后输出了这些") < body.index("改对了")
+    assert "程序报错了" not in body
 
     wrong = {
         "ok": True,
@@ -128,12 +128,13 @@ def test_result_body_orders_feedback_then_output_and_hides_stderr_when_correct()
         "stderr": "./main.go:2:1: syntax error",
     }
     body = result_body(wrong)
-    assert "错误输出" in body and "syntax error" in body
+    assert "程序报错了" in body and "syntax error" in body
+    assert "报错是什么意思" in body and "语法写错了" in body
 
     assert "boom" in result_body({"ok": False, "error": "boom"})
-    assert "记入错题本" in result_body({"ok": True, "verdict": "incorrect", "correct": False, "pitfall_recorded": True})
+    assert "错题本" in result_body({"ok": True, "verdict": "incorrect", "correct": False, "pitfall_recorded": True})
     assert "降级" in result_body({"ok": True, "verdict": "uncertain", "warnings": ["judge_failed:Timeout"]})
-    assert result_body({"ok": True}) == "（没有额外说明）"
+    assert "暂时不能断定对错" in result_body({"ok": True})
 
 
 def test_practice_window_shows_clean_statement_and_result(tk_root) -> None:
@@ -166,7 +167,7 @@ def test_practice_window_shows_clean_statement_and_result(tk_root) -> None:
             root.update()
             time.sleep(0.01)
         assert done and done[0]["verdict"] == "correct"
-        assert win.status_var.get() == "判定：正确"
+        assert win.status_var.get() == "做对了"
         assert "改对了" in win.result.get("1.0", "end-1c")
         assert str(win.submit_btn.cget("state")) == "normal"
     finally:

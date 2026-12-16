@@ -205,7 +205,7 @@ def job_status(settings: Settings, run_id: str) -> dict[str, Any]:
 
 def _last_error_line(log_text: str) -> str:
     for line in reversed(log_text.splitlines()):
-        if re.search(r"(RUN|QUICK) FAILED|Traceback|Error:", line):
+        if re.search(r"(RUN|QUICK) FAILED|LIVE NOTE FAILED|Traceback|Error:", line):
             return line.strip()[:300]
     return ""
 
@@ -376,6 +376,7 @@ def start_live_job(
         "out_dir": str(out),
         "stop_file": str(stop_file),
         "subject": str(subject),
+        "scenario": str(scenario or "course"),
         "chunk_seconds": float(chunk_seconds),
         "mode": "live",
         "started_at": datetime.now().isoformat(timespec="seconds"),
@@ -402,6 +403,8 @@ def live_status(settings: Settings, out_dir: str | Path) -> dict[str, Any]:
         except OSError:
             latest = ""
     alive = _pid_alive(job.get("pid")) if job else False
+    note_job = read_json(out / "note_job.json", {}) or {}
+    note_alive = _pid_alive(note_job.get("pid")) if note_job else False
     status = str(state.get("status") or "")
     if not status:
         status = "running" if alive else ("unknown" if not job else "stopped")
@@ -418,6 +421,9 @@ def live_status(settings: Settings, out_dir: str | Path) -> dict[str, Any]:
             transcript += path.read_text(encoding="utf-8").strip() + "\n"
         except OSError:
             continue
+    note_error = ""
+    if note_job and not note_alive and not note.exists():
+        note_error = _last_error_line(read_log_tail(note_job.get("log", "")))
     return {
         "out_dir": str(out),
         "status": status,
@@ -429,19 +435,76 @@ def live_status(settings: Settings, out_dir: str | Path) -> dict[str, Any]:
         "transcript": transcript.strip(),
         "note": str(note) if note.exists() else "",
         "note_text": note.read_text(encoding="utf-8") if note.exists() else "",
+        "note_building": note_alive,
+        "note_error": note_error,
+        "note_job": note_job,
         "patches": str(patches) if patches.exists() else "",
         "patches_text": patches.read_text(encoding="utf-8") if patches.exists() else "",
         "log": job.get("log", ""),
     }
 
 
-def stop_live_job(out_dir: str | Path) -> bool:
-    """Ask the child to finish gracefully. Killing it would lose the last chunk."""
+def stop_live_job(out_dir: str | Path, *, note: bool = True) -> bool:
+    """Ask the child to finish gracefully. Killing it would lose the last chunk.
+
+    ``note=True`` (default) stops and then writes the note; ``note=False`` writes
+    ``stop`` into the STOP file so the child only stops and keeps the chunks for
+    a later ``live-note`` run.
+    """
     out = Path(out_dir)
     try:
         out.mkdir(parents=True, exist_ok=True)
-        (out / "STOP").write_text("stop", encoding="utf-8")
+        (out / "STOP").write_text("note" if note else "stop", encoding="utf-8")
         return True
     except OSError:
         return False
+
+
+def start_live_note_job(
+    settings: Settings,
+    *,
+    out_dir: str | Path,
+    subject: str = "旁听",
+    scenario: str | None = None,
+) -> dict[str, Any]:
+    """Build the note from already-transcribed chunks in a background process."""
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    log_path = _logs_dir(settings) / f"live_note_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log"
+    args = [
+        sys.executable,
+        "-m",
+        "classmate.cli",
+        "live-note",
+        "--out",
+        str(out),
+        "--subject",
+        str(subject),
+    ]
+    if scenario:
+        args += ["--scenario", str(scenario)]
+    env = dict(os.environ)
+    env["PYTHONUNBUFFERED"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    with open(log_path, "wb") as log:
+        proc = subprocess.Popen(
+            args,
+            cwd=str(settings.root),
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            env=env,
+            creationflags=creationflags,
+            start_new_session=(os.name != "nt"),
+        )
+    job = {
+        "pid": proc.pid,
+        "log": str(log_path),
+        "out_dir": str(out),
+        "subject": str(subject),
+        "started_at": datetime.now().isoformat(timespec="seconds"),
+    }
+    atomic_write_json(out / "note_job.json", job)
+    return job
 

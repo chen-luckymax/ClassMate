@@ -24,7 +24,8 @@ html, body, [class*="css"]{ font-family:'Noto Sans SC', system-ui, sans-serif; }
 h1,h2,h3,h4{ font-family:'Noto Serif SC', serif; letter-spacing:-.02em; }
 [data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"]{ display:none; }
 .stAppDeployButton{ display:none; }
-.block-container{ padding-top:2.2rem; padding-bottom:3rem; max-width:1500px; }
+.block-container{ padding-top:1.3rem; padding-bottom:3rem; max-width:1500px; }
+div[data-testid="stSelectbox"] label p{ font-weight:700; color:var(--ink); }
 
 /* 顶部任务导航 */
 div[data-testid="stTabs"] div[data-baseweb="tab-list"]{ gap:.4rem; border-bottom:1px solid var(--line); }
@@ -61,7 +62,7 @@ div[data-testid="stVerticalBlockBorderWrapper"]{
 .badge-bad{ color:#9b2c1d; border-color:#e8b6ab; background:#fff0ec; }
 .hero-kicker{ color:var(--accent); font-weight:700; letter-spacing:.16em; font-size:.78rem; text-transform:uppercase; }
 .muted{ color:var(--muted); }
-.brand{ font-family:'Noto Serif SC', serif; font-size:1.35rem; font-weight:900; line-height:1.25; white-space:nowrap; }
+.brand{ font-family:'Noto Serif SC', serif; font-size:1.28rem; font-weight:900; line-height:1.25; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .brand small{ display:block; font-family:'Noto Sans SC', sans-serif; font-size:.8rem; font-weight:500; color:var(--muted); letter-spacing:.04em; }
 .hero{ padding:2.2rem 2.4rem; border:1px solid var(--line); border-radius:22px;
   background:linear-gradient(135deg,rgba(255,253,247,.95),rgba(246,242,233,.88)); box-shadow:0 18px 50px rgba(64,50,30,.07); }

@@ -233,7 +233,9 @@ def cmd_live(args: argparse.Namespace) -> int:
         print(f"LIVE FAILED: {state.error}", file=sys.stderr)
         return 1
     print(json.dumps({"chunks": state.chunks, "out": str(out), "status": state.status}, ensure_ascii=False, indent=2))
-    if any(state.chunks) and not args.no_note:
+    # `build_note` is False when the UI asked for "stop only"; chunks are kept
+    # and `live-note` can build the note later from them.
+    if any(state.chunks) and not args.no_note and state.build_note:
         print("[live] 录制结束，开始出笔记…", file=sys.stderr)
         try:
             result = build_note(out_dir=out, settings=settings, subject=str(args.subject))
@@ -252,6 +254,32 @@ def cmd_live(args: argparse.Namespace) -> int:
             except Exception:
                 pass
         return 0 if result.get("ok") else 1
+    return 0
+
+
+def cmd_live_note(args: argparse.Namespace) -> int:
+    """Build the note later from chunks a "stop only" session already saved."""
+    from .live import _read_state, build_note
+    from .utils import atomic_write_json
+
+    overrides = {"note_scenario": args.scenario} if getattr(args, "scenario", None) else None
+    settings = Settings.from_env(overrides=overrides)
+    out = Path(args.out)
+    try:
+        result = build_note(out_dir=out, settings=settings, subject=str(args.subject))
+    except Exception as exc:
+        print(f"LIVE NOTE FAILED: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    if not result.get("ok"):
+        print(f"LIVE NOTE FAILED: {result.get('error', '生成失败')}", file=sys.stderr)
+        return 1
+    try:
+        state = _read_state(out)
+        state["note"] = str(result.get("note") or "")
+        atomic_write_json(out / "live_state.json", state)
+    except Exception:
+        pass
     return 0
 
 
@@ -353,9 +381,14 @@ def build_parser() -> argparse.ArgumentParser:
     live.add_argument("--device", default=None, help="指定扬声器的环回设备名，默认跟随系统默认输出")
     live.add_argument("--out", default=None, help="输出目录，默认 data/live")
     live.add_argument("--chunks", type=int, default=None, help="只跑几节就停，用于试跑")
-    live.add_argument("--stop-file", default=None, help="出现这个文件就收尾，UI 用，不需要杀进程")
+    live.add_argument("--stop-file", default=None, help="出现这个文件就收尾；内容为 stop 时只停不出笔记，UI 用")
     live.add_argument("--no-note", action="store_true", help="只录音不生成笔记")
     live.set_defaults(func=cmd_live)
+    live_note = sub.add_parser("live-note", help="用旁听已经转写好的段落生成笔记（停止后还能补出笔记）")
+    live_note.add_argument("--out", required=True, help="旁听会话目录（里面有 chunk_*.txt）")
+    live_note.add_argument("--subject", default="旁听", help="课程名或主题")
+    live_note.add_argument("--scenario", default=None, choices=["course", "meeting", "training"], help="产出类型：课程笔记 / 会议纪要 / 培训手册")
+    live_note.set_defaults(func=cmd_live_note)
     clean = sub.add_parser("clean", help="清理可重建的缓存，不碰笔记和画像")
     clean.add_argument("--keep-runs", type=int, default=3, help="最近几次运行保留候选帧和下载视频，默认 3")
     clean.add_argument("--dry-run", action="store_true", help="只报告将释放多少空间，不删")

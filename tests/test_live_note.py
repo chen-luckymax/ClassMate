@@ -153,3 +153,41 @@ def test_stop_requested_reads_file(tmp_path):
     assert live.stop_requested(stop) is False
     stop.write_text("stop", encoding="utf-8")
     assert live.stop_requested(stop) is True
+
+
+def test_stop_mode_distinguishes_stop_only_from_stop_and_note(tmp_path):
+    stop = tmp_path / "STOP"
+    assert live.stop_mode(stop) == ""
+    stop.write_text("stop", encoding="utf-8")
+    assert live.stop_mode(stop) == "stop"
+    stop.write_text("note", encoding="utf-8")
+    assert live.stop_mode(stop) == "note"
+    stop.write_text("", encoding="utf-8")  # legacy empty STOP still means "make the note"
+    assert live.stop_mode(stop) == "note"
+
+
+def test_live_state_defaults_to_building_note():
+    state = live.LiveState(started_at="2026-01-01T00:00:00")
+    assert state.build_note is True
+
+
+def test_cli_live_note_updates_state_and_reports_failure(monkeypatch, tmp_path):
+    import argparse
+    import json
+
+    from classmate import cli
+
+    out = tmp_path / "live"
+    out.mkdir()
+    (out / "live_state.json").write_text(
+        '{"status": "stopped", "chunks": [], "build_note": false}', encoding="utf-8"
+    )
+    args = argparse.Namespace(out=str(out), subject="Go", scenario=None)
+
+    monkeypatch.setattr(live, "build_note", lambda **kw: {"ok": True, "note": str(out / "note.md")})
+    assert cli.cmd_live_note(args) == 0
+    data = json.loads((out / "live_state.json").read_text(encoding="utf-8"))
+    assert data["note"].endswith("note.md")
+
+    monkeypatch.setattr(live, "build_note", lambda **kw: {"ok": False, "error": "转写内容太少"})
+    assert cli.cmd_live_note(args) == 1

@@ -15,15 +15,19 @@ def image_data_uri(path: Path) -> str:
     return f"data:{mime};base64," + base64.b64encode(path.read_bytes()).decode("ascii")
 
 
-def render_note(note_path: Path, run_id: str) -> str:
-    text = note_path.read_text(encoding="utf-8")
+def render_markdown(text: str, *, base_dir: Path, run_id: str) -> str:
+    """Render note Markdown (or one slice of it) with local images and time links.
+
+    ``base_dir`` is the folder that relative image paths resolve against, so a
+    single section can be rendered without rewriting the note file.
+    """
     text = normalize_note_markdown(text)
     text = re.sub(r'<a id="[^"]+"></a>', "", text)
 
     def image_repl(match: re.Match[str]) -> str:
         alt = match.group(1)
         rel = match.group(2).strip()
-        base = note_path.parent.resolve()
+        base = base_dir.resolve()
         path = (base / rel).resolve()
         if not path.is_file() or (path != base and base not in path.parents):
             return f'<span class="missing">[blocked or missing image: {html.escape(rel)}]</span>'
@@ -43,3 +47,11 @@ def render_note(note_path: Path, run_id: str) -> str:
         part = re.sub(r"\[([0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)\]", time_repl, part)
         parts[idx] = sanitize_html(part)
     return "".join(parts)
+
+
+def render_note(note_path: Path, run_id: str) -> str:
+    return render_markdown(
+        note_path.read_text(encoding="utf-8"),
+        base_dir=note_path.parent,
+        run_id=run_id,
+    )

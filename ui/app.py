@@ -22,39 +22,43 @@ theme.inject()
 
 
 def _header() -> None:
-    brand, picker, actions = st.columns([2.6, 2.4, 5.0], gap="medium")
-    with brand:
+    # Row 1: brand and the two global actions, each with room to breathe.
+    brand_col, action_col = st.columns([6.6, 3.4], gap="large", vertical_alignment="center")
+    with brand_col:
         theme.brand()
-    with picker:
-        runs = list_runs()
-        if not runs:
-            st.caption("还没有运行记录。")
-        else:
-            ids = [r["run_id"] for r in runs]
-            by_id = {r["run_id"]: r for r in runs}
-            current = active_run_id()
+    with action_col:
+        c1, c2 = st.columns(2, gap="small")
+        with c1:
+            new_run = st.button("＋ 新视频", type="primary", use_container_width=True, help="处理新视频：链接或本地文件。")
+        with c2:
+            tutor_label = "收起助教" if st.session_state.get("show_chat") else "打开助教"
+            tutor = st.button(tutor_label, use_container_width=True, help="打开或收起右侧助教。")
+
+    # Row 2: which note you are looking at, with a visible label and full title.
+    runs = list_runs()
+    if not runs:
+        st.caption("还没有笔记。点右上角「＋ 新视频」处理第一节。")
+    else:
+        ids = [r["run_id"] for r in runs]
+        by_id = {r["run_id"]: r for r in runs}
+        current = active_run_id()
+        pick_col, hint_col = st.columns([5.6, 4.4], gap="large", vertical_alignment="bottom")
+        with pick_col:
             chosen = st.selectbox(
-                "选择一次运行",
+                "当前看的笔记",
                 options=ids,
                 index=ids.index(current) if current in ids else 0,
                 format_func=lambda rid: run_label(by_id[rid]),
-                label_visibility="collapsed",
                 key="run_picker",
+                help="✓ 已完成 · … 处理中 · ! 没成功。笔记按最近处理时间排序。",
             )
-            if chosen != current:
-                select_run(chosen)
-    with actions:
-        c1, c2, c3 = st.columns(3, gap="small")
-        with c1:
-            new_run = st.button("新视频", type="primary", use_container_width=True, help="处理新视频：链接或本地文件。")
-        with c2:
-            quick_run = st.button("片段笔记", use_container_width=True, help="只给一段字幕或文字，快速出一篇笔记。")
-        with c3:
-            tutor = st.button("助教", use_container_width=True, help="打开或收起右侧助教。")
+        with hint_col:
+            st.caption(f"共 {len(runs)} 篇 · 换一篇会同时切换视频、笔记和练习")
+        if chosen != current:
+            select_run(chosen)
+
     if new_run:
         panels.new_run_dialog()
-    if quick_run:
-        panels.quick_run_dialog()
     if tutor:
         st.session_state["show_chat"] = not bool(st.session_state.get("show_chat"))
 

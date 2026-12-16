@@ -856,5 +856,20 @@ def list_runs(settings: Settings) -> list[dict[str, Any]]:
             state = json.loads((path / "run.json").read_text(encoding="utf-8"))
         except Exception:
             pass
-        runs.append({"run_id": path.name, "work_dir": str(path), "status": state.get("status", "unknown"), "note": str(path / "note.md") if (path / "note.md").exists() else "", "modified": path.stat().st_mtime})
+        runs.append({"run_id": path.name, "work_dir": str(path), "status": state.get("status", "unknown"), "title": _run_title(path, state), "note": str(path / "note.md") if (path / "note.md").exists() else "", "modified": path.stat().st_mtime})
     return runs
+
+
+def _run_title(path: Path, state: dict[str, Any]) -> str:
+    """Human-readable label for pickers: video title, not the hash-like run id."""
+    try:
+        timeline = json.loads((path / "timeline.json").read_text(encoding="utf-8"))
+        title = str(timeline.get("title") or "").strip()
+        if title:
+            return title
+    except Exception:
+        pass
+    source = state.get("source") if isinstance(state, dict) else None
+    if source:
+        return Path(str(source)).stem or path.name
+    return path.name

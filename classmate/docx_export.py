@@ -501,5 +501,25 @@ def note_to_docx(note_path: str | Path, out_path: str | Path | None = None) -> P
     return out
 
 
+def export_docx_for_note(note_path: str | Path) -> Path | None:
+    """Return ``note.docx`` beside ``note.md``, exporting or refreshing it when stale.
+
+    ``note.docx`` is the copy a person actually opens; when the note changed
+    (new patch, new exercise) the old docx would silently lie. Any failure
+    returns None so the caller can fall back to the Markdown download.
+    """
+    note = Path(note_path)
+    if not note.is_file():
+        return None
+    docx = note.with_suffix(".docx")
+    try:
+        stale = not docx.exists() or docx.stat().st_mtime < note.stat().st_mtime
+        if stale:
+            note_to_docx(note, docx)
+        return docx if docx.is_file() else None
+    except Exception:
+        return None
+
+
 def docx_summary(path: Path) -> dict[str, Any]:
     return {"docx": str(path), "bytes": path.stat().st_size if path.exists() else 0}

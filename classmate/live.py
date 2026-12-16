@@ -17,8 +17,10 @@ Design decisions:
 - Nothing is uploaded. Audio never leaves the machine; only text goes to the model.
 - A visible line prints for every chunk. Silent recording is not a feature.
 - A `STOP` file is the UI's way to stop gracefully: the loop checks it once per
-  second, finishes the current chunk, then writes the note. Killing the process
-  would lose the last chunk and skip note generation.
+  second, finishes the current chunk, then stops. Its content picks what happens
+  next: `note` (default) also writes the note; `stop` only stops and keeps the
+  chunks so the note can be built later with ``classmate live-note``.
+  Killing the process would lose the last chunk and skip note generation.
 
 CLI:  python -m classmate live --subject Go --chunk 120
 """
@@ -56,11 +58,30 @@ class LiveState:
     status: str = "running"
     finished_at: str = ""
     note: str = ""
+    # False when the student pressed "stop only": chunks stay on disk, no note yet.
+    build_note: bool = True
 
 
 def stop_requested(stop_file: str | Path | None) -> bool:
     """A file, not a signal: Windows subprocess signals are unreliable here."""
     return bool(stop_file) and Path(stop_file).exists()
+
+
+def stop_mode(stop_file: str | Path | None) -> str:
+    """What the STOP file asks for: ``"stop"`` (stop only) or ``"note"`` (stop and write note).
+
+    An empty or legacy STOP file means "note", matching the old behaviour.
+    """
+    if not stop_file:
+        return ""
+    path = Path(stop_file)
+    if not path.exists():
+        return ""
+    try:
+        text = path.read_text(encoding="utf-8").strip().lower()
+    except OSError:
+        return "note"
+    return "stop" if text == "stop" else "note"
 
 
 def list_loopback_devices() -> list[dict[str, Any]]:
@@ -446,6 +467,7 @@ def run_live(
             while True:
                 if stop_requested(stop_file):
                     state.status = "stopped"
+                    state.build_note = stop_mode(stop_file) != "stop"
                     print("[live] 收到停止信号，处理完当前段就收尾。")
                     break
                 data = recorder.record(numframes=per_read)
@@ -460,6 +482,7 @@ def run_live(
 
                 if stop_requested(stop_file):
                     state.status = "stopped"
+                    state.build_note = stop_mode(stop_file) != "stop"
                     break
 
                 samples = np.concatenate(buffer)
