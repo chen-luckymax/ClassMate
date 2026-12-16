@@ -2,12 +2,62 @@
 
 from __future__ import annotations
 
+import math
+import re
+
 from PySide6.QtCore import QPoint, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QWidget
 
-_MAX_TEXT_WIDTH = 196
-_TAIL = 8
+_MAX_TEXT_WIDTH = 204.0
+_PAD_X = 13.0
+_PAD_Y = 8.0
+_TAIL = 8.0
+_NO_LINE_START = set("，。！？；：、…～）】》」』”’!?,.;:)")
+_NO_LINE_END = set("（【《「『“‘(")
+_TRAILING_WORD = re.compile(r"[A-Za-z0-9_+.#/-]+$")
+
+
+def wrap_bubble_text(text: str, metrics: QFontMetricsF, max_width: float) -> list[str]:
+    """Wrap short Chinese/English bubble copy without stranding punctuation."""
+    lines: list[str] = []
+    current = ""
+    for ch in text.replace("\r\n", "\n").replace("\r", "\n"):
+        if ch == "\n":
+            lines.append(current)
+            current = ""
+            continue
+        if not current:
+            current = ch
+            continue
+        candidate = current + ch
+        if metrics.horizontalAdvance(candidate) <= max_width:
+            current = candidate
+            continue
+        if ch in _NO_LINE_START and metrics.horizontalAdvance(candidate) <= max_width * 1.08:
+            current = candidate
+            continue
+        if ch in _NO_LINE_START and len(current) > 1:
+            lines.append(current[:-1])
+            current = current[-1] + ch
+        elif current[-1] in _NO_LINE_END and len(current) > 1:
+            lines.append(current[:-1])
+            current = current[-1] + ch
+        elif ch.isascii() and (ch.isalnum() or ch in "_+.#/-"):
+            match = _TRAILING_WORD.search(current)
+            head = current[: match.start()] if match else ""
+            if match and head:
+                lines.append(head)
+                current = match.group(0) + ch
+            else:
+                lines.append(current)
+                current = ch
+        else:
+            lines.append(current)
+            current = ch
+    if current or not lines:
+        lines.append(current)
+    return lines
 
 
 class SpeechBubble(QWidget):
@@ -25,6 +75,7 @@ class SpeechBubble(QWidget):
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self._text = ""
+        self._lines: list[str] = []
         self._tail_up = False
         self._last_anchor = QRect()
         self._font = QFont("Microsoft YaHei")
@@ -65,16 +116,17 @@ class SpeechBubble(QWidget):
         self._timer.stop()
         self.hide()
 
+    def layout_lines(self) -> list[str]:
+        return list(self._lines)
+
     def _resize_for_text(self, text: str) -> None:
         metrics = QFontMetricsF(self._font)
-        bounds = metrics.boundingRect(
-            QRectF(0.0, 0.0, _MAX_TEXT_WIDTH, 400.0),
-            int(Qt.TextWordWrap | Qt.AlignLeft | Qt.AlignVCenter),
-            text,
-        )
-        body_w = max(58, min(226, int(bounds.width()) + 26))
-        body_h = max(34, int(bounds.height()) + 18)
-        self.setFixedSize(body_w, body_h + _TAIL)
+        self._lines = wrap_bubble_text(text, metrics, _MAX_TEXT_WIDTH)
+        line_h = max(metrics.lineSpacing(), metrics.height() + 1.0)
+        max_line_w = max((metrics.horizontalAdvance(line) for line in self._lines), default=0.0)
+        body_w = max(64.0, math.ceil(max(58.0, max_line_w + _PAD_X * 2 + 4.0)))
+        body_h = max(34.0, math.ceil(len(self._lines) * line_h + _PAD_Y * 2 + 2.0))
+        self.setFixedSize(int(body_w), int(body_h + _TAIL))
 
     def _place(self, anchor: QRect) -> None:
         screen = QGuiApplication.screenAt(anchor.center()) or QGuiApplication.primaryScreen()
@@ -127,9 +179,11 @@ class SpeechBubble(QWidget):
         painter.drawPath(shape)
         painter.setPen(QColor("#4A382D"))
         painter.setFont(self._font)
-        text_rect = body.adjusted(12.0, 6.0, -12.0, -6.0)
-        painter.drawText(
-            text_rect,
-            int(Qt.TextWordWrap | Qt.AlignCenter),
-            self._text,
-        )
+        metrics = QFontMetricsF(self._font)
+        line_h = max(metrics.lineSpacing(), metrics.height() + 1.0)
+        lines = self._lines or wrap_bubble_text(self._text, metrics, _MAX_TEXT_WIDTH)
+        block_h = len(lines) * line_h
+        top = body.center().y() - block_h / 2.0
+        for index, line in enumerate(lines):
+            row = QRectF(body.left() + _PAD_X, top + index * line_h, body.width() - _PAD_X * 2, line_h)
+            painter.drawText(row, int(Qt.AlignCenter), line)

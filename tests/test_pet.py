@@ -16,7 +16,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QUrl
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QUrl
 from PySide6.QtGui import QImage, QMouseEvent, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMenu
@@ -305,6 +305,36 @@ def test_bubble_is_click_through_and_auto_hides(pa):
     assert bool(flags & Qt.WindowTransparentForInput)
     assert bubble.testAttribute(Qt.WA_TransparentForMouseEvents)
     assert wait_until(lambda: not bubble.isVisible(), 1800)
+
+
+def test_bubble_text_has_padding_and_never_clips(pa):
+    pa.pet.show()
+    bubble = pa.pet.bubble
+    samples = [
+        "别摇啦，晕乎乎…",
+        "伸个懒腰~",
+        "Go 里的 struct tag 就是给字段加备注的小纸条，考试别写错～",
+        "这一步没听懂没关系，可以点「语音」直接问我。",
+    ]
+    for text in samples:
+        bubble.show_for(text, pa.pet.frameGeometry(), 5000)
+        QApplication.processEvents()
+        lines = bubble.layout_lines()
+        assert "".join(lines) == text
+        img = QImage(bubble.size(), QImage.Format_RGB32)
+        img.fill(0xFFFFFFFF)
+        bubble.render(img)
+        xs, ys = [], []
+        for y in range(img.height()):
+            for x in range(img.width()):
+                px = img.pixelColor(x, y)
+                if px.red() < 130 and px.green() < 110 and px.blue() < 100:
+                    xs.append(x)
+                    ys.append(y)
+        assert len(xs) > 30, f"文字没有画出来：{text}"
+        assert min(xs) >= 7 and max(xs) <= bubble.width() - 8, f"文字碰到左右边框：{text}"
+        assert min(ys) >= 5 and max(ys) <= bubble.height() - 9, f"文字顶到边框/尾巴：{text} {min(ys)}..{max(ys)}/{bubble.height()}"
+    bubble.hide_bubble()
 
 
 def test_drag_uses_surprised_pose_and_shaking_pouts(pa):
