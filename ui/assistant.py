@@ -17,17 +17,11 @@ from classmate import desktop, segment_help, voice_input
 from classmate.llm import LLMError, OpenAICompatibleClient
 from classmate.profile import ProfileStore
 from classmate.prompts import CHAT_SYSTEM
+from classmate.tutor import DEFAULT_ASK, QUICK_QUESTIONS
+from classmate.tutor import build_prompt as _build_tutor_prompt
 from classmate.utils import chat_link, format_timestamp, truncate_text
 
 from .context import settings
-
-DEFAULT_ASK = "这一段我没太听懂，用大白话讲讲在说什么、为什么。"
-QUICK_QUESTIONS: tuple[tuple[str, str], ...] = (
-    ("说人话再讲一遍", "这里讲得太绕了，请用大白话再讲一遍，并配一个生活化的例子。"),
-    ("举个例子", "请给一个最小、能照着敲的例子，帮我理解当前这一段。"),
-    ("为什么这样？", "当前这一段为什么要这样做？不这样做会怎样？"),
-    ("这里有什么坑？", "当前这一段里新手最容易踩什么坑？怎么避开？"),
-)
 
 
 def _open_key(run_id: str) -> str:
@@ -95,25 +89,14 @@ def build_prompt(
     question: str,
 ) -> str:
     """Everything the tutor sees for one question: nearby captions + open note."""
-    title = str(timeline.get("title") or "这节课")
-    window = segment_help.segment_window(work_dir, playhead)
-    parts: list[str] = [f"学生正在看《{title}》，播放到 {format_timestamp(playhead)}。"]
-    if window.get("ok"):
-        start = format_timestamp(float(window.get("start", 0)))
-        end = format_timestamp(float(window.get("end", 0)))
-        parts.append(
-            f"当前这一段字幕（{start}–{end}，节标题：{window.get('title', '')}）：\n"
-            f"{truncate_text(str(window.get('text', '')), 3000)}"
-        )
-    else:
-        parts.append(f"当前字幕定位失败：{window.get('error', '没有可用字幕')}")
-    if note_markdown.strip():
-        parts.append("学生当前打开的笔记内容：\n" + truncate_text(note_markdown, 3500))
-    learner = _learner_excerpt()
-    if learner:
-        parts.append("学生画像：" + learner)
-    parts.append("学生问题：" + question)
-    return "\n\n".join(parts)
+    return _build_tutor_prompt(
+        work_dir,
+        timeline,
+        playhead,
+        note_markdown,
+        question,
+        learner_excerpt=_learner_excerpt(),
+    )
 
 
 def _answer(run_id: str, work_dir: Path, timeline: dict[str, Any], playhead: float, note_markdown: str, question: str) -> None:

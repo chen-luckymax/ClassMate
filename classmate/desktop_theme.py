@@ -1,0 +1,145 @@
+"""Shared visual tokens and small widget helpers for Tk desktop windows.
+
+Matches the listening page: warm paper, off-white cards, rust accent, teal for
+live/healthy states. The same brand icon file feeds the web tab icon, the
+floating ball, the panel title bar and the practice window.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+ICON_PATH = ROOT / "assets" / "classmate.png"
+
+INK = "#1d2421"
+MUTED = "#6d756f"
+PAPER = "#f6f2e9"
+CARD = "#fffdf8"
+LINE = "#e4dccd"
+ACCENT = "#bf5231"
+ACCENT_DARK = "#a84428"
+ACCENT_SOFT = "#fdeee4"
+ACCENT_LINE = "#f0c9b7"
+TEAL = "#116b63"
+TEAL_SOFT = "#edf8f3"
+WARN = "#9a5b16"
+WARN_SOFT = "#fff7e8"
+BAD = "#9b2c1d"
+
+UI_FONT = "Microsoft YaHei UI"
+SERIF_FONT = "Noto Serif SC"
+MONO_FONT = "Consolas"
+
+
+def brief(text: str, limit: int = 28) -> str:
+    """One-line UI truncation without the model-prompt ``[截断]`` marker."""
+    value = " ".join(str(text or "").split())
+    if len(value) <= limit:
+        return value
+    return value[: max(1, limit - 1)].rstrip() + "…"
+
+
+def font(size: int = 10, weight: str = "normal", *, mono: bool = False, serif: bool = False) -> tuple[Any, ...]:
+    family = MONO_FONT if mono else (SERIF_FONT if serif else UI_FONT)
+    if weight and weight != "normal":
+        return (family, size, weight)
+    return (family, size)
+
+
+def load_icon_photo(widget: Any, size: int = 32) -> Any:
+    """Return a Tk PhotoImage of the brand icon, or None if Pillow is absent."""
+    if not ICON_PATH.exists():
+        return None
+    try:
+        from PIL import Image, ImageTk
+
+        image = Image.open(ICON_PATH).convert("RGBA").resize((int(size), int(size)), Image.LANCZOS)
+        photo = ImageTk.PhotoImage(image)
+    except Exception:
+        try:
+            import tkinter as tk
+
+            photo = tk.PhotoImage(file=str(ICON_PATH))
+        except Exception:
+            return None
+    refs = getattr(widget, "_classmate_icon_refs", None)
+    if refs is None:
+        refs = []
+        setattr(widget, "_classmate_icon_refs", refs)
+    refs.append(photo)
+    return photo
+
+
+def apply_window_icon(window: Any) -> Any:
+    photo = load_icon_photo(window, 64)
+    if photo is not None:
+        try:
+            window.iconphoto(True, photo)
+        except Exception:
+            pass
+    return photo
+
+
+def button(
+    parent: Any,
+    text: str,
+    command: Any,
+    *,
+    kind: str = "secondary",
+    size: int = 9,
+    bold: bool = False,
+    padx: int = 10,
+    pady: int = 5,
+    width: int | None = None,
+    state: str = "normal",
+    anchor: str = "center",
+) -> Any:
+    import tkinter as tk
+
+    palettes = {
+        "primary": (ACCENT, "#fffdf8", ACCENT_DARK, "#fffdf8"),
+        "secondary": (CARD, INK, ACCENT_SOFT, ACCENT),
+        "soft": (ACCENT_SOFT, "#a54325", "#f7dccb", "#8f341b"),
+        "ghost": (PAPER, MUTED, ACCENT_SOFT, ACCENT),
+        "teal": (TEAL, "#fffdf8", "#0c514b", "#fffdf8"),
+    }
+    bg, fg, active_bg, active_fg = palettes.get(kind, palettes["secondary"])
+    options: dict[str, Any] = dict(
+        text=text,
+        command=command,
+        relief="flat",
+        bd=0,
+        bg=bg,
+        fg=fg,
+        activebackground=active_bg,
+        activeforeground=active_fg,
+        disabledforeground="#b7afa2",
+        font=font(size, "bold" if bold else "normal"),
+        padx=padx,
+        pady=pady,
+        cursor="hand2",
+        state=state,
+        anchor=anchor,
+        highlightthickness=1 if kind in {"secondary", "soft"} else 0,
+        highlightbackground=ACCENT_LINE if kind == "soft" else LINE,
+        highlightcolor=ACCENT_LINE if kind == "soft" else LINE,
+    )
+    if width is not None:
+        options["width"] = width
+    return tk.Button(parent, **options)
+
+
+def card(parent: Any, *, bg: str = CARD, border: str = LINE, padx: int = 12, pady: int = 10) -> Any:
+    import tkinter as tk
+
+    return tk.Frame(
+        parent,
+        bg=bg,
+        padx=padx,
+        pady=pady,
+        highlightthickness=1,
+        highlightbackground=border,
+        highlightcolor=border,
+    )

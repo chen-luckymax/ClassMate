@@ -1,7 +1,7 @@
-"""我的：能力状态、画像、规则、桌面助手、空间清理。
+"""设置：只放用户真会改的东西。
 
-Everything that configures the system rather than teaching with it. Keeping it
-on its own page is what lets the listening page stay a reading page.
+听课页负责学习；这里放桌面课伴、笔记偏好、能力状态和空间清理。原始 JSON
+画像不再 expose 给用户：画像由练习和问答自动积累，不需要每个人手写 JSON。
 """
 
 from __future__ import annotations
@@ -12,24 +12,19 @@ from . import panels
 
 
 def render() -> None:
-    st.markdown("### 我的")
-    st.caption("这里改的是课伴怎么理解你、怎么工作；笔记本身在“听课”里。")
-    left, right = st.columns(2, gap="large")
+    st.markdown("### 设置")
+    st.caption("把课伴调成顺手的样子；上课、笔记和练习都在「听课」里。")
+    left, right = st.columns([1.35, 1.0], gap="large")
     with left:
         with st.container(border=True):
-            st.markdown("#### 能力与环境")
-            panels.capability_status()
+            st.markdown("#### 桌面课伴 · 悬浮球")
+            panels.desktop_assistant_panel()
         with st.container(border=True):
             st.markdown("#### 我理解的你 · 笔记偏好")
             panels.archive_panel()
-        with st.container(border=True):
-            st.markdown("#### 桌面助手 · 全局热键")
-            panels.desktop_assistant_panel()
     with right:
         with st.container(border=True):
-            st.markdown("#### 学习者画像 / learner.json")
-            panels.profile_editor()
-        with st.container(border=True):
-            st.markdown("#### 空间清理 · 不碰笔记")
+            st.markdown("#### 能力状态")
+            panels.capability_status()
+        with st.expander("空间清理", expanded=False):
             panels.maintenance_panel()
-        st.caption("关闭浏览器标签不会可靠地杀掉本地进程；请用 stop.bat 或关闭启动窗口。")

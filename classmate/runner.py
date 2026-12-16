@@ -241,6 +241,29 @@ def _desktop_job_path(settings: Settings) -> Path:
     return _jobs_dir(settings) / "desktop.json"
 
 
+def _read_desktop_pid_file(settings: Settings) -> int | None:
+    path = settings.data_dir / "run" / "desktop.pid"
+    try:
+        return int(path.read_text(encoding="utf-8").strip())
+    except Exception:
+        return None
+
+
+def _alive_desktop_pid(settings: Settings, job: dict[str, Any], state: dict[str, Any]) -> int | None:
+    """start.ps1 records desktop.pid; runner records jobs/desktop.json; the
+    helper itself records its pid in desktop_state.json. Honour all three so
+    the settings page does not offer "启动" while a floating ball is already on
+    screen."""
+    for candidate in (job.get("pid"), _read_desktop_pid_file(settings), state.get("pid")):
+        try:
+            pid = int(candidate) if candidate else None
+        except (TypeError, ValueError):
+            pid = None
+        if pid and _pid_alive(pid):
+            return pid
+    return None
+
+
 def start_desktop_assistant(settings: Settings, *, hidden: bool = True, hotkey: str = "ctrl+alt+c") -> dict[str, Any]:
     """Start the global-hotkey + floating-window helper as a child process.
 
@@ -286,8 +309,18 @@ def start_desktop_assistant(settings: Settings, *, hidden: bool = True, hotkey: 
 def desktop_assistant_status(settings: Settings) -> dict[str, Any]:
     job = read_json(_desktop_job_path(settings), {}) or {}
     state = read_json(settings.data_dir / "desktop_state.json", {}) or {}
+    pid = _alive_desktop_pid(settings, job, state)
+    if pid is not None and not job.get("pid"):
+        job = dict(job)
+        job["pid"] = pid
+    if pid is not None and not job.get("hotkey"):
+        job = dict(job)
+        job["hotkey"] = state.get("hotkey") or "ctrl+alt+c"
+    if pid is not None and not job.get("log"):
+        job = dict(job)
+        job["log"] = str(_logs_dir(settings) / "desktop.log")
     return {
-        "alive": _pid_alive(job.get("pid")) if job else False,
+        "alive": pid is not None,
         "job": job,
         "state": state,
         "log": job.get("log", ""),
@@ -296,14 +329,20 @@ def desktop_assistant_status(settings: Settings) -> dict[str, Any]:
 
 def stop_desktop_assistant(settings: Settings) -> bool:
     job = read_json(_desktop_job_path(settings), {}) or {}
-    pid = job.get("pid")
-    if not pid or not _pid_alive(pid):
+    state = read_json(settings.data_dir / "desktop_state.json", {}) or {}
+    pid = _alive_desktop_pid(settings, job, state)
+    if not pid:
         return False
     try:
         if os.name == "nt":
             subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=15)
         else:
             os.kill(int(pid), 15)
+        try:
+            _desktop_job_path(settings).unlink(missing_ok=True)
+            (settings.data_dir / "run" / "desktop.pid").unlink(missing_ok=True)
+        except OSError:
+            pass
         return True
     except Exception:
         return False

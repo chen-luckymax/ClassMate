@@ -18,7 +18,14 @@ import streamlit as st  # noqa: E402
 from ui import listen, me, panels, theme  # noqa: E402
 from ui.context import active_run_id, list_runs, run_label, select_run  # noqa: E402
 
-st.set_page_config(page_title="ClassMate 课伴", page_icon="◐", layout="wide", initial_sidebar_state="collapsed")
+try:
+    from PIL import Image
+
+    _ICON = Image.open(ROOT / "assets" / "classmate.png")
+except Exception:
+    _ICON = "◐"
+
+st.set_page_config(page_title="ClassMate 课伴", page_icon=_ICON, layout="wide", initial_sidebar_state="collapsed")
 theme.inject()
 
 

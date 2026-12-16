@@ -170,10 +170,25 @@ def test_desktop_panel_shows_running_state(tmp_path, monkeypatch):
     app = AppTest.from_file(APP, default_timeout=30)
     app.run()
     assert not app.exception
-    # The desktop assistant lives on the 我的 tab now, not in the sidebar.
-    assert any("停止桌面助手" in str(button.label) for button in app.button)
+    # The desktop companion lives on the 设置 tab now, not in the sidebar.
+    assert any("停止桌面课伴" in str(button.label) for button in app.button)
     text = " ".join(str(x.value) for x in app.caption) + " " + " ".join(str(x.value) for x in app.success)
     assert "运行中" in text
     assert "Go 数组越界" in text
+
+
+def test_settings_has_no_raw_json_profile_editor(tmp_path, monkeypatch):
+    data_dir = tmp_path / "data"
+    monkeypatch.setenv("CLASSMATE_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("CLASSMATE_ENABLE_OCR", "false")
+    app = AppTest.from_file(APP, default_timeout=30)
+    app.run()
+    assert not app.exception
+    labels = [str(b.label) for b in app.button]
+    assert "保存画像" not in labels
+    assert "启动桌面课伴" in labels or "停止桌面课伴" in labels
+    assert not app.text_area
+    captions = " ".join(str(c.value) for c in app.caption)
+    assert "桌面会有一个圆形悬浮球" in captions or "悬浮球" in captions
 
 

@@ -8,13 +8,11 @@ knows about a specific page.
 from __future__ import annotations
 
 import html
-import json
 
 import streamlit as st
 
-from classmate import maintenance, runner
+from classmate import desktop, maintenance, runner
 from classmate.archive import Archive
-from classmate.profile import ProfileStore
 
 from .context import profile_health, service, settings
 from .theme import badge
@@ -92,32 +90,6 @@ def archive_panel() -> None:
             st.caption("、".join(c["name"] for c in digest["concepts_confused"]))
 
 
-def profile_editor() -> None:
-    store = ProfileStore(settings())
-    try:
-        profile = store.get()
-    finally:
-        store.close()
-    text = st.text_area(
-        "可直接编辑 JSON；保存后影响下一节生成",
-        value=json.dumps(profile, ensure_ascii=False, indent=2),
-        height=320,
-        key="profile_json",
-    )
-    if st.button("保存画像", use_container_width=True, key="profile_save"):
-        try:
-            data = json.loads(text)
-        except json.JSONDecodeError as exc:
-            st.error(f"不是合法 JSON：{exc}")
-            return
-        store = ProfileStore(settings())
-        try:
-            store.save(data)
-        finally:
-            store.close()
-        st.success("画像已保存。")
-
-
 def maintenance_panel() -> None:
     summary = maintenance.workspace_summary(settings())
     st.caption(f"data 共 {summary['total']} · {summary['runs']} 次运行")
@@ -134,30 +106,38 @@ def maintenance_panel() -> None:
 
 def desktop_assistant_panel() -> None:
     status = runner.desktop_assistant_status(settings())
-    st.caption("按 Ctrl+Alt+C 呼出悬浮窗；它会读当前窗口标题/链接，自动接上已有笔记。")
     if status.get("alive"):
         state = status.get("state") or {}
         foreground = state.get("foreground") or {}
-        st.success("运行中")
-        st.caption(f"热键 {state.get('hotkey', 'ctrl+alt+c')} · 窗口：{str(foreground.get('title') or '未识别')[:48]}")
-        if state.get("run_id"):
-            st.caption(f"已接入：{state.get('run_title') or state['run_id']}")
-        else:
-            st.caption("还没接上笔记；点悬浮窗里的“为这个视频建笔记”即可。")
+        st.success("运行中 · 桌面悬浮球已就位")
+        st.caption("左键点悬浮球（或按 Ctrl+Alt+C）打开课伴；右键悬浮球可以退出。问题只看当前播放位置附近的字幕和笔记。")
+        opening = str(state.get("run_title") or state.get("run_id") or "")
+        st.caption(
+            f"热键 {state.get('hotkey', 'ctrl+alt+c')} · 当前接上：{opening or '还没接上视频'}"
+        )
+        if foreground.get("title"):
+            st.caption(f"正在看：{str(foreground.get('title'))[:48]}")
         if state.get("hotkey_error"):
             st.warning(str(state["hotkey_error"]))
-        if st.button("停止桌面助手", use_container_width=True, key="desktop_stop"):
-            runner.stop_desktop_assistant(settings())
-            st.rerun()
+        c1, c2 = st.columns(2)
+        with c1:
+            if st.button("立即打开课伴", use_container_width=True, type="primary", key="desktop_show"):
+                desktop.write_desktop_command(settings(), "show")
+                st.caption("已经让桌面上的课伴打开；你也可以直接点悬浮球。")
+        with c2:
+            if st.button("停止桌面课伴", use_container_width=True, key="desktop_stop"):
+                runner.stop_desktop_assistant(settings())
+                st.rerun()
         return
-    st.caption("如果启动后立刻退出，看 `data/logs/desktop.log`；常见原因是当前 Python 没有 Tkinter。")
-    if st.button("启动桌面助手", use_container_width=True, type="primary", key="desktop_start"):
+    st.caption("桌面会有一个圆形悬浮球：点一下就能问当前看到的这段视频，支持打字和语音；按 Ctrl+Alt+C 也能呼出。")
+    if st.button("启动桌面课伴", use_container_width=True, type="primary", key="desktop_start"):
         try:
             runner.start_desktop_assistant(settings(), hidden=True)
         except Exception as exc:
             st.error(f"启动失败：{type(exc).__name__}: {exc}")
         else:
             st.rerun()
+    st.caption("如果启动后立刻退出，看 `data/logs/desktop.log`；常见原因是当前 Python 没有 Tkinter。")
 
 
 def start_run(

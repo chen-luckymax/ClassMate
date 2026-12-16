@@ -37,9 +37,11 @@ try:  # Windows-only; the rest of the module stays importable elsewhere.
 except ImportError:  # pragma: no cover - non-Windows
     wintypes = None  # type: ignore[assignment]
 
+from . import desktop_theme
 from .config import Settings
 from .desktop_practice import PracticeWindow, describe_result, load_run_exercises
-from .utils import atomic_write_json, format_timestamp, parse_timestamp, read_json, truncate_text
+from .run_index import pick_best_runs
+from .utils import atomic_write_json, format_timestamp, parse_timestamp, read_json
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -210,7 +212,7 @@ def load_runs(settings: Settings) -> list[dict[str, Any]]:
                 "modified": path.stat().st_mtime,
             }
         )
-    return runs
+    return pick_best_runs(runs)
 
 
 def match_run(settings: Settings, snapshot: dict[str, Any]) -> dict[str, Any] | None:
@@ -540,12 +542,33 @@ class HotkeyListener(threading.Thread):
 
 
 # ---------------------------------------------------------------------------
-# Floating window
+# Desktop control file (web UI -> helper)
+# ---------------------------------------------------------------------------
+
+
+def desktop_command_path(settings: Settings) -> Path:
+    return settings.data_dir / "desktop_command.json"
+
+
+def write_desktop_command(settings: Settings, action: str = "show") -> None:
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(desktop_command_path(settings), {"action": str(action), "ts": time.time()})
+
+
+# ---------------------------------------------------------------------------
+# Floating ball + panel
 # ---------------------------------------------------------------------------
 
 
 class FloatingAssistant:
-    """Small always-on-top window. All Tk work stays on the main thread."""
+    """A desktop companion made of two pieces: an always-there floating ball
+    and a warm reading/chat panel opened by clicking the ball or pressing the
+    global hotkey. All Tk work stays on the main thread."""
+
+    PANEL_WIDTH = 436
+    PANEL_HEIGHT = 646
+    ORB_SIZE = 64
+    TRANSPARENT_KEY = "#010203"
 
     def __init__(
         self,
@@ -555,9 +578,6 @@ class FloatingAssistant:
         hidden: bool = False,
         root: Any = None,
     ) -> None:
-        """``root`` lets a caller (tests, future multi-window host) supply the Tk
-        root; otherwise this assistant creates and owns its own. ``hotkey=None``
-        skips the global hotkey listener."""
         import tkinter as tk
 
         self.tk = tk
@@ -577,6 +597,17 @@ class FloatingAssistant:
         self._owns_root = root is None
         self._refresh_job: Any = None
         self._queue_job: Any = None
+        self.conversations: dict[str, list[dict[str, Any]]] = {}
+        self._answer_busy = False
+        self._answer_links: list[tuple[str, float]] = []
+        self.recorder: Any = None
+        self.orb: Any = None
+        self.orb_canvas: Any = None
+        self._orb_visible = False
+        self._orb_dragged = False
+        self._orb_origin = (0, 0)
+        self._orb_status_item: Any = None
+        self._orb_tip: Any = None
 
         if root is None:
             self.root = tk.Tk()
@@ -584,12 +615,16 @@ class FloatingAssistant:
             self.root.overrideredirect(True)
             self.root.attributes("-topmost", True)
             self.root.attributes("-alpha", 1.0)
-            self.root.configure(bg="#f6f2e9")
+            self.root.configure(bg=desktop_theme.PAPER)
             self.root.protocol("WM_DELETE_WINDOW", self.hide)
+            desktop_theme.apply_window_icon(self.root)
         else:
             self.root = root
 
         self._build()
+        self._bind_shortcuts()
+        if self._owns_root:
+            self._build_orb()
         self._place_window()
         if hidden:
             self.root.withdraw()
@@ -601,245 +636,549 @@ class FloatingAssistant:
         self._refresh_job = self.root.after(400, self._refresh)
         self._queue_job = self.root.after(120, self._poll_queue)
 
-    # -- layout ---------------------------------------------------------
+    # -- panel layout ---------------------------------------------------
 
     def _build(self) -> None:
-        """Assemble the window from regions; the call order is the pack order."""
+        """Assemble the panel from regions; pack order is visual order."""
         tk = self.tk
+        self.run = getattr(self, "run", None)
+        self.snapshot = getattr(self, "snapshot", {})
+        self.conversations = getattr(self, "conversations", {})
+        self._answer_links = getattr(self, "_answer_links", [])
         self._build_header(tk)
-        body = tk.Frame(self.root, bg="#f6f2e9", padx=12, pady=9)
+        body = tk.Frame(self.root, bg=desktop_theme.PAPER, padx=14, pady=12)
         body.pack(fill="both", expand=True)
         self.body = body
-        self._build_target(body)
-        self._build_time_row(body)
-        self._build_question(body)
-        self._build_buttons(body)
+        self._build_context(body)
+        self._build_help_button(body)
         self._build_answer(body)
+        self._build_quick(body)
+        self._build_question(body)
+        self._build_actions(body)
         self._build_status(body)
+        self._render_conversation()
+
+    def _bind_shortcuts(self) -> None:
+        try:
+            self.root.bind("<Escape>", lambda _event: self.hide())
+        except Exception:
+            pass
 
     def _build_header(self, tk) -> None:
-        self.header = tk.Frame(self.root, bg="#18201e", height=38)
+        self.header = tk.Frame(
+            self.root,
+            bg=desktop_theme.CARD,
+            height=58,
+            highlightthickness=1,
+            highlightbackground=desktop_theme.LINE,
+        )
         self.header.pack(fill="x")
         self.header.pack_propagate(False)
+
+        self._icon_photo = desktop_theme.load_icon_photo(self.header, 32)
+        if self._icon_photo is not None:
+            self.icon_label = tk.Label(self.header, image=self._icon_photo, bg=desktop_theme.CARD)
+            self.icon_label.pack(side="left", padx=(14, 9), pady=10)
+        else:
+            self.icon_label = tk.Label(
+                self.header,
+                text="◐",
+                bg=desktop_theme.CARD,
+                fg=desktop_theme.ACCENT,
+                font=desktop_theme.font(20, "bold"),
+            )
+            self.icon_label.pack(side="left", padx=(14, 9), pady=6)
+
+        title_box = tk.Frame(self.header, bg=desktop_theme.CARD)
+        title_box.pack(side="left", fill="y", pady=8)
+        title_row = tk.Frame(title_box, bg=desktop_theme.CARD)
+        title_row.pack(anchor="w")
         self.title = tk.Label(
-            self.header,
+            title_row,
             text="课伴",
-            bg="#18201e",
-            fg="#fffdf7",
-            font=("Microsoft YaHei UI", 11, "bold"),
-            anchor="w",
-            padx=12,
+            bg=desktop_theme.CARD,
+            fg=desktop_theme.INK,
+            font=desktop_theme.font(13, "bold", serif=True),
         )
-        self.title.pack(side="left", fill="y")
-        self.dot = tk.Label(self.header, text="●", bg="#18201e", fg="#8a938d", font=("Microsoft YaHei UI", 9))
-        self.dot.pack(side="left", padx=(0, 4))
+        self.title.pack(side="left")
+        self.dot = tk.Label(
+            title_row,
+            text="●",
+            bg=desktop_theme.CARD,
+            fg=desktop_theme.WARN,
+            font=desktop_theme.font(8),
+        )
+        self.dot.pack(side="left", padx=(6, 0))
+        self.subtitle = tk.Label(
+            title_box,
+            text="陪你一起上课 · 不懂就问",
+            bg=desktop_theme.CARD,
+            fg=desktop_theme.MUTED,
+            font=desktop_theme.font(8),
+        )
+        self.subtitle.pack(anchor="w")
+
         self.close = tk.Label(
             self.header,
-            text="×",
-            bg="#18201e",
-            fg="#d9d2c5",
-            font=("Microsoft YaHei UI", 15),
-            padx=10,
+            text="—",
+            bg=desktop_theme.CARD,
+            fg=desktop_theme.MUTED,
+            font=desktop_theme.font(12),
+            padx=14,
             cursor="hand2",
         )
         self.close.pack(side="right", fill="y")
         self.close.bind("<Button-1>", lambda _event: self.hide())
-        for widget in (self.header, self.title, self.dot):
+        for widget in (self.header, self.icon_label, title_box, title_row, self.title, self.subtitle):
             widget.bind("<ButtonPress-1>", self._drag_start)
             widget.bind("<B1-Motion>", self._drag_move)
 
-    def _build_target(self, body) -> None:
+    def _build_context(self, body) -> None:
         tk = self.tk
+        self.context_card = desktop_theme.card(body, padx=12, pady=10)
+        self.context_card.pack(fill="x", pady=(0, 8))
+
+        top = tk.Frame(self.context_card, bg=desktop_theme.CARD)
+        top.pack(fill="x")
         self.target_var = tk.StringVar(value="正在识别当前窗口…")
-        self.target = tk.Label(
-            body,
-            textvariable=self.target_var,
-            bg="#f6f2e9",
-            fg="#18201e",
-            font=("Microsoft YaHei UI", 10, "bold"),
-            anchor="w",
-            justify="left",
-            wraplength=340,
-        )
-        self.target.pack(fill="x")
-
         self.meta_var = tk.StringVar(value="")
-        self.meta = tk.Label(
-            body,
-            textvariable=self.meta_var,
-            bg="#f6f2e9",
-            fg="#6d7771",
-            font=("Microsoft YaHei UI", 8),
+        self.time_var = tk.StringVar(value="00:00")
+
+        tk.Label(
+            top,
+            text="正在陪你上",
+            bg=desktop_theme.CARD,
+            fg=desktop_theme.ACCENT,
+            font=desktop_theme.font(8, "bold"),
+        ).pack(side="left")
+        self.open_btn = desktop_theme.button(
+            top,
+            "打开网页",
+            self._on_open,
+            kind="ghost",
+            size=8,
+            padx=6,
+            pady=1,
+            state="disabled",
+        )
+        self.open_btn.pack(side="right")
+
+        self.target = tk.Label(
+            self.context_card,
+            textvariable=self.target_var,
+            bg=desktop_theme.CARD,
+            fg=desktop_theme.INK,
+            font=desktop_theme.font(10, "bold"),
             anchor="w",
             justify="left",
-            wraplength=340,
+            wraplength=370,
         )
-        self.meta.pack(fill="x", pady=(2, 6))
+        self.target.pack(fill="x", pady=(4, 1))
+        self.meta = tk.Label(
+            self.context_card,
+            textvariable=self.meta_var,
+            bg=desktop_theme.CARD,
+            fg=desktop_theme.MUTED,
+            font=desktop_theme.font(8),
+            anchor="w",
+            justify="left",
+            wraplength=370,
+        )
+        self.meta.pack(fill="x")
 
-    def _build_time_row(self, body) -> None:
-        tk = self.tk
-        time_row = tk.Frame(body, bg="#f6f2e9")
-        time_row.pack(fill="x", pady=(0, 6))
+        time_row = tk.Frame(self.context_card, bg=desktop_theme.CARD)
+        time_row.pack(fill="x", pady=(7, 0))
         tk.Label(
             time_row,
             text="定位",
-            bg="#f6f2e9",
-            fg="#6d7771",
-            font=("Microsoft YaHei UI", 9),
+            bg=desktop_theme.CARD,
+            fg=desktop_theme.MUTED,
+            font=desktop_theme.font(8),
         ).pack(side="left")
-        self.time_var = tk.StringVar(value="00:00")
         self.time_entry = tk.Entry(
             time_row,
             textvariable=self.time_var,
             width=8,
-            font=("Consolas", 10),
+            font=desktop_theme.font(9, mono=True),
             relief="flat",
-            bg="#fffdf7",
-            fg="#18201e",
-            insertbackground="#18201e",
+            bg=desktop_theme.PAPER,
+            fg=desktop_theme.INK,
+            insertbackground=desktop_theme.INK,
+            highlightthickness=1,
+            highlightbackground=desktop_theme.LINE,
+            highlightcolor=desktop_theme.ACCENT,
         )
-        self.time_entry.pack(side="left", padx=(6, 4), ipady=3)
+        self.time_entry.pack(side="left", padx=(6, 5), ipady=2)
         self.time_entry.bind("<KeyRelease>", self._mark_time_edit)
         self.time_entry.bind("<Button-1>", self._mark_time_edit)
-        tk.Button(
+        self.time_entry.bind("<Return>", lambda _event: self._apply_time())
+        self.jump_btn = desktop_theme.button(
             time_row,
-            text="跳到这一秒",
-            command=self._apply_time,
-            relief="flat",
-            bg="#e8e1d3",
-            fg="#18201e",
-            font=("Microsoft YaHei UI", 8),
+            "跳到这一秒",
+            self._apply_time,
+            kind="ghost",
+            size=8,
             padx=6,
-            cursor="hand2",
-        ).pack(side="left")
+            pady=1,
+        )
+        self.jump_btn.pack(side="left")
+
+    def _build_help_button(self, body) -> None:
+        self.help_btn = desktop_theme.button(
+            body,
+            "这一段没懂 · 用大白话讲",
+            self._on_help,
+            kind="primary",
+            size=10,
+            bold=True,
+            pady=8,
+            state="disabled",
+        )
+        self.help_btn.pack(fill="x", pady=(0, 8))
+
+    def _build_answer(self, body) -> None:
+        tk = self.tk
+        wrapper = tk.Frame(
+            body,
+            bg=desktop_theme.CARD,
+            highlightthickness=1,
+            highlightbackground=desktop_theme.LINE,
+            highlightcolor=desktop_theme.LINE,
+        )
+        wrapper.pack(fill="both", expand=True, pady=(0, 8))
+        self._answer_scroll = tk.Scrollbar(wrapper, orient="vertical")
+        self._answer_scroll.pack(side="right", fill="y")
+        self.answer = tk.Text(
+            wrapper,
+            width=1,
+            height=10,
+            wrap="word",
+            relief="flat",
+            bd=0,
+            bg=desktop_theme.CARD,
+            fg=desktop_theme.INK,
+            font=desktop_theme.font(9),
+            padx=12,
+            pady=10,
+            spacing1=1,
+            spacing3=2,
+            state="disabled",
+            cursor="arrow",
+            yscrollcommand=self._answer_scroll.set,
+        )
+        self._answer_scroll.configure(command=self.answer.yview)
+        self.answer.pack(side="left", fill="both", expand=True)
+        self.answer.tag_configure("sys", foreground=desktop_theme.MUTED, font=desktop_theme.font(9), spacing1=3, spacing3=6)
+        self.answer.tag_configure("user_label", foreground=desktop_theme.ACCENT, font=desktop_theme.font(8, "bold"), spacing1=8)
+        self.answer.tag_configure("assistant_label", foreground=desktop_theme.TEAL, font=desktop_theme.font(8, "bold"), spacing1=10)
+        self.answer.tag_configure("body", foreground=desktop_theme.INK, font=desktop_theme.font(10), spacing1=2, spacing3=4)
+        self.answer.tag_configure("error", foreground=desktop_theme.BAD, font=desktop_theme.font(9), spacing1=2, spacing3=4)
+        self.answer.tag_configure("ts", foreground=desktop_theme.ACCENT, font=desktop_theme.font(9, "bold"), underline=True)
+
+    def _build_quick(self, body) -> None:
+        tk = self.tk
+        quick = tk.Frame(body, bg=desktop_theme.PAPER)
+        quick.pack(fill="x", pady=(0, 6))
+        self.quick_btns: list[Any] = []
+        presets = (
+            ("说人话", "这里讲得太绕了，请用大白话再讲一遍，并配一个生活化的例子。"),
+            ("举个例子", "请给一个最小、能照着敲的例子，帮我理解当前这一段。"),
+            ("为什么？", "当前这一段为什么要这样做？不这样做会怎样？"),
+            ("有什么坑？", "当前这一段里新手最容易踩什么坑？怎么避开？"),
+        )
+        for index, (label, preset) in enumerate(presets):
+            quick.columnconfigure(index, weight=1, uniform="quick")
+            btn = desktop_theme.button(
+                quick,
+                label,
+                lambda value=preset: self._ask(value),
+                kind="soft",
+                size=8,
+                padx=4,
+                pady=3,
+                state="disabled",
+            )
+            btn.grid(row=0, column=index, sticky="ew", padx=(0 if index == 0 else 3, 0))
+            self.quick_btns.append(btn)
 
     def _build_question(self, body) -> None:
         tk = self.tk
+        row = tk.Frame(body, bg=desktop_theme.PAPER)
+        row.pack(fill="x", pady=(0, 6))
         self.question_var = tk.StringVar()
         self.question = tk.Entry(
-            body,
+            row,
             textvariable=self.question_var,
             width=1,
-            font=("Microsoft YaHei UI", 9),
+            font=desktop_theme.font(9),
             relief="flat",
-            bg="#fffdf7",
-            fg="#18201e",
-            insertbackground="#18201e",
+            bg=desktop_theme.CARD,
+            fg=desktop_theme.INK,
+            insertbackground=desktop_theme.INK,
+            highlightthickness=1,
+            highlightbackground=desktop_theme.LINE,
+            highlightcolor=desktop_theme.ACCENT,
         )
-        self.question.pack(fill="x", ipady=4, pady=(0, 6))
-        self.question.insert(0, "")
-        self._question_placeholder = "想问什么（可不填）"
+        self.question.pack(side="left", fill="x", expand=True, ipady=5)
+        self._question_placeholder = "这一段哪里没懂？直接问…"
         self.question.insert(0, self._question_placeholder)
+        self.question.configure(fg="#8a938d")
+        self._question_has_placeholder = True
         self.question.bind("<FocusIn>", self._clear_placeholder)
         self.question.bind("<FocusOut>", self._restore_placeholder)
+        self.question.bind("<Return>", lambda _event: self._on_send())
 
-    def _build_buttons(self, body) -> None:
-        tk = self.tk
-        buttons = tk.Frame(body, bg="#f6f2e9")
-        buttons.pack(fill="x", pady=(0, 6))
-        self.help_btn = tk.Button(
-            buttons,
-            text="这里没懂",
-            command=self._on_help,
-            relief="flat",
-            bg="#c74b2d",
-            fg="#fffdf7",
-            activebackground="#a83b22",
-            activeforeground="#fffdf7",
-            font=("Microsoft YaHei UI", 9, "bold"),
-            padx=10,
+        self.send_btn = desktop_theme.button(
+            row,
+            "发送",
+            self._on_send,
+            kind="primary",
+            size=9,
+            bold=True,
+            padx=9,
+            pady=5,
+        )
+        self.send_btn.pack(side="left", padx=(6, 0))
+        self.voice_btn = desktop_theme.button(
+            row,
+            "语音",
+            self._on_voice,
+            kind="secondary",
+            size=9,
+            padx=8,
+            pady=5,
+        )
+        self.voice_btn.pack(side="left", padx=(6, 0))
+
+    def _build_actions(self, body) -> None:
+        actions = self.tk.Frame(body, bg=desktop_theme.PAPER)
+        actions.pack(fill="x")
+        self.practice_btn = desktop_theme.button(
+            actions,
+            "练一题",
+            self._on_practice,
+            kind="secondary",
+            size=9,
+            padx=9,
             pady=4,
-            cursor="hand2",
             state="disabled",
         )
-        self.help_btn.pack(side="left")
-        self.open_btn = tk.Button(
-            buttons,
-            text="打开笔记",
-            command=self._on_open,
-            relief="flat",
-            bg="#e8e1d3",
-            fg="#18201e",
-            font=("Microsoft YaHei UI", 9),
-            padx=8,
+        self.practice_btn.pack(side="left")
+        self.build_btn = desktop_theme.button(
+            actions,
+            "为这个视频建笔记",
+            self._on_build,
+            kind="teal",
+            size=9,
+            bold=True,
+            padx=9,
             pady=4,
-            cursor="hand2",
-            state="disabled",
-        )
-        self.open_btn.pack(side="left", padx=(6, 0))
-        self.practice_btn = tk.Button(
-            buttons,
-            text="练一题",
-            command=self._on_practice,
-            relief="flat",
-            bg="#e8e1d3",
-            fg="#18201e",
-            activebackground="#d8d0bf",
-            font=("Microsoft YaHei UI", 9),
-            padx=8,
-            pady=4,
-            cursor="hand2",
-            state="disabled",
-        )
-        self.practice_btn.pack(side="left", padx=(6, 0))
-        self.build_btn = tk.Button(
-            buttons,
-            text="为这个视频建笔记",
-            command=self._on_build,
-            relief="flat",
-            bg="#116b63",
-            fg="#fffdf7",
-            activebackground="#0c514b",
-            activeforeground="#fffdf7",
-            font=("Microsoft YaHei UI", 9),
-            padx=8,
-            pady=4,
-            cursor="hand2",
         )
         self.build_btn.pack_forget()
 
-    def _build_answer(self, body) -> None:
-        self.answer = self.tk.Text(
-            body,
-            width=1,
-            height=5,
-            wrap="word",
-            relief="flat",
-            bg="#fffdf7",
-            fg="#18201e",
-            font=("Microsoft YaHei UI", 9),
-            padx=8,
-            pady=6,
-            state="disabled",
-        )
-        self.answer.pack(fill="both", expand=True)
-
     def _build_status(self, body) -> None:
         self.status_var = self.tk.StringVar(value="按 Ctrl+Alt+C 呼出 / 收起")
-        self.tk.Label(
+        self.status_label = self.tk.Label(
             body,
             textvariable=self.status_var,
-            bg="#f6f2e9",
-            fg="#6d7771",
-            font=("Microsoft YaHei UI", 8),
+            bg=desktop_theme.PAPER,
+            fg=desktop_theme.MUTED,
+            font=desktop_theme.font(8),
             anchor="w",
             justify="left",
-            wraplength=340,
-        ).pack(fill="x", pady=(5, 0))
+            wraplength=390,
+        )
+        self.status_label.pack(fill="x", pady=(6, 0))
+
+    # -- floating ball --------------------------------------------------
+
+    def _build_orb(self) -> None:
+        tk = self.tk
+        orb = tk.Toplevel(self.root)
+        orb.overrideredirect(True)
+        orb.attributes("-topmost", True)
+        orb.configure(bg=self.TRANSPARENT_KEY)
+        try:
+            orb.attributes("-transparentcolor", self.TRANSPARENT_KEY)
+        except Exception:
+            pass
+        orb.title("课伴")
+        desktop_theme.apply_window_icon(orb)
+        self.orb = orb
+
+        size = self.ORB_SIZE
+        canvas = tk.Canvas(
+            orb,
+            width=size,
+            height=size,
+            bg=self.TRANSPARENT_KEY,
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+        )
+        canvas.pack(fill="both", expand=True)
+        self.orb_canvas = canvas
+        photo = desktop_theme.load_icon_photo(orb, size - 6)
+        if photo is not None:
+            canvas.create_image(size // 2, size // 2, image=photo)
+        else:
+            canvas.create_oval(5, 5, size - 5, size - 5, fill=desktop_theme.INK, outline=desktop_theme.ACCENT, width=2)
+            canvas.create_arc(
+                18,
+                18,
+                size - 18,
+                size - 18,
+                start=90,
+                extent=180,
+                fill=desktop_theme.CARD,
+                outline=desktop_theme.CARD,
+            )
+        self._orb_status_item = canvas.create_oval(
+            size - 20,
+            size - 20,
+            size - 4,
+            size - 4,
+            fill=desktop_theme.WARN,
+            outline=desktop_theme.CARD,
+            width=2,
+        )
+
+        screen_w = orb.winfo_screenwidth()
+        screen_h = orb.winfo_screenheight()
+        x = max(8, screen_w - size - 26)
+        y = max(8, int(screen_h * 0.55))
+        saved = read_desktop_state(self.settings).get("orb_pos") or {}
+        if isinstance(saved, dict):
+            try:
+                sx, sy = int(saved.get("x")), int(saved.get("y"))
+                if 0 <= sx <= screen_w - size and 0 <= sy <= screen_h - size:
+                    x, y = sx, sy
+            except (TypeError, ValueError):
+                pass
+        orb.geometry(f"{size}x{size}+{x}+{y}")
+        self._orb_visible = True
+
+        for widget in (canvas, orb):
+            widget.bind("<ButtonPress-1>", self._orb_press)
+            widget.bind("<B1-Motion>", self._orb_motion)
+            widget.bind("<ButtonRelease-1>", self._orb_release)
+            widget.bind("<Button-3>", self._orb_menu)
+            widget.bind("<Enter>", self._show_orb_tip)
+            widget.bind("<Leave>", self._hide_orb_tip)
+
+    def _orb_press(self, event) -> None:
+        self._orb_dragged = False
+        self._orb_origin = (event.x_root, event.y_root, self.orb.winfo_x(), self.orb.winfo_y())
+        self._hide_orb_tip()
+
+    def _orb_motion(self, event) -> None:
+        if not self.orb:
+            return
+        start_x, start_y, win_x, win_y = self._orb_origin
+        dx, dy = event.x_root - start_x, event.y_root - start_y
+        if abs(dx) + abs(dy) > 5:
+            self._orb_dragged = True
+        if self._orb_dragged:
+            self.orb.geometry(f"+{win_x + dx}+{win_y + dy}")
+
+    def _orb_release(self, _event) -> None:
+        if self._orb_dragged:
+            # Persist the position alongside the helper state.
+            state = read_desktop_state(self.settings)
+            state["orb_pos"] = {"x": self.orb.winfo_x(), "y": self.orb.winfo_y()}
+            write_desktop_state(self.settings, state)
+            if self._panel_is_visible():
+                self._place_window()
+            return
+        if self._panel_is_visible():
+            self.hide()
+        else:
+            self.show_panel()
+
+    def _orb_menu(self, event) -> None:
+        if not self.orb:
+            return
+        menu = self.tk.Menu(self.orb, tearoff=0)
+        menu.add_command(label="打开课伴", command=self.show_panel)
+        menu.add_command(label="打开课伴网页", command=self._open_site)
+        menu.add_separator()
+        menu.add_command(label="退出课伴", command=self.quit_app)
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
+    def _open_site(self) -> None:
+        if self.run:
+            webbrowser.open(f"http://127.0.0.1:8501/?run={self.run['run_id']}&t={int(self.t)}")
+        else:
+            webbrowser.open("http://127.0.0.1:8501/")
+
+    def _show_orb_tip(self, _event=None) -> None:
+        if not self.orb or self._orb_tip is not None:
+            return
+        try:
+            tip = self.tk.Toplevel(self.orb)
+            tip.overrideredirect(True)
+            tip.attributes("-topmost", True)
+            tip.title("课伴提示")
+            tip.configure(bg=desktop_theme.INK)
+            label = self.tk.Label(
+                tip,
+                text="课伴 · 点我问问",
+                bg=desktop_theme.INK,
+                fg=desktop_theme.CARD,
+                font=desktop_theme.font(8),
+                padx=8,
+                pady=4,
+            )
+            label.pack()
+            self.orb.update_idletasks()
+            x = self.orb.winfo_x() - 104
+            y = self.orb.winfo_y() + 20
+            if x < 4:
+                x = self.orb.winfo_x() + self.ORB_SIZE + 4
+            tip.geometry(f"+{max(4, x)}+{max(4, y)}")
+            self._orb_tip = tip
+        except Exception:
+            self._orb_tip = None
+
+    def _hide_orb_tip(self, _event=None) -> None:
+        if self._orb_tip is not None:
+            try:
+                self._orb_tip.destroy()
+            except Exception:
+                pass
+            self._orb_tip = None
+
+    def _set_orb_status(self, color: str) -> None:
+        if self.orb_canvas is None or self._orb_status_item is None:
+            return
+        try:
+            self.orb_canvas.itemconfigure(self._orb_status_item, fill=color)
+        except Exception:
+            pass
+
+    # -- window placement / dragging ------------------------------------
 
     def _place_window(self) -> None:
-        self.root.update_idletasks()
-        width, height = 388, 372
-        screen_w = self.root.winfo_screenwidth()
-        screen_h = self.root.winfo_screenheight()
-        x = max(8, screen_w - width - 24)
-        # Keep the status line above the Windows taskbar. Tk reports logical
-        # pixels while the taskbar lives in physical pixels on scaled displays;
-        # a 110px bottom reserve works for 100–150% scaling.
-        y = max(8, screen_h - height - 110)
-        self.root.geometry(f"{width}x{height}+{x}+{y}")
-
-    # -- dragging -------------------------------------------------------
+        try:
+            self.root.update_idletasks()
+            width, height = self.PANEL_WIDTH, self.PANEL_HEIGHT
+            screen_w = self.root.winfo_screenwidth()
+            screen_h = self.root.winfo_screenheight()
+            if self.orb is not None and self.orb.winfo_exists():
+                ox, oy = self.orb.winfo_x(), self.orb.winfo_y()
+                x = ox - width - 14
+                y = oy - 180
+            else:
+                x = screen_w - width - 24
+                y = screen_h - height - 110
+            x = max(8, min(x, max(8, screen_w - width - 8)))
+            y = max(8, min(y, max(8, screen_h - height - 60)))
+            self.root.geometry(f"{width}x{height}+{x}+{y}")
+        except Exception:
+            pass
 
     def _drag_start(self, event) -> None:
         self._drag_origin = (event.x_root - self.root.winfo_x(), event.y_root - self.root.winfo_y())
@@ -852,18 +1191,28 @@ class FloatingAssistant:
     # -- placeholder ----------------------------------------------------
 
     def _clear_placeholder(self, _event=None) -> None:
-        if self.question.get() == self._question_placeholder:
+        if getattr(self, "_question_has_placeholder", False) or self.question.get() == self._question_placeholder:
             self.question.delete(0, "end")
-            self.question.configure(fg="#18201e")
+            self.question.configure(fg=desktop_theme.INK)
+            self._question_has_placeholder = False
 
     def _restore_placeholder(self, _event=None) -> None:
         if not self.question.get().strip():
             self.question.insert(0, self._question_placeholder)
             self.question.configure(fg="#8a938d")
+            self._question_has_placeholder = True
+
+    def _clear_question(self) -> None:
+        self.question.delete(0, "end")
+        self.question.configure(fg="#8a938d")
+        self._question_has_placeholder = True
+        self.question.insert(0, self._question_placeholder)
 
     def question_text(self) -> str:
         text = self.question.get().strip()
-        return "" if text == self._question_placeholder else text
+        if getattr(self, "_question_has_placeholder", False) or text == self._question_placeholder:
+            return ""
+        return text
 
     # -- refresh / state -------------------------------------------------
 
@@ -875,20 +1224,40 @@ class FloatingAssistant:
                 item = self.queue.get_nowait()
                 if item == "toggle":
                     self.toggle()
-                elif isinstance(item, tuple) and item and item[0] == "answer":
-                    self._on_answer(item[1])
+                elif isinstance(item, tuple) and item:
+                    kind = item[0]
+                    if kind == "answer":
+                        self._on_answer(item[1])
+                    elif kind == "voice_text":
+                        self._on_voice_text(item[1])
+                    elif kind == "voice_error":
+                        self._reset_voice_button()
+                        self.status_var.set(str(item[1]))
+                    elif kind == "show":
+                        self.show_panel()
         except queue.Empty:
             pass
+        self._check_command()
         if not self._closed:
             self._queue_job = self.root.after(120, self._poll_queue)
 
-    def _is_own(self, snap: dict[str, Any]) -> bool:
-        """True when the foreground window is this app rather than the video.
+    def _check_command(self) -> None:
+        try:
+            path = desktop_command_path(self.settings)
+            if not path.exists():
+                return
+            command = read_json(path, {}) or {}
+            try:
+                path.unlink()
+            except OSError:
+                pass
+            if isinstance(command, dict) and str(command.get("action") or "") == "show":
+                self.show_panel()
+        except Exception:
+            pass
 
-        Clicking the floating window or the practice window makes *us* the
-        foreground; the last external snapshot must be kept, otherwise the
-        note would un-match every time the learner asks a question.
-        """
+    def _is_own(self, snap: dict[str, Any]) -> bool:
+        """True when the foreground window is this app rather than the video."""
         hwnd = int(snap.get("hwnd") or 0)
         if hwnd:
             try:
@@ -897,6 +1266,8 @@ class FloatingAssistant:
                 for child in self.root.winfo_children():
                     if isinstance(child, self.tk.Toplevel) and int(child.winfo_id() or 0) == hwnd:
                         return True
+                if self.orb is not None and self.orb.winfo_exists() and hwnd == int(self.orb.winfo_id() or 0):
+                    return True
             except Exception:
                 pass
         title = str(snap.get("title") or "")
@@ -931,32 +1302,31 @@ class FloatingAssistant:
         self.t = float(ui.get("t") or 0.0)
         self._time_dirty = False
         self.time_var.set(format_timestamp(self.t))
-        title = truncate_text(str(run.get("title") or run["run_id"]), 34)
+        title = desktop_theme.brief(str(run.get("title") or run["run_id"]), 34)
         self.target_var.set(f"已接入：{title}")
         source = str(ui.get("source") or "section")
-        if source == "player" and ui.get("fresh"):
-            self.meta_var.set(f"{run['run_id']} · 实时播放中 · {run.get('match_reason', '')}")
-            self.status_var.set("正在跟随浏览器播放头；点「这里没懂」就取当前这一秒。")
+        live = source == "player" and bool(ui.get("fresh"))
+        if live:
+            self.meta_var.set(f"当前 {format_timestamp(self.t)} · 正在跟播 · {run.get('match_reason', '')}")
+            self.status_var.set("已接上，正在跟着播放器走。直接问，或者点「这一段没懂」。")
         else:
-            self.meta_var.set(f"{run['run_id']} · 上次定位 {format_timestamp(self.t)} · {run.get('match_reason', '')}")
-            self.status_var.set("停在你上次定位的那一段；不对就在上面改秒数。")
-        self.dot.configure(fg="#116b63")
+            self.meta_var.set(f"当前 {format_timestamp(self.t)} · 上次定位 · {run.get('match_reason', '')}")
+            self.status_var.set("已接上笔记；没跟上播放器的话，可以在上面改时间。")
+        self.dot.configure(fg=desktop_theme.TEAL)
+        self._set_orb_status(desktop_theme.TEAL if live else desktop_theme.ACCENT)
         self.help_btn.configure(state="normal")
         self.open_btn.configure(state="normal")
+        for btn in getattr(self, "quick_btns", []):
+            btn.configure(state="normal")
         self.exercises = load_run_exercises(run["work_dir"])
         self.practice_btn.configure(state="normal" if self.exercises else "disabled")
         self._hide_build()
+        self._render_conversation()
 
     def _mark_time_edit(self, _event=None) -> None:
         self._time_dirty = True
 
     def _refresh_playhead(self) -> None:
-        """Follow the browser player without stealing the user's edit box.
-
-        Streamlit cannot push currentTime to Tk. The player POSTs it to the
-        local API, which writes ui_state.json; this poll is the receiving end.
-        While the learner is typing a timestamp we do not overwrite the entry.
-        """
         if not self.run:
             return
         try:
@@ -970,8 +1340,9 @@ class FloatingAssistant:
             self.time_var.set(format_timestamp(value))
             if str(ui.get("source") or "") == "player" and ui.get("fresh"):
                 self.meta_var.set(
-                    f"{self.run['run_id']} · 实时 {format_timestamp(value)} · {self.run.get('match_reason', '')}"
+                    f"当前 {format_timestamp(value)} · 正在跟播 · {self.run.get('match_reason', '')}"
                 )
+                self._set_orb_status(desktop_theme.TEAL)
         except Exception:
             pass
 
@@ -988,31 +1359,41 @@ class FloatingAssistant:
             if not self.pending_job:
                 url = str(self.snapshot.get("url") or "")
                 self.target_var.set("没找到对应的笔记")
-                self.meta_var.set(truncate_text(str(self.snapshot.get("title") or "当前窗口没有标题"), 44))
-                self.dot.configure(fg="#9a5b16")
+                self.meta_var.set(desktop_theme.brief(str(self.snapshot.get("title") or "当前窗口没有标题"), 44))
+                self.dot.configure(fg=desktop_theme.WARN)
+                self._set_orb_status(desktop_theme.WARN)
                 self.help_btn.configure(state="disabled")
                 self.open_btn.configure(state="disabled")
                 self.practice_btn.configure(state="disabled")
+                for btn in getattr(self, "quick_btns", []):
+                    btn.configure(state="disabled")
                 self.exercises = []
                 if is_video_url(url):
                     self._show_build()
+                    self.status_var.set("这个视频还没建笔记；点下面「为这个视频建笔记」。")
                 else:
                     self._hide_build()
+                    self.status_var.set("打开一个课程视频，我会自动接上笔记。")
+                self._render_conversation()
             return
         self.run = None
         self._close_practice()
         self.exercises = []
         self.target_var.set("没找到对应的笔记")
-        self.meta_var.set("先在 ClassMate 里跑一次这个视频，或点右边直接建笔记。")
-        self.dot.configure(fg="#9a5b16")
+        self.meta_var.set("先在课伴网页里跑一次这个视频，或点下面直接建笔记。")
+        self.dot.configure(fg=desktop_theme.WARN)
+        self._set_orb_status(desktop_theme.WARN)
         self.help_btn.configure(state="disabled")
         self.open_btn.configure(state="disabled")
         self.practice_btn.configure(state="disabled")
+        for btn in getattr(self, "quick_btns", []):
+            btn.configure(state="disabled")
         url = str(self.snapshot.get("url") or "")
         if is_video_url(url):
             self._show_build()
         else:
             self._hide_build()
+        self._render_conversation()
 
     def _refresh_pending(self) -> None:
         if not self.pending_job:
@@ -1035,11 +1416,19 @@ class FloatingAssistant:
             status = runner.job_status(self.settings, run_id)
             if status.get("status") == "failed":
                 self.pending_job = None
-                self.status_var.set(f"建笔记失败：{truncate_text(str(status.get('state', {}).get('error') or '看日志'), 80)}")
+                self.status_var.set(
+                    f"建笔记失败：{desktop_theme.brief(str(status.get('state', {}).get('error') or '看日志'), 80)}"
+                )
         except Exception:
             pass
 
     def _write_state(self) -> None:
+        orb_pos = {}
+        if self.orb is not None and self.orb.winfo_exists():
+            try:
+                orb_pos = {"x": self.orb.winfo_x(), "y": self.orb.winfo_y()}
+            except Exception:
+                orb_pos = {}
         payload = {
             "ts": time.time(),
             "updated_at": _now(),
@@ -1055,10 +1444,105 @@ class FloatingAssistant:
             "t": self.t,
             "playhead": read_ui_t(self.settings, self.run["run_id"]) if self.run else {},
             "status": self.status_var.get(),
-            "last_answer": truncate_text(self._last_answer, 600),
+            "last_answer": desktop_theme.brief(self._last_answer, 600),
             "hotkey_error": getattr(self.hotkey, "error", ""),
+            "panel_open": self._panel_is_visible(),
+            "orb": bool(self.orb is not None and self.orb.winfo_exists()),
+            "orb_pos": orb_pos,
         }
         write_desktop_state(self.settings, payload)
+
+    # -- conversation ---------------------------------------------------
+
+    def _chat(self, run_id: str) -> list[dict[str, Any]]:
+        conversations = getattr(self, "conversations", None)
+        if conversations is None:
+            conversations = {}
+            self.conversations = conversations
+        return conversations.setdefault(run_id, [])
+
+    def _clear_answer(self) -> None:
+        self.answer.configure(state="normal")
+        self.answer.delete("1.0", "end")
+        self._answer_links = []
+
+    def _insert_answer_body(self, text: str, run_id: str, tag: str = "body") -> None:
+        pattern = re.compile(r"\[(?:跳到\s*)?(\d{1,2}:\d{2}(?::\d{2})?)\]")
+        pos = 0
+        for match in pattern.finditer(text or ""):
+            start, end = match.span()
+            if start > pos:
+                self.answer.insert("end", text[pos:start], tag)
+            tag_name = f"ts_{len(self._answer_links)}"
+            seconds = parse_timestamp(match.group(1))
+            self._answer_links.append((tag_name, float(seconds)))
+            self.answer.insert("end", match.group(0), (tag, "ts", tag_name))
+            self.answer.tag_bind(tag_name, "<Button-1>", lambda _e, rid=run_id, sec=float(seconds): self._open_at(rid, sec))
+            pos = end
+        if pos < len(text or ""):
+            self.answer.insert("end", text[pos:], tag)
+
+    def _render_conversation(self, pending: str = "") -> None:
+        if not hasattr(self, "answer"):
+            return
+        self._clear_answer()
+        run = getattr(self, "run", None)
+        if not run:
+            self.answer.insert(
+                "end",
+                "把鼠标停在正在看的视频上，点我或者按 Ctrl+Alt+C。\n"
+                "我会自己认出当前视频和播放位置；哪里没懂，直接问。",
+                "sys",
+            )
+        else:
+            chat = self._chat(str(run["run_id"]))
+            if not chat:
+                title = desktop_theme.brief(str(run.get("title") or "这节课"), 40)
+                self.answer.insert(
+                    "end",
+                    f"已接上《{title}》。\n"
+                    "看到不懂的地方，点上面按钮、打一句，或按「语音」直接说。我不看整节课，只看你当前这一段字幕。",
+                    "sys",
+                )
+            for message in chat[-24:]:
+                role = str(message.get("role") or "")
+                content = str(message.get("content") or "")
+                if role == "user":
+                    stamp = message.get("t")
+                    label = "你"
+                    if isinstance(stamp, (int, float)):
+                        label += f" · {format_timestamp(float(stamp))}"
+                    self.answer.insert("end", label + "\n", "user_label")
+                    self._insert_answer_body(content, str(run["run_id"]))
+                    self.answer.insert("end", "\n")
+                else:
+                    self.answer.insert("end", "课伴\n", "assistant_label")
+                    tag = "error" if message.get("error") else "body"
+                    if tag == "body":
+                        self._insert_answer_body(content, str(run["run_id"]))
+                    else:
+                        self.answer.insert("end", content, tag)
+                    self.answer.insert("end", "\n")
+            if pending:
+                self.answer.insert("end", "课伴\n", "assistant_label")
+                self.answer.insert("end", pending + "\n", "sys")
+        self.answer.configure(state="disabled")
+        try:
+            self.answer.see("end")
+        except Exception:
+            pass
+
+    def _set_answer(self, text: str) -> None:
+        """Compatibility helper: replace the transcript with one plain note."""
+        if not hasattr(self, "answer"):
+            return
+        self.answer.configure(state="normal")
+        self.answer.delete("1.0", "end")
+        self.answer.insert("1.0", text or "")
+        self.answer.configure(state="disabled")
+
+    def _open_at(self, run_id: str, seconds: float) -> None:
+        webbrowser.open(f"http://127.0.0.1:8501/?run={run_id}&t={int(max(0.0, seconds))}")
 
     # -- actions --------------------------------------------------------
 
@@ -1075,55 +1559,223 @@ class FloatingAssistant:
         self.time_var.set(format_timestamp(self.t))
         if self.run:
             write_ui_t(self.settings, self.run["run_id"], self.t, source="ui")
-            self.meta_var.set(f"{self.run['run_id']} · 当前 {format_timestamp(self.t)}")
+            self.meta_var.set(f"当前 {format_timestamp(self.t)} · 手动定位")
         self.status_var.set(f"已定位到 {format_timestamp(self.t)}。")
 
     def _on_help(self) -> None:
-        if not self.run:
-            self.status_var.set("先让课伴跑一次这个视频，或点“为这个视频建笔记”。")
+        from .tutor import DEFAULT_ASK
+
+        self._ask(DEFAULT_ASK, at_t=self.t)
+
+    def _on_send(self) -> None:
+        question = self.question_text()
+        if not question:
+            self.status_var.set("先写一句想问什么，或者点「这一段没懂」。")
             return
-        self._apply_time()
+        self._clear_question()
+        self._ask(question, at_t=self.t)
+
+    def _ask(self, question: str, *, at_t: float | None = None) -> None:
+        if not self.run:
+            self.status_var.set("先打开一节课的视频，我会自动接上笔记。")
+            return
+        if getattr(self, "_answer_busy", False):
+            self.status_var.set("课伴还在看上一题，等它说完…")
+            return
+        if at_t is not None:
+            self.t = max(0.0, float(at_t))
+            self._time_dirty = False
+            self.time_var.set(format_timestamp(self.t))
+        elif getattr(self, "_time_dirty", False):
+            self._apply_time()
+        question = (question or "").strip()
+        if not question:
+            from .tutor import DEFAULT_ASK
+
+            question = DEFAULT_ASK
         run = dict(self.run)
         t = float(self.t)
-        question = self.question_text()
-        self.help_btn.configure(state="disabled", text="读这一段…")
-        self.status_var.set(f"只读 {format_timestamp(t)} 附近这一段，不读整节课。")
-        threading.Thread(target=self._explain_worker, args=(run, t, question), daemon=True).start()
+        history = list(self._chat(run["run_id"]))
+        self._chat(run["run_id"]).append({"role": "user", "content": question, "t": t})
+        self._answer_busy = True
+        self.help_btn.configure(state="disabled", text="课伴正在看这一段…")
+        self.send_btn.configure(state="disabled")
+        self.status_var.set(f"正在看 {format_timestamp(t)} 附近的字幕和笔记…")
+        self._render_conversation(pending="课伴正在看字幕和笔记…")
+        threading.Thread(
+            target=self._explain_worker,
+            args=(run, t, question, history),
+            daemon=True,
+        ).start()
 
-    def _explain_worker(self, run: dict[str, Any], t: float, question: str) -> None:
+    def _explain_worker(
+        self,
+        run: dict[str, Any],
+        t: float,
+        question: str,
+        history: list[dict[str, Any]] | None = None,
+    ) -> None:
+        result: dict[str, Any]
         try:
-            from . import segment_help
+            from . import segment_help, tutor
 
-            result = segment_help.explain_segment(
+            timeline = read_json(Path(run["work_dir"]) / "timeline.json", {}) or {}
+            if not isinstance(timeline, dict) or not timeline:
+                timeline = {"title": str(run.get("title") or "")}
+            window = segment_help.segment_window(run["work_dir"], t)
+            answer = tutor.answer_question(
+                self.settings,
                 work_dir=run["work_dir"],
-                t=t,
-                settings=self.settings,
+                timeline=timeline,
+                playhead=t,
                 question=question,
-                video_title=str(run.get("title") or ""),
+                note_text=tutor.note_markdown(run["work_dir"]),
+                history=history or [],
             )
+            result = {
+                "ok": True,
+                "run_id": run["run_id"],
+                "question": question,
+                "answer": answer,
+                "t": t,
+                "segment": {
+                    "start": format_timestamp(float(window.get("start", 0))) if window.get("ok") else "",
+                    "end": format_timestamp(float(window.get("end", 0))) if window.get("ok") else "",
+                    "title": str(window.get("title", "")) if window.get("ok") else "",
+                },
+            }
         except Exception as exc:
-            result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+            result = {
+                "ok": False,
+                "run_id": run["run_id"],
+                "question": question,
+                "error": f"{type(exc).__name__}: {exc}",
+                "t": t,
+            }
         self.queue.put(("answer", result))
 
     def _on_answer(self, result: dict[str, Any]) -> None:
-        self.help_btn.configure(state="normal", text="这里没懂")
-        if not result.get("ok"):
-            self.status_var.set(f"没解释成：{truncate_text(str(result.get('error') or '未知错误'), 90)}")
-            self._set_answer(str(result.get("error") or "没解释成。"))
+        self._answer_busy = False
+        self.help_btn.configure(state="normal", text="这一段没懂 · 用大白话讲")
+        self.send_btn.configure(state="normal")
+        run_id = str(result.get("run_id") or "")
+        current = bool(self.run and self.run.get("run_id") == run_id)
+        if result.get("ok"):
+            answer = str(result.get("answer") or "").strip()
+            self._chat(run_id).append({"role": "assistant", "content": answer})
+            self._last_answer = answer
+            if current:
+                segment = result.get("segment") or {}
+                self._render_conversation()
+                if segment.get("start"):
+                    self.status_var.set(f"答好了 · 看了字幕 {segment.get('start')}–{segment.get('end')}")
+                else:
+                    self.status_var.set("答好了。")
+            self._write_state()
             return
-        segment = result.get("segment") or {}
-        self._last_answer = str(result.get("answer") or "")
-        self._set_answer(self._last_answer)
-        self.status_var.set(f"已写回笔记 · {segment.get('start', '')}–{segment.get('end', '')}")
-        if self.run:
-            write_ui_t(self.settings, self.run["run_id"], self.t)
+        error = desktop_theme.brief(str(result.get("error") or "未知错误"), 200)
+        self._chat(run_id).append(
+            {"role": "assistant", "content": f"课伴暂时没回应：{error}", "error": True}
+        )
+        if current:
+            self._render_conversation()
+        self.status_var.set(f"没解释成：{desktop_theme.brief(error, 90)}")
         self._write_state()
 
-    def _set_answer(self, text: str) -> None:
-        self.answer.configure(state="normal")
-        self.answer.delete("1.0", "end")
-        self.answer.insert("1.0", text)
-        self.answer.configure(state="disabled")
+    # -- voice ----------------------------------------------------------
+
+    def _reset_voice_button(self) -> None:
+        if hasattr(self, "voice_btn"):
+            self.voice_btn.configure(
+                text="语音",
+                state="normal",
+                bg=desktop_theme.CARD,
+                fg=desktop_theme.INK,
+                activebackground=desktop_theme.ACCENT_SOFT,
+                activeforeground=desktop_theme.ACCENT,
+            )
+
+    def _on_voice(self) -> None:
+        if not self.run:
+            self.status_var.set("先打开一节课的视频，再按语音问我。")
+            return
+        recorder = getattr(self, "recorder", None)
+        if recorder is not None:
+            self.voice_btn.configure(state="disabled", text="识别中…")
+            audio, error = recorder.stop()
+            self.recorder = None
+            run = dict(self.run)
+            t = float(self.t)
+            if error:
+                self._reset_voice_button()
+                self.status_var.set(f"没录上音：{error}")
+                return
+            if getattr(audio, "size", 0) == 0:
+                self._reset_voice_button()
+                self.status_var.set("没录到声音，再试一次。")
+                return
+            self.status_var.set("正在把你说的话转成文字…")
+            threading.Thread(target=self._voice_worker, args=(run, t, audio), daemon=True).start()
+            return
+        try:
+            from .desktop_voice import MicRecorder
+
+            recorder = MicRecorder()
+            recorder.start()
+            self.recorder = recorder
+            self.voice_btn.configure(
+                text="停止并发送",
+                state="normal",
+                bg=desktop_theme.ACCENT,
+                fg="#fffdf8",
+                activebackground=desktop_theme.ACCENT_DARK,
+                activeforeground="#fffdf8",
+            )
+            self.status_var.set("正在听你说… 说完再点一次「停止并发送」。")
+            self.root.after(700, self._check_voice_ready)
+        except Exception as exc:
+            self.recorder = None
+            self._reset_voice_button()
+            self.status_var.set(f"语音打不开：{type(exc).__name__}: {exc}")
+
+    def _check_voice_ready(self) -> None:
+        if getattr(self, "_closed", False):
+            return
+        recorder = getattr(self, "recorder", None)
+        if recorder is None:
+            return
+        if recorder.error and not recorder.busy():
+            self.recorder = None
+            self._reset_voice_button()
+            self.status_var.set(f"没录上音：{recorder.error}")
+
+    def _voice_worker(self, run: dict[str, Any], t: float, audio: Any) -> None:
+        try:
+            from .desktop_voice import transcribe_recording
+
+            text = transcribe_recording(audio, self.settings)
+            if text.strip():
+                self.queue.put(("voice_text", {"run_id": run["run_id"], "t": t, "text": text.strip()}))
+            else:
+                self.queue.put(("voice_error", "没听清，再说一次试试。"))
+        except Exception as exc:
+            self.queue.put(("voice_error", f"语音转文字失败：{type(exc).__name__}: {exc}"))
+
+    def _on_voice_text(self, payload: dict[str, Any]) -> None:
+        self._reset_voice_button()
+        text = str(payload.get("text") or "").strip()
+        if not text:
+            self.status_var.set("没听清，再说一次试试。")
+            return
+        if not self.run or str(payload.get("run_id") or "") != self.run.get("run_id"):
+            self.status_var.set(f"听到：「{desktop_theme.brief(text, 40)}」——但已经换了一节课。")
+            return
+        self.t = float(payload.get("t") or self.t)
+        self.time_var.set(format_timestamp(self.t))
+        self.status_var.set(f"听到了：「{desktop_theme.brief(text, 40)}」")
+        self._ask(text, at_t=self.t)
+
+    # -- open / build / practice ---------------------------------------
 
     def _on_open(self) -> None:
         if self.run:
@@ -1131,7 +1783,7 @@ class FloatingAssistant:
         elif self.snapshot.get("url"):
             webbrowser.open(str(self.snapshot["url"]))
         else:
-            self.status_var.set("没有可打开的笔记或链接。")
+            webbrowser.open("http://127.0.0.1:8501/")
 
     def _on_build(self) -> None:
         url = str(self.snapshot.get("url") or "")
@@ -1149,10 +1801,9 @@ class FloatingAssistant:
         self._hide_build()
         self.target_var.set("正在为当前视频建笔记…")
         self.meta_var.set(f"{job['run_id']} · 后台处理中")
-        self.dot.configure(fg="#9a5b16")
-        self.status_var.set("建好后会自动接上；先不用等。")
-
-    # -- practice -------------------------------------------------------
+        self.dot.configure(fg=desktop_theme.WARN)
+        self._set_orb_status(desktop_theme.WARN)
+        self.status_var.set("建好后会自动接上；可以先继续看视频。")
 
     def _on_practice(self) -> None:
         if not self.run:
@@ -1189,15 +1840,34 @@ class FloatingAssistant:
                 pass
             self.practice_window = None
 
-    def toggle(self) -> None:
-        if self.root.state() == "withdrawn":
-            self.root.deiconify()
-            self.root.lift()
+    # -- lifecycle ------------------------------------------------------
+
+    def _panel_is_visible(self) -> bool:
+        try:
+            return self.root.state() != "withdrawn"
+        except Exception:
+            return False
+
+    def show_panel(self) -> None:
+        self._place_window()
+        self.root.deiconify()
+        self.root.lift()
+        try:
             self.root.attributes("-topmost", True)
-            self.status_var.set("已呼出。")
-            self._refresh_once()
-        else:
+            self.root.focus_force()
+        except Exception:
+            pass
+        self._refresh_once()
+        self.status_var.set("已呼出。直接问，或者点「这一段没懂」。")
+
+    def hide(self) -> None:
+        self.root.withdraw()
+
+    def toggle(self) -> None:
+        if self._panel_is_visible():
             self.hide()
+        else:
+            self.show_panel()
 
     def _refresh_once(self) -> None:
         try:
@@ -1213,15 +1883,19 @@ class FloatingAssistant:
         except Exception:
             pass
 
-    def hide(self) -> None:
-        self.root.withdraw()
+    def quit_app(self) -> None:
+        try:
+            self._hide_orb_tip()
+        except Exception:
+            pass
+        self.destroy()
+        if self._owns_root:
+            try:
+                self.root.quit()
+            except Exception:
+                pass
 
     def destroy(self) -> None:
-        """Stop the polling timers and tear the window down.
-
-        When a caller supplied the Tk root, only the widgets this assistant
-        packed into it are removed; the root itself stays alive.
-        """
         self._closed = True
         for job in (self._refresh_job, self._queue_job):
             if job is not None:
@@ -1231,12 +1905,17 @@ class FloatingAssistant:
                     pass
         self._refresh_job = None
         self._queue_job = None
+        self._hide_orb_tip()
         self._close_practice()
         try:
             if self._owns_root:
                 self.root.destroy()
             else:
-                for widget in (getattr(self, "header", None), getattr(self, "body", None)):
+                for widget in (
+                    getattr(self, "header", None),
+                    getattr(self, "body", None),
+                    getattr(self, "orb", None),
+                ):
                     if widget is not None and widget.winfo_exists():
                         widget.destroy()
         except Exception:

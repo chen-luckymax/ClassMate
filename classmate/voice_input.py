@@ -39,20 +39,13 @@ def wav_bytes_to_audio(wav_bytes: bytes, target_rate: int = TARGET_RATE) -> np.n
     if channels > 1:
         data = data.reshape(-1, channels).mean(axis=1)
     if rate != target_rate and data.size > 0:
-        duration = data.size / float(rate)
-        out_size = max(1, int(round(duration * target_rate)))
-        src_x = np.linspace(0.0, duration, num=data.size, endpoint=False)
-        dst_x = np.linspace(0.0, duration, num=out_size, endpoint=False)
-        data = np.interp(dst_x, src_x, data).astype(np.float32)
+        data = _resample(data, rate, target_rate)
     return np.asarray(data, dtype=np.float32)
 
 
-def transcribe_wav(wav_bytes: bytes, settings: Any) -> str:
-    """Transcribe one recorded question. Raises RuntimeError with a readable reason."""
-    if not wav_bytes:
-        return ""
+def _load_model(settings: Any) -> Any:
     try:
-        from .live import _load_asr_model, transcribe_chunk
+        from .live import _load_asr_model
     except Exception as exc:  # pragma: no cover - depends on optional dependency
         raise RuntimeError(f"本机语音识别不可用：{type(exc).__name__}: {exc}") from exc
     model_name = str(getattr(settings, "whisper_model", "") or "default")
@@ -60,9 +53,42 @@ def transcribe_wav(wav_bytes: bytes, settings: Any) -> str:
     if model is None:
         model = _load_asr_model(settings)
         _MODEL_CACHE[model_name] = model
+    return model
+
+
+def _resample(audio: np.ndarray, rate: int, target_rate: int) -> np.ndarray:
+    if rate == target_rate or audio.size == 0:
+        return np.asarray(audio, dtype=np.float32)
+    duration = audio.size / float(rate)
+    out_size = max(1, int(round(duration * target_rate)))
+    src_x = np.linspace(0.0, duration, num=audio.size, endpoint=False)
+    dst_x = np.linspace(0.0, duration, num=out_size, endpoint=False)
+    return np.interp(dst_x, src_x, audio).astype(np.float32)
+
+
+def transcribe_audio(audio: Any, settings: Any, *, sample_rate: int = TARGET_RATE) -> str:
+    """Transcribe mono microphone samples already in memory."""
+    data = _resample(np.asarray(audio, dtype=np.float32).reshape(-1), int(sample_rate), TARGET_RATE)
+    if data.size == 0:
+        return ""
+    model = _load_model(settings)
+    from .live import transcribe_chunk
+
+    hotwords = str(getattr(settings, "whisper_hotwords", "") or "")
+    text = transcribe_chunk(model, data, sample_rate=TARGET_RATE, hotwords=hotwords)
+    return " ".join(str(text).split())
+
+
+def transcribe_wav(wav_bytes: bytes, settings: Any) -> str:
+    """Transcribe one recorded question. Raises RuntimeError with a readable reason."""
+    if not wav_bytes:
+        return ""
     audio = wav_bytes_to_audio(wav_bytes)
     if audio.size == 0:
         return ""
+    model = _load_model(settings)
+    from .live import transcribe_chunk
+
     hotwords = str(getattr(settings, "whisper_hotwords", "") or "")
     text = transcribe_chunk(model, audio, sample_rate=TARGET_RATE, hotwords=hotwords)
     return " ".join(str(text).split())

@@ -22,7 +22,10 @@ def test_window_regions_assemble_a_full_window(tk_root):
     assert win.time_var.get() == "00:00"
     assert win.time_entry.cget("width") == 8
     assert win.question.cget("width") == 1
-    assert win.question.get() == "想问什么（可不填）"
+    assert win.question.get() == "这一段哪里没懂？直接问…"
+    assert win.send_btn.cget("text") == "发送"
+    assert win.voice_btn.cget("text") == "语音"
+    assert [str(btn.cget("text")) for btn in win.quick_btns] == ["说人话", "举个例子", "为什么？", "有什么坑？"]
     assert str(win.help_btn.cget("state")) == "disabled"
     assert str(win.open_btn.cget("state")) == "disabled"
     assert str(win.practice_btn.cget("state")) == "disabled"

@@ -31,6 +31,7 @@ from .reporting import (
     note_mode,
     quality_status,
 )
+from .run_index import pick_best_runs
 from .scanner import (
     extract_frames,
     ffmpeg_cmd,
@@ -844,6 +845,12 @@ class Orchestrator:
 
 
 def list_runs(settings: Settings) -> list[dict[str, Any]]:
+    """Learner-facing run list: real lessons only, one per lesson.
+
+    Test attempts have no note and no active job, so they never reach the
+    picker. Retries of the same video collapse to the best attempt; raw counts
+    remain available on disk for debugging.
+    """
     root = settings.data_dir / "videos"
     if not root.exists():
         return []
@@ -856,8 +863,35 @@ def list_runs(settings: Settings) -> list[dict[str, Any]]:
             state = json.loads((path / "run.json").read_text(encoding="utf-8"))
         except Exception:
             pass
-        runs.append({"run_id": path.name, "work_dir": str(path), "status": state.get("status", "unknown"), "title": _run_title(path, state), "note": str(path / "note.md") if (path / "note.md").exists() else "", "modified": path.stat().st_mtime})
-    return runs
+        if not isinstance(state, dict):
+            state = {}
+        status = str(state.get("status") or "unknown")
+        note_path = path / "note.md"
+        has_note = note_path.exists()
+        if status not in {"running", "starting"} and not has_note:
+            continue
+        timeline: dict[str, Any] = {}
+        try:
+            loaded = json.loads((path / "timeline.json").read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                timeline = loaded
+        except Exception:
+            pass
+        runs.append(
+            {
+                "run_id": path.name,
+                "work_dir": str(path),
+                "status": status,
+                "title": _run_title(path, state),
+                "note": str(note_path) if has_note else "",
+                "modified": path.stat().st_mtime,
+                "source_url": str(timeline.get("source_url") or ""),
+                "bvid": str(timeline.get("bvid") or ""),
+                "video_id": str(timeline.get("video_id") or ""),
+                "local_video": str(timeline.get("local_video") or ""),
+            }
+        )
+    return pick_best_runs(runs)
 
 
 def _run_title(path: Path, state: dict[str, Any]) -> str:

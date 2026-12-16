@@ -17,14 +17,14 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
+from . import desktop_theme
 from .exercises import ExerciseStarter, extract_exercises, question_for_display
 from .practice_text import result_view
-from .utils import truncate_text
 
 # tone -> colour, matching the web card's success / error / warning.
-_TONE_COLORS = {"success": "#116b63", "error": "#9b2c1d", "warning": "#9a5b16"}
-FAILED_COLOR = "#9b2c1d"
-MUTED_COLOR = "#6d7771"
+_TONE_COLORS = {"success": desktop_theme.TEAL, "error": desktop_theme.BAD, "warning": desktop_theme.WARN}
+FAILED_COLOR = desktop_theme.BAD
+MUTED_COLOR = desktop_theme.MUTED
 
 
 def load_run_exercises(work_dir: str | Path) -> list[ExerciseStarter]:
@@ -104,9 +104,10 @@ class PracticeWindow:
         # Starts with 课伴 so the floating window treats it as its own window
         # and does not re-match the foreground while the learner is typing.
         self.top.title("课伴 · 练习")
-        self.top.configure(bg="#f6f2e9")
+        self.top.configure(bg=desktop_theme.PAPER)
         self.top.attributes("-topmost", True)
         self.top.protocol("WM_DELETE_WINDOW", self.close)
+        desktop_theme.apply_window_icon(self.top)
 
         self._build(tk)
         self._place(parent)
@@ -115,144 +116,180 @@ class PracticeWindow:
     # -- layout ---------------------------------------------------------
 
     def _build(self, tk) -> None:
-        header = tk.Frame(self.top, bg="#18201e", height=36)
-        header.pack(fill="x")
-        header.pack_propagate(False)
-        title = str(self.run.get("title") or self.run.get("run_id") or "")
-        tk.Label(
-            header,
-            text="练习 · " + truncate_text(title, 26),
-            bg="#18201e",
-            fg="#fffdf7",
-            font=("Microsoft YaHei UI", 10, "bold"),
-            anchor="w",
-            padx=12,
-        ).pack(side="left", fill="y")
-
-        body = tk.Frame(self.top, bg="#f6f2e9", padx=12, pady=10)
-        body.pack(fill="both", expand=True)
-
-        if len(self.exercises) > 1:
-            pick_row = tk.Frame(body, bg="#f6f2e9")
-            pick_row.pack(fill="x", pady=(0, 6))
+            header = tk.Frame(
+                self.top,
+                bg=desktop_theme.CARD,
+                height=50,
+                highlightthickness=1,
+                highlightbackground=desktop_theme.LINE,
+            )
+            header.pack(fill="x")
+            header.pack_propagate(False)
+            self._icon_photo = desktop_theme.load_icon_photo(header, 26)
+            if self._icon_photo is not None:
+                tk.Label(header, image=self._icon_photo, bg=desktop_theme.CARD).pack(side="left", padx=(14, 8), pady=10)
+            else:
+                tk.Label(header, text="◐", bg=desktop_theme.CARD, fg=desktop_theme.ACCENT, font=desktop_theme.font(16, "bold")).pack(side="left", padx=(14, 8))
+            title = str(self.run.get("title") or self.run.get("run_id") or "")
             tk.Label(
-                pick_row, text="选哪一题", bg="#f6f2e9", fg=MUTED_COLOR, font=("Microsoft YaHei UI", 9)
-            ).pack(side="left")
-            labels = [f"{i + 1}. {ex.label}" for i, ex in enumerate(self.exercises)]
-            self.pick_var = tk.StringVar(value=labels[0])
-            tk.OptionMenu(pick_row, self.pick_var, *labels, command=self._on_pick).pack(side="left", padx=(6, 0))
+                header,
+                text="练一题 · " + desktop_theme.brief(title, 18),
+                bg=desktop_theme.CARD,
+                fg=desktop_theme.INK,
+                font=desktop_theme.font(10, "bold"),
+                anchor="w",
+                padx=4,
+            ).pack(side="left", fill="y")
+            close = tk.Label(
+                header,
+                text="—",
+                bg=desktop_theme.CARD,
+                fg=desktop_theme.MUTED,
+                font=desktop_theme.font(12),
+                padx=14,
+                cursor="hand2",
+            )
+            close.pack(side="right", fill="y")
+            close.bind("<Button-1>", lambda _event: self.close())
 
-        tk.Label(body, text="题面", bg="#f6f2e9", fg=MUTED_COLOR, font=("Microsoft YaHei UI", 9)).pack(anchor="w")
-        self.statement = tk.Text(
-            body,
-            height=5,
-            width=1,
-            wrap="word",
-            relief="flat",
-            bg="#fffdf7",
-            fg="#18201e",
-            font=("Microsoft YaHei UI", 9),
-            padx=8,
-            pady=6,
-            state="disabled",
-        )
-        self.statement.pack(fill="x", pady=(2, 8))
+            body = tk.Frame(self.top, bg=desktop_theme.PAPER, padx=14, pady=12)
+            body.pack(fill="both", expand=True)
 
-        tk.Label(
-            body, text="你的代码（可直接修改）", bg="#f6f2e9", fg=MUTED_COLOR, font=("Microsoft YaHei UI", 9)
-        ).pack(anchor="w")
-        code_frame = tk.Frame(body, bg="#fffdf7")
-        code_frame.pack(fill="both", expand=True, pady=(2, 8))
-        scroll = tk.Scrollbar(code_frame)
-        scroll.pack(side="right", fill="y")
-        self.code_text = tk.Text(
-            code_frame,
-            height=14,
-            width=1,
-            wrap="none",
-            relief="flat",
-            bg="#fffdf7",
-            fg="#18201e",
-            insertbackground="#18201e",
-            font=("Consolas", 10),
-            padx=8,
-            pady=6,
-            undo=True,
-            yscrollcommand=scroll.set,
-        )
-        self.code_text.pack(side="left", fill="both", expand=True)
-        scroll.configure(command=self.code_text.yview)
+            if len(self.exercises) > 1:
+                pick_row = tk.Frame(body, bg=desktop_theme.PAPER)
+                pick_row.pack(fill="x", pady=(0, 8))
+                tk.Label(
+                    pick_row, text="选哪一题", bg=desktop_theme.PAPER, fg=MUTED_COLOR, font=desktop_theme.font(9)
+                ).pack(side="left")
+                labels = [f"{i + 1}. {ex.label}" for i, ex in enumerate(self.exercises)]
+                self.pick_var = tk.StringVar(value=labels[0])
+                picker = tk.OptionMenu(pick_row, self.pick_var, *labels, command=self._on_pick)
+                picker.configure(
+                    relief="flat",
+                    bd=0,
+                    bg=desktop_theme.CARD,
+                    fg=desktop_theme.INK,
+                    activebackground=desktop_theme.ACCENT_SOFT,
+                    highlightthickness=1,
+                    highlightbackground=desktop_theme.LINE,
+                    font=desktop_theme.font(9),
+                    padx=8,
+                )
+                picker["menu"].configure(bg=desktop_theme.CARD, fg=desktop_theme.INK, font=desktop_theme.font(9))
+                picker.pack(side="left", padx=(8, 0))
 
-        buttons = tk.Frame(body, bg="#f6f2e9")
-        buttons.pack(fill="x", pady=(0, 6))
-        self.submit_btn = tk.Button(
-            buttons,
-            text="提交批改",
-            command=self._on_submit,
-            relief="flat",
-            bg="#c74b2d",
-            fg="#fffdf7",
-            activebackground="#a83b22",
-            activeforeground="#fffdf7",
-            font=("Microsoft YaHei UI", 9, "bold"),
-            padx=10,
-            pady=4,
-            cursor="hand2",
-        )
-        self.submit_btn.pack(side="left")
-        tk.Button(
-            buttons,
-            text="重置为初始代码",
-            command=self._reset_code,
-            relief="flat",
-            bg="#e8e1d3",
-            fg="#18201e",
-            font=("Microsoft YaHei UI", 9),
-            padx=8,
-            pady=4,
-            cursor="hand2",
-        ).pack(side="left", padx=(6, 0))
-        tk.Button(
-            buttons,
-            text="关闭",
-            command=self.close,
-            relief="flat",
-            bg="#e8e1d3",
-            fg="#18201e",
-            font=("Microsoft YaHei UI", 9),
-            padx=8,
-            pady=4,
-            cursor="hand2",
-        ).pack(side="right")
+            tk.Label(body, text="题面", bg=desktop_theme.PAPER, fg=MUTED_COLOR, font=desktop_theme.font(9, "bold")).pack(anchor="w")
+            self.statement = tk.Text(
+                body,
+                height=4,
+                width=1,
+                wrap="word",
+                relief="flat",
+                bd=0,
+                bg=desktop_theme.CARD,
+                fg=desktop_theme.INK,
+                font=desktop_theme.font(9),
+                padx=10,
+                pady=8,
+                state="disabled",
+                highlightthickness=1,
+                highlightbackground=desktop_theme.LINE,
+            )
+            self.statement.pack(fill="x", pady=(4, 10))
 
-        self.status_var = tk.StringVar(value="改完代码点「提交批改」：本机沙箱真实运行，再对照题面批改。")
-        self.status_label = tk.Label(
-            body,
-            textvariable=self.status_var,
-            bg="#f6f2e9",
-            fg=MUTED_COLOR,
-            font=("Microsoft YaHei UI", 9),
-            anchor="w",
-            justify="left",
-            wraplength=580,
-        )
-        self.status_label.pack(fill="x")
+            tk.Label(
+                body, text="你的代码（可直接修改）", bg=desktop_theme.PAPER, fg=MUTED_COLOR, font=desktop_theme.font(9, "bold")
+            ).pack(anchor="w")
+            code_frame = tk.Frame(
+                body,
+                bg=desktop_theme.CARD,
+                highlightthickness=1,
+                highlightbackground=desktop_theme.LINE,
+            )
+            code_frame.pack(fill="both", expand=True, pady=(4, 10))
+            scroll = tk.Scrollbar(code_frame)
+            scroll.pack(side="right", fill="y")
+            self.code_text = tk.Text(
+                code_frame,
+                height=14,
+                width=1,
+                wrap="none",
+                relief="flat",
+                bd=0,
+                bg=desktop_theme.CARD,
+                fg=desktop_theme.INK,
+                insertbackground=desktop_theme.INK,
+                font=desktop_theme.font(10, mono=True),
+                padx=10,
+                pady=8,
+                undo=True,
+                yscrollcommand=scroll.set,
+            )
+            self.code_text.pack(side="left", fill="both", expand=True)
+            scroll.configure(command=self.code_text.yview)
 
-        self.result = tk.Text(
-            body,
-            height=7,
-            width=1,
-            wrap="word",
-            relief="flat",
-            bg="#fffdf7",
-            fg="#18201e",
-            font=("Microsoft YaHei UI", 9),
-            padx=8,
-            pady=6,
-            state="disabled",
-        )
-        self.result.pack(fill="both", expand=True, pady=(4, 0))
+            buttons = tk.Frame(body, bg=desktop_theme.PAPER)
+            buttons.pack(fill="x", pady=(0, 8))
+            self.submit_btn = desktop_theme.button(
+                buttons,
+                "提交批改",
+                self._on_submit,
+                kind="primary",
+                size=9,
+                bold=True,
+                padx=12,
+                pady=5,
+            )
+            self.submit_btn.pack(side="left")
+            desktop_theme.button(
+                buttons,
+                "重置为初始代码",
+                self._reset_code,
+                kind="secondary",
+                size=9,
+                padx=10,
+                pady=5,
+            ).pack(side="left", padx=(8, 0))
+            desktop_theme.button(
+                buttons,
+                "关闭",
+                self.close,
+                kind="ghost",
+                size=9,
+                padx=8,
+                pady=5,
+            ).pack(side="right")
 
+            self.status_var = tk.StringVar(value="改完代码点「提交批改」：本机沙箱真实运行，再对照题面批改。")
+            self.status_label = tk.Label(
+                body,
+                textvariable=self.status_var,
+                bg=desktop_theme.PAPER,
+                fg=MUTED_COLOR,
+                font=desktop_theme.font(9),
+                anchor="w",
+                justify="left",
+                wraplength=580,
+            )
+            self.status_label.pack(fill="x")
+
+            self.result = tk.Text(
+                body,
+                height=7,
+                width=1,
+                wrap="word",
+                relief="flat",
+                bd=0,
+                bg=desktop_theme.CARD,
+                fg=desktop_theme.INK,
+                font=desktop_theme.font(9),
+                padx=10,
+                pady=8,
+                state="disabled",
+                highlightthickness=1,
+                highlightbackground=desktop_theme.LINE,
+            )
+            self.result.pack(fill="both", expand=True, pady=(4, 0))
     def _place(self, parent: Any) -> None:
         try:
             self.top.update_idletasks()
