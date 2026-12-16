@@ -16,7 +16,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 from classmate import api as api_mod
-from classmate import desktop, runner
+from classmate import desktop, pet_prefs, runner
 from classmate.archive import Archive
 from classmate.docx_export import export_docx_for_note
 from classmate.exercises import extract_exercises
@@ -249,10 +249,12 @@ def _render_studio(run_id: str, timeline: dict[str, Any], t: float, playhead: fl
             on_click=assistant.request,
             args=(run_id, assistant.DEFAULT_ASK, playhead),
         )
-        st.caption(f"当前 {format_timestamp(playhead)} · 可打字或语音问")
+        dnd_now = pet_prefs.dnd_enabled(settings())
+        voice_hint = "🤫 勿扰中 · 仅可打字问" if dnd_now else "可打字或语音问"
+        st.caption(f"当前 {format_timestamp(playhead)} · {voice_hint}")
         if not assistant.is_open(run_id):
             st.button(
-                "只打开课伴（自己打字 / 语音）",
+                "只打开课伴（自己打字）" if dnd_now else "只打开课伴（自己打字 / 语音）",
                 key=f"open_tutor_{run_id}",
                 use_container_width=True,
                 on_click=_open_assistant_only,

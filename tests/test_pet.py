@@ -265,7 +265,7 @@ def test_idle_scheduler_plays_varied_actions(pa):
     seen: list[str] = []
     for _ in range(14):
         pa.pet._active_key = None
-        pa.pet._next_idle_at = time.monotonic() - 1.0
+        pa.pet._director.defer(time.monotonic(), 0.0)
         key = pa.pet._maybe_trigger_idle()
         assert key in IDLE_ACTION_KEYS
         assert pa.pet.current_action() == key
@@ -273,12 +273,12 @@ def test_idle_scheduler_plays_varied_actions(pa):
         seen.append(key)
     assert len(set(seen)) >= 5, f"idle rotation too repetitive: {seen}"
     pa.pet._active_key = None
-    pa.pet._next_idle_at = time.monotonic() + 999.0
+    pa.pet._director.defer(time.monotonic(), 999.0)
 
 
 def test_action_menu_and_bubble_are_real(pa):
     pa.pet.show()
-    pa.pet._next_idle_at = time.monotonic() + 999.0
+    pa.pet._director.defer(time.monotonic(), 999.0)
     QApplication.processEvents()
     menu = QMenu()
     actions = pa._populate_action_menu(menu)
@@ -311,7 +311,7 @@ def make_tray_icon_is_valid() -> bool:
 
 def test_action_frames_are_visibly_different(pa):
     pa.pet.show()
-    pa.pet._next_idle_at = time.monotonic() + 999.0
+    pa.pet._director.defer(time.monotonic(), 999.0)
     assert pa.pet.play_action("spin", announce=False)
     base = time.monotonic()
     img_a = _rgba_bytes(pa.pet)[1]
@@ -380,7 +380,7 @@ def test_bubble_text_has_padding_and_never_clips(pa):
 
 def test_drag_uses_surprised_pose_and_shaking_pouts(pa):
     pa.pet.show()
-    pa.pet._next_idle_at = time.monotonic() + 999.0
+    pa.pet._director.defer(time.monotonic(), 999.0)
     start = QPoint(68, 68)
     global_point = QPointF(pa.pet.mapToGlobal(start))
     press = QMouseEvent(QEvent.MouseButtonPress, QPointF(start), global_point, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
@@ -407,7 +407,7 @@ def test_drag_uses_surprised_pose_and_shaking_pouts(pa):
 
 def test_real_qt_click_toggles_card(pa):
     pa.pet.show()
-    pa.pet._next_idle_at = time.monotonic() + 999.0
+    pa.pet._director.defer(time.monotonic(), 999.0)
     QTest.mouseClick(pa.pet, Qt.LeftButton, pos=QPoint(68, 68))
     QApplication.processEvents()
     assert pa.card.isVisible()
@@ -424,7 +424,7 @@ def test_hover_pointer_creates_tilt_parallax_without_losing_depth_fields(pa):
     from classmate.pet_animations import PET_SIZES
 
     pa.pet.show()
-    pa.pet._next_idle_at = time.monotonic() + 999.0
+    pa.pet._director.defer(time.monotonic(), 999.0)
     pa.pet.set_state("idle")
     QApplication.processEvents()
     base = pa.pet.current_frame()
@@ -468,7 +468,7 @@ def test_action_menu_has_group_headers_and_emoji(pa):
 
 def test_menu_toggles_bubble_pin_and_hide(pa):
     pa.pet.show()
-    pa.pet._next_idle_at = time.monotonic() + 999.0
+    pa.pet._director.defer(time.monotonic(), 999.0)
     QApplication.processEvents()
     menu = pa._build_pet_menu()
     by_text = {action.text(): action for action in menu.actions() if not action.isSeparator()}
@@ -1000,12 +1000,12 @@ def test_dnd_and_reduced_motion_persist_and_gate_proactive_behaviour(pa):
     assert dnd_action.isCheckable() and not dnd_action.isChecked()
     assert reduced_action.isCheckable() and not reduced_action.isChecked()
 
-    pa.pet._next_idle_at = time.monotonic() - 1.0
+    pa.pet._director.defer(time.monotonic(), 0.0)
     dnd_action.trigger()
     QApplication.processEvents()
     assert pa.controller.dnd is True and pa.pet.quiet is True
     assert pa.pet._maybe_trigger_idle() is None
-    pa.pet._next_idle_at = time.monotonic() - 1.0
+    pa.pet._director.defer(time.monotonic(), 0.0)
     assert pa.pet._maybe_trigger_idle() is None
     assert not pa.pet.bubble.isVisible()
     # DND suppresses proactive bubbles/tray pings, including hidden-card answers.

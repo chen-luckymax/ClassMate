@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### 桌宠小页：动作中间帧、空闲导演、短音效与网页勿扰联动
+
+- 主动作首批原创中间帧：新增 `xiaoye_wave_alt / eat_alt / sleep_alt / jump_alt` 四张 512px 透明 RGBA 立绘，按脚底锚点对齐并登记 `assets/pet/manifest.json`，接入 wave / eat / sleep / jump / happy / bounce 六套动作关键帧。
+- 新增纯模块 `classmate/pet_director.py` 统一空闲动作调度：6–11 秒间隔、16–42 秒动作冷却、手动动作记录与抢占、安静/勿扰/专注/拖拽门控；窗口侧移除散落调度字段。
+- 新增 `classmate/pet_sound.py` 与 5 个原创合成短音效（tap / chime / nom / lullaby / notice）；右键与托盘新增「🔔 短音效」开关并持久化到 `pet_ui.json`，静音、勿扰、专注、隐藏或离屏时不播放。
+- 新增共享偏好模块 `classmate/pet_prefs.py`；网页设置页「桌面课伴」增加勿扰开关并向运行中的桌宠发送 `set_dnd` 命令；勿扰期间网页端隐藏麦克风录音入口并暂停语音转写（保留打字提问），旁听页按钮文案同步。
+- 测试新增导演模块 4 项单测与 7 项桌宠打磨测试；全量 pytest 457 项通过；`scripts/self_check.py` 扩为 13 项（新增桌宠导演与联动检查）全部通过。
+
 ### 听课页体验集中修复
 
 - 顶部导航重排：品牌与「＋ 新视频 / 打开助教」各占一行，去掉「片段笔记」入口；笔记选择框带可见标签「当前看的笔记」，列表显示视频标题与时间（新增 `orchestrator.list_runs` 的 `title` 字段、`ui.context.run_label` 可读标签），不再把 `speed_p17_2` 这种运行 ID 当标题。

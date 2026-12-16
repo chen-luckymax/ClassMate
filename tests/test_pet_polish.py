@@ -17,7 +17,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -517,3 +517,204 @@ def test_dnd_refresh_does_not_capture_foreground(pa, monkeypatch):
     calls.clear()
     pa.controller.refresh()
     assert calls, "normal mode still tracks the foreground course"
+
+
+# -- next round: action frames, idle director integration, sound, web DND --
+
+
+def test_action_keyframes_add_distinct_frames_for_main_actions():
+    import hashlib
+
+    from PIL import Image
+
+    root = Path(__file__).resolve().parents[1]
+    manifest = json.loads((root / "assets" / "pet" / "manifest.json").read_text(encoding="utf-8"))
+    required = {"wave_alt", "eat_alt", "sleep_alt", "jump_alt"}
+    assert required <= set(FRAME_FILES)
+    assert required <= set(manifest["frames"])
+    hashes: list[str] = []
+    for pose, filename in FRAME_FILES.items():
+        path = root / "assets" / "pet" / filename
+        assert path.exists(), f"missing frame {filename}"
+        image = Image.open(path)
+        assert image.mode == "RGBA" and image.size == (512, 512)
+        assert image.getchannel("A").getpixel((0, 0)) == 0
+        hashes.append(hashlib.md5(path.read_bytes()).hexdigest())
+    assert len(set(hashes)) == len(hashes), "frame files must all be distinct"
+    expectations = (
+        ("wave", "wave_alt", "wave"),
+        ("happy", "jump_alt", "happy"),
+        ("jump", "jump_alt", "happy"),
+        ("bounce", "jump_alt", "happy"),
+        ("sleep", "sleep_alt", "sleep"),
+        ("eat", "eat_alt", "eat"),
+    )
+    for key, alt, base in expectations:
+        spec = ACTIONS[key]
+        assert spec.keyframes, f"{key} lost its mid-action frame"
+        assert any(kf.pose == alt for kf in spec.keyframes)
+        manifest_poses = [kf["pose"] for kf in manifest["actions"][key]["keyframes"]]
+        assert alt in manifest_poses
+        first = next(kf for kf in spec.keyframes if kf.pose == alt)
+        middle = (first.start + first.end) / 2.0
+        assert compute_pose(key, middle).pose == alt
+        assert compute_pose(key, 0.0).pose == base
+
+
+def test_window_manual_action_preempts_active_idle_action(pa):
+    pa.pet.show()
+    QApplication.processEvents()
+    pa.pet._director.defer(time.monotonic(), 0.0)
+    first = pa.pet._maybe_trigger_idle()
+    assert first is not None
+    assert pa.pet.play_action("spin", announce=False) is True
+    assert pa.pet.current_action() == "spin"
+    assert pa.pet._director.last_action == "spin"
+    pa.pet._director.defer(time.monotonic(), 0.0)
+    assert pa.pet._maybe_trigger_idle() is None, "manual action owns the stage"
+    pa.pet._active_start -= 10.0
+    assert pa.pet._maybe_trigger_idle() is not None
+
+
+def test_drag_release_defers_idle_action(pa):
+    from classmate.pet_director import INITIAL_IDLE_DELAY
+
+    class ReleaseEvent:
+        def button(self):
+            return Qt.LeftButton
+
+        def accept(self):
+            pass
+
+    pa.pet.show()
+    QApplication.processEvents()
+    pa.pet._press_global = QPoint(10, 10)
+    pa.pet._drag_active = True
+    pa.pet._drag_started = time.monotonic()
+    pa.pet._drag_last_t = time.monotonic()
+    pa.pet._drag_vx = 0.0
+    pa.pet._drag_vy = 0.0
+    pa.pet._director.defer(time.monotonic(), 0.0)
+    pa.pet.mouseReleaseEvent(ReleaseEvent())
+    assert pa.pet._director.next_at >= time.monotonic() + INITIAL_IDLE_DELAY[0] - 0.05
+
+
+def test_sound_cues_mute_persist_and_respect_quiet(pa, monkeypatch):
+    from classmate import pet_sound, pet_window
+
+    for filename in pet_sound.SOUND_FILES.values():
+        path = pet_sound.SOUND_DIR / filename
+        assert path.is_file() and path.stat().st_size > 1000, f"missing sound {filename}"
+    assert pet_sound.cue_for_action("bounce") == "tap"
+    assert pet_sound.cue_for_action("happy") == "chime"
+    assert pet_sound.cue_for_action("eat") == "nom"
+    assert pet_sound.cue_for_action("sleep") == "lullaby"
+
+    calls: list[tuple[str, bool]] = []
+    monkeypatch.setattr(pet_window, "_audio_platform_ready", lambda: True)
+    monkeypatch.setattr(
+        pet_window,
+        "play_sound",
+        lambda cue, enabled=True: calls.append((cue, enabled)) or True,
+    )
+    pa.pet.show()
+    QApplication.processEvents()
+    pa.pet.set_quiet(False)
+    pa.pet._director.defer(time.monotonic(), 999.0)
+    assert pa.pet.play_action("bounce", announce=False) is True
+    assert calls and calls[-1] == ("tap", True)
+
+    pa._set_sound_enabled(False)
+    assert pa.pet.sound_enabled is False
+    saved = json.loads((pa.settings.data_dir / "pet_ui.json").read_text(encoding="utf-8"))
+    assert saved["sound"] is False
+    calls.clear()
+    pa.pet.play_action("eat", announce=False)
+    assert calls == [], "muted pet must stay silent"
+
+    pa.pet._last_sound_at = -999.0
+    pa._set_sound_enabled(True)
+    assert pa.pet.sound_enabled is True
+    assert calls and calls[-1] == ("tap", True), "unmuting gives an audible cue"
+    menu = pa._build_pet_menu()
+    by_text = {action.text(): action for action in menu.actions() if not action.isSeparator()}
+    assert "🔔 短音效" in by_text and by_text["🔔 短音效"].isChecked()
+    calls.clear()
+    pa.pet.set_quiet(True)
+    assert pa.pet.play_cue("notice") is False
+    assert calls == [], "quiet/DND mode silences cues"
+    pa.pet.set_quiet(False)
+
+
+def test_sound_backend_uses_async_winsound(monkeypatch):
+    import sys
+    import types
+
+    from classmate import pet_sound
+
+    played: list[tuple[str, int]] = []
+    fake = types.SimpleNamespace(
+        SND_FILENAME=1,
+        SND_ASYNC=2,
+        SND_NODEFAULT=4,
+        PlaySound=lambda path, flags: played.append((path, flags)),
+    )
+    monkeypatch.setitem(sys.modules, "winsound", fake)
+    monkeypatch.setattr(pet_sound.sys, "platform", "win32")
+    assert pet_sound.play_sound("tap", enabled=True) is True
+    assert played and played[-1][0].endswith("tap.wav")
+    assert played[-1][1] == 7
+    count = len(played)
+    assert pet_sound.play_sound("tap", enabled=False) is False
+    assert pet_sound.play_sound("unknown") is False
+    assert len(played) == count
+
+
+def test_web_dnd_command_and_shared_prefs_stay_in_sync(pa):
+    from classmate import pet_prefs
+    from classmate.desktop_runs import desktop_command_path, write_desktop_command
+
+    cmd_path = desktop_command_path(pa.settings)
+    pet_prefs.update_pet_ui(pa.settings, size=112, pos={"x": 1, "y": 2})
+    updated = pet_prefs.update_pet_ui(pa.settings, dnd=True)
+    assert updated["size"] == 112 and updated["pos"] == {"x": 1, "y": 2}
+    assert pet_prefs.dnd_enabled(pa.settings) is True
+
+    write_desktop_command(pa.settings, "set_dnd", dnd=True)
+    pa._check_command()
+    QApplication.processEvents()
+    assert pa.controller.dnd is True and pa.pet.quiet is True
+    assert pet_prefs.dnd_enabled(pa.settings) is True
+    assert not cmd_path.exists(), "命令处理完后应删除，避免重启重放"
+
+    time.sleep(0.02)
+    write_desktop_command(pa.settings, "set_dnd", dnd=False)
+    pa._check_command()
+    QApplication.processEvents()
+    assert pa.controller.dnd is False and pa.pet.quiet is False
+    assert pet_prefs.dnd_enabled(pa.settings) is False
+    assert not cmd_path.exists()
+
+    # 重启前残留的旧命令不能在启动后重放并覆盖较新的勿扰状态。
+    cmd_path.write_text(
+        json.dumps({"action": "set_dnd", "ts": pa._started_at - 5.0, "dnd": True}),
+        encoding="utf-8",
+    )
+    pa._check_command()
+    QApplication.processEvents()
+    assert pa.controller.dnd is False and pet_prefs.dnd_enabled(pa.settings) is False
+    assert not cmd_path.exists(), "过期命令也应被清理"
+
+
+def test_web_ui_links_dnd_toggle_and_voice_gate():
+    root = Path(__file__).resolve().parents[1]
+    assistant_src = (root / "ui" / "assistant.py").read_text(encoding="utf-8")
+    gate_at = assistant_src.index("pet_prefs.dnd_enabled(settings())")
+    audio_at = assistant_src.index("st.audio_input(")
+    assert gate_at < audio_at, "DND check must bypass audio input before it renders"
+    assert "暂停麦克风录音与语音转写" in assistant_src
+    panels_src = (root / "ui" / "panels.py").read_text(encoding="utf-8")
+    assert "desktop_dnd_toggle" in panels_src
+    assert 'write_desktop_command(cfg, "set_dnd", dnd=new_state)' in panels_src
+    listen_src = (root / "ui" / "listen.py").read_text(encoding="utf-8")
+    assert "勿扰中 · 仅可打字问" in listen_src

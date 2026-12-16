@@ -31,9 +31,15 @@ POSES: tuple[str, ...] = (
     "icecream",
 )
 SPRITE_FILES: dict[str, str] = {pose: f"xiaoye_{pose}.png" for pose in POSES}
-# Extra expression frames that are not standalone poses but participate in
-# keyframe timelines (e.g. the closed-eye blink of the idle loop).
-FRAME_FILES: dict[str, str] = {"idle_blink": "xiaoye_idle_blink.png"}
+# Extra expression / action-beat frames that are not standalone poses but
+# participate in keyframe timelines (idle blink + mid-action frames).
+FRAME_FILES: dict[str, str] = {
+    "idle_blink": "xiaoye_idle_blink.png",
+    "wave_alt": "xiaoye_wave_alt.png",
+    "eat_alt": "xiaoye_eat_alt.png",
+    "sleep_alt": "xiaoye_sleep_alt.png",
+    "jump_alt": "xiaoye_jump_alt.png",
+}
 IMAGE_FILES: dict[str, str] = {**SPRITE_FILES, **FRAME_FILES}
 CANVAS_SIZE = 512
 # Normalised foot anchor shared by every original artwork so squash, stretch
@@ -490,11 +496,14 @@ _ACTION_LIST: tuple[ActionSpec, ...] = (
     _spec("idle", "待机", "idle", 4.0, "breathe", loop=True, menu=False, emoji="🌿",
           keyframes=(Keyframe("idle_blink", 1.55, 1.72, fade=0.07),)),
     _spec("wave", "挥挥手", "wave", 1.5, "wave", effect="sparkles", emoji="👋",
-          lines=("嗨～我在呢", "有问题随时点我呀", "嗨嗨，看到你啦", "今天也一起加油吧", "挥挥～"), in_idle=True, weight=2.0),
+          lines=("嗨～我在呢", "有问题随时点我呀", "嗨嗨，看到你啦", "今天也一起加油吧", "挥挥～"), in_idle=True, weight=2.0,
+          keyframes=(Keyframe("wave_alt", 0.30, 0.88, fade=0.07),)),
     _spec("happy", "开心", "happy", 2.0, "cheer", effect="sparkles", emoji="✨",
-          lines=("太棒啦！", "好开心～", "嘿嘿，被夸啦", "今天状态满分！"), weight=1.0),
+          lines=("太棒啦！", "好开心～", "嘿嘿，被夸啦", "今天状态满分！"), weight=1.0,
+          keyframes=(Keyframe("jump_alt", 0.82, 1.42, fade=0.07),)),
     _spec("jump", "蹦蹦跳跳", "happy", 1.8, "jump", effect="stars", emoji="🐰",
-          lines=("好耶！", "蹦跶一下～", "坐久了要活动活动", "跳一跳，精神好", "嘿咻嘿咻～"), in_idle=True, weight=1.5),
+          lines=("好耶！", "蹦跶一下～", "坐久了要活动活动", "跳一跳，精神好", "嘿咻嘿咻～"), in_idle=True, weight=1.5,
+          keyframes=(Keyframe("jump_alt", 0.30, 0.78, fade=0.07), Keyframe("jump_alt", 1.20, 1.68, fade=0.07))),
     _spec("spin", "转个圈圈", "happy", 1.5, "spin", effect="sparkles", emoji="🌀",
           lines=("转个圈圈～", "看我的！", "小裙子转起来啦", "嗖——"), in_idle=True, weight=1.2),
     _spec("dance", "跳个舞", "dance", 2.4, "dance", effect="notes", emoji="💃",
@@ -510,9 +519,11 @@ _ACTION_LIST: tuple[ActionSpec, ...] = (
     _spec("yawn", "打哈欠", "yawn", 2.4, "yawn", effect="zzz", emoji="🥱",
           lines=("哈欠～有点困了", "困困…", "眼皮打架了", "再坚持一会儿…"), in_idle=True, weight=1.4),
     _spec("sleep", "睡一会儿", "sleep", 4.0, "sleep", effect="zzz", emoji="😴",
-          lines=("眯一小会儿…", "晚安啦～", "充电中，请稍后", "梦里也要学习吗…"), weight=1.0),
+          lines=("眯一小会儿…", "晚安啦～", "充电中，请稍后", "梦里也要学习吗…"), weight=1.0,
+          keyframes=(Keyframe("sleep_alt", 1.25, 2.05, fade=0.09),)),
     _spec("eat", "干饭", "eat", 2.4, "eat", effect="crumbs", emoji="🍚",
-          lines=("干饭时间！", "白米饭最香啦～", "吃饱才有力气学习", "一大口！", "唔姆唔姆～"), in_idle=True, weight=1.0),
+          lines=("干饭时间！", "白米饭最香啦～", "吃饱才有力气学习", "一大口！", "唔姆唔姆～"), in_idle=True, weight=1.0,
+          keyframes=(Keyframe("eat_alt", 0.22, 0.78, fade=0.07),)),
     _spec("icecream", "吃冰激凌", "icecream", 2.4, "icecream", effect="hearts", emoji="🍦",
           lines=("冰激凌最好吃啦！", "甜甜的～", "夏天就要吃冰激凌", "舔一口，嘿嘿", "第二口留给你"), in_idle=True, weight=0.9),
     _spec("read", "看书", "read", 2.8, "read", effect="pages", emoji="📖",
@@ -526,7 +537,8 @@ _ACTION_LIST: tuple[ActionSpec, ...] = (
     _spec("pout", "生气", "pout", 1.8, "pout", effect="anger", emoji="😤",
           lines=("哼，不理你啦！", "别弄乱我头发啦", "再摇我真的生气啦", "哼！", "要道歉才理你"), in_idle=True, weight=0.4),
     _spec("drag", "被拎", "surprised", 1.0, "dangle", menu=False, emoji="🫧"),
-    _spec("bounce", "点一下", "happy", 0.55, "click_bounce", effect="burst", menu=False, emoji="💫"),
+    _spec("bounce", "点一下", "happy", 0.55, "click_bounce", effect="burst", menu=False, emoji="💫",
+          keyframes=(Keyframe("jump_alt", 0.10, 0.32, fade=0.06),)),
 )
 
 ACTIONS: dict[str, ActionSpec] = {spec.key: spec for spec in _ACTION_LIST}
@@ -586,8 +598,22 @@ def is_reactive_state(state: str) -> bool:
     return str(state or "") in _REACTIVE_STATES
 
 
-def choose_idle_action(rng: random.Random, *, exclude: str | None = None) -> str:
-    candidates = [ACTIONS[key] for key in IDLE_ACTION_KEYS if key != exclude]
+def choose_idle_action(
+    rng: random.Random,
+    *,
+    exclude: str | None = None,
+    allowed: set[str] | None = None,
+) -> str:
+    keys = [
+        key
+        for key in IDLE_ACTION_KEYS
+        if key != exclude and (allowed is None or key in allowed)
+    ]
+    if not keys and allowed is not None:
+        keys = [key for key in IDLE_ACTION_KEYS if key in allowed]
+    if not keys:
+        keys = [key for key in IDLE_ACTION_KEYS if key != exclude] or list(IDLE_ACTION_KEYS)
+    candidates = [ACTIONS[key] for key in keys]
     weights = [max(0.01, spec.weight) for spec in candidates]
     picked = rng.choices(candidates, weights=weights, k=1)[0]
     return picked.key

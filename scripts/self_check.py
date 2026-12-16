@@ -149,10 +149,9 @@ def check_pet_assets(rep: Report) -> None:
 
         for _pose, filename in SPRITE_FILES.items():
             _check_sprite(filename)
-        assert len(hashes) == len(POSES), "存在重复/一样的立绘素材"
-        assert "idle_blink" in FRAME_FILES, "缺少眨眼关键帧"
-        _check_sprite(FRAME_FILES["idle_blink"])
-        assert len(hashes) == len(POSES) + 1, "眨眼帧与立绘重复"
+        for _frame, filename in FRAME_FILES.items():
+            _check_sprite(filename)
+        assert len(hashes) == len(POSES) + len(FRAME_FILES), "关键帧与立绘重复"
         manifest_path = ROOT / "assets" / "pet" / "manifest.json"
         assert manifest_path.exists(), "缺少动作清单 manifest.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -161,9 +160,24 @@ def check_pet_assets(rep: Report) -> None:
         anchor = canvas.get("anchor") or {}
         assert abs(float(anchor.get("x", 0)) - 0.5) < 1e-6 and abs(float(anchor.get("y", 0)) - 0.955) < 1e-6, "manifest 脚底锚点不对"
         assert set(manifest.get("actions") or {}) == set(ACTIONS), "manifest 动作表与代码不一致"
+        assert set(manifest.get("frames") or {}) == set(FRAME_FILES), "manifest 帧表与代码不一致"
         assert any(kf.get("pose") == "idle_blink" for kf in manifest["actions"]["idle"].get("keyframes") or []), "manifest 未登记眨眼关键帧"
         for filename in (manifest.get("frames") or {}).values():
             assert (manifest_path.parent / filename).exists(), f"manifest 引用了不存在的帧 {filename}"
+        for key in ("wave", "happy", "jump", "bounce", "sleep", "eat"):
+            assert any(kf.pose in FRAME_FILES for kf in ACTIONS[key].keyframes), f"{key} 缺少主动作中间帧"
+        for key, spec in ACTIONS.items():
+            manifest_poses = [kf.get("pose") for kf in manifest["actions"][key].get("keyframes") or []]
+            assert manifest_poses == [kf.pose for kf in spec.keyframes], f"{key} 关键帧与 manifest 不一致"
+            for pose in manifest_poses:
+                assert pose in POSES or pose in FRAME_FILES, f"{key} 引用了未知帧 {pose}"
+        sounds = manifest.get("sounds") or {}
+        from classmate.pet_sound import SOUND_FILES
+        assert sounds == {cue: f"sounds/{filename}" for cue, filename in SOUND_FILES.items()}, "manifest 音效映射与代码不一致"
+        for cue, rel in sounds.items():
+            sound_path = manifest_path.parent / rel
+            assert sound_path.exists() and sound_path.stat().st_size > 1000, f"缺少音效 {rel}"
+            assert sound_path.read_bytes()[:4] == b"RIFF", f"{rel} 不是 WAV"
         assert [px for _label, px in PET_SIZES] == [96, 112, 136, 168], f"桌宠四档尺寸异常：{PET_SIZES}"
         assert len(ACTIONS) >= 21 and len(ALL_MENU_KEYS) >= 17, "动作库数量退回"
         for key in ALL_MENU_KEYS:
@@ -181,9 +195,9 @@ def check_pet_assets(rep: Report) -> None:
         rep.add(
             "桌宠素材与2.5D动作库（17姿/眨眼帧/21动作/四档尺寸/体积光曲线）",
             True,
-            f"{len(POSES)} 张 512px RGBA 各异 + 1 张眨眼关键帧 · manifest 与代码动作一致"
-            f" · 菜单 {len(ALL_MENU_KEYS)} 项分 3 组·每组≥4 台词"
-            f" · {len(ACTIONS)} 套动作带 yaw/pitch/glow 曲线 · 四档 {[px for _l, px in PET_SIZES]}px",
+            f"{len(POSES)} 张 512px RGBA 各异 + {len(FRAME_FILES)} 张动作关键帧 · manifest 与代码动作/关键帧一致"
+            f" · {len(ACTIONS)} 套动作带 yaw/pitch/glow 曲线 · 四档 {[px for _l, px in PET_SIZES]}px · 5 个短音效"
+            f" · 菜单 {len(ALL_MENU_KEYS)} 项分 3 组·每组≥4 台词",
         )
     except Exception as exc:
         rep.add("桌宠素材与2.5D动作库（17姿/眨眼帧/21动作/四档尺寸/体积光曲线）", False, f"{type(exc).__name__}: {exc}")
@@ -210,7 +224,7 @@ def check_pet_companion(rep: Report) -> None:
         for marker in ("def switch_tab", "def refresh_practice", "def _submit_practice", "practiceFinished", "quizFinished", "quiz_tab_btn", "def show_focus_summary"):
             assert marker in card_src, f"问答卡缺少 {marker}"
         app_src = (ROOT / "classmate" / "pet_app.py").read_text(encoding="utf-8")
-        for marker in ("📝 做一题", "🧠 小测一题", "💗 互动小页", "⏱️ 专注陪伴", "🤫 勿扰模式", "🌀 减少动态", "def show_practice", "def show_quiz", "def quick_interact", "def _maybe_review_reminder"):
+        for marker in ("📝 做一题", "🧠 小测一题", "💗 互动小页", "⏱️ 专注陪伴", "🤫 勿扰模式", "🔔 短音效", "🌀 减少动态", "def show_practice", "def show_quiz", "def quick_interact", "def _maybe_review_reminder", "def _set_sound_enabled", 'elif action == "set_dnd"'):
             assert marker in app_src, f"桌宠菜单入口缺少 {marker}"
         controller_src = (ROOT / "classmate" / "pet_controller.py").read_text(encoding="utf-8")
         assert "if not self.dnd" in controller_src and "capture_foreground" in controller_src, "勿扰模式没有拦住前台探测"
@@ -343,6 +357,65 @@ def check_pet_polish(rep: Report) -> None:
             assert summary["today_break_minutes"] == 5.0 and summary["streak_days"] == 2
             assert "今日专注 1 次" in summary_line(summary) and "连续 2 天" in summary_line(summary)
         rep.add(title, True, "眨眼关键帧+无整图镜像+8 段随动+交叉淡入 · 甩出物理落地反弹静止 · 笔记小测确认/不确定门控 · 错题队列与每日一次提醒 · 专注日志今日/连续汇总")
+    except Exception as exc:
+        rep.add(title, False, f"{type(exc).__name__}: {exc}")
+
+
+def check_pet_delight(rep: Report) -> None:
+    """空闲动作导演/冷却、短音效静音、网页端勿扰与语音门控。"""
+    title = "桌宠导演与联动（空闲冷却/短音效静音/网页勿扰与语音门控）"
+    try:
+        import random as _random
+
+        from classmate import pet_prefs, pet_sound
+        from classmate.config import Settings
+        from classmate.desktop_runs import desktop_command_path, write_desktop_command
+        from classmate.pet_animations import ACTIONS, IDLE_ACTION_KEYS, choose_idle_action, compute_pose
+        from classmate.pet_director import IdleDirector
+
+        director = IdleDirector(_random.Random(11), now=50.0, initial_delay=(4.0, 4.0))
+        planned = director.next_at
+        assert director.take(planned, blocked=True) is None and director.next_at == planned
+        assert director.take(planned, busy=True) is None
+        assert director.take(planned, interactive=True) is None
+        assert director.take(planned, reactive=True) is None
+        key = director.take(planned)
+        assert key in IDLE_ACTION_KEYS and director.last_action == key
+        assert director.is_cooling(key, planned)
+        assert key not in director.available(director.next_at)
+        assert choose_idle_action(_random.Random(2), allowed={IDLE_ACTION_KEYS[0]}) == IDLE_ACTION_KEYS[0]
+        for action, alt in (("wave", "wave_alt"), ("eat", "eat_alt"), ("sleep", "sleep_alt"), ("jump", "jump_alt")):
+            kf = next(k for k in ACTIONS[action].keyframes if k.pose == alt)
+            assert compute_pose(action, (kf.start + kf.end) / 2.0).pose == alt, f"{action} 中间帧没接上"
+
+        assert all((pet_sound.SOUND_DIR / fn).is_file() for fn in pet_sound.SOUND_FILES.values())
+        assert pet_sound.cue_for_action("bounce") == "tap" and pet_sound.cue_for_action("eat") == "nom"
+        assert pet_sound.cue_for_action("sleep") == "lullaby" and pet_sound.cue_for_action("sleep") != ""
+        window_src = (ROOT / "classmate" / "pet_window.py").read_text(encoding="utf-8")
+        for marker in ("def play_cue", "def set_sound_enabled", "sound_enabled", "self.quiet", "_audio_platform_ready"):
+            assert marker in window_src, f"桌宠窗口缺少音效门控 {marker}"
+
+        with tempfile.TemporaryDirectory(prefix="cm_check_link_") as tmp:
+            settings = Settings(data_dir=Path(tmp) / "data")
+            pet_prefs.update_pet_ui(settings, size=112, pos={"x": 3, "y": 4})
+            merged = pet_prefs.update_pet_ui(settings, dnd=True)
+            assert merged["size"] == 112 and merged["pos"] == {"x": 3, "y": 4}
+            assert pet_prefs.dnd_enabled(settings) is True
+            write_desktop_command(settings, "set_dnd", dnd=False)
+            cmd = json.loads(desktop_command_path(settings).read_text(encoding="utf-8"))
+            assert cmd["action"] == "set_dnd" and cmd["dnd"] is False
+            pet_prefs.update_pet_ui(settings, dnd=False)
+            assert pet_prefs.dnd_enabled(settings) is False
+
+        assistant_src = (ROOT / "ui" / "assistant.py").read_text(encoding="utf-8")
+        assert "pet_prefs.dnd_enabled(settings())" in assistant_src
+        assert assistant_src.index("pet_prefs.dnd_enabled(settings())") < assistant_src.index("st.audio_input(")
+        assert "st.audio_input(" in assistant_src and "语音转写" in assistant_src
+        panels_src = (ROOT / "ui" / "panels.py").read_text(encoding="utf-8")
+        assert "desktop_dnd_toggle" in panels_src and 'write_desktop_command(cfg, "set_dnd", dnd=new_state)' in panels_src
+        listen_src = (ROOT / "ui" / "listen.py").read_text(encoding="utf-8")
+        assert "勿扰中 · 仅可打字问" in listen_src
+        rep.add(title, True, "IdleDirector 权重/冷却/抢占/安静门控 · 4 张新中间帧接入 6 套动作 · 5 个原创短音效可静音且勿扰静音 · 网页勿扰开关与语音录音/转写门控同步")
     except Exception as exc:
         rep.add(title, False, f"{type(exc).__name__}: {exc}")
 
@@ -990,6 +1063,7 @@ def main() -> int:
     check_pet_assets(rep)
     check_pet_companion(rep)
     check_pet_polish(rep)
+    check_pet_delight(rep)
     check_code_audit(rep)
     check_note_data(rep)
     if not args.no_web:

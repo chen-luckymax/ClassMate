@@ -13,7 +13,7 @@ from typing import Any
 
 import streamlit as st
 
-from classmate import desktop, segment_help, voice_input
+from classmate import desktop, pet_prefs, segment_help, voice_input
 from classmate.llm import LLMError, OpenAICompatibleClient
 from classmate.profile import ProfileStore
 from classmate.prompts import CHAT_SYSTEM
@@ -194,7 +194,9 @@ def render_panel(
             st.session_state[_pending_key(run_id)] = typed.strip()
             st.session_state[f"assistant_t_{run_id}"] = float(playhead)
 
-        if importlib.util.find_spec("faster_whisper") is not None:
+        if pet_prefs.dnd_enabled(settings()):
+            st.caption("🤫 勿扰模式中：网页端暂停麦克风录音与语音转写，打字提问照常可用。可在「设置 → 桌面课伴」关闭勿扰。")
+        elif importlib.util.find_spec("faster_whisper") is not None:
             st.caption("也可以点话筒直接说，说完再点停止，自动转成文字。")
             audio = st.audio_input("语音问课伴", key=f"assistant_voice_{run_id}", label_visibility="collapsed")
             if audio is not None:

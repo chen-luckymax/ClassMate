@@ -430,6 +430,8 @@ def desktop_command_path(settings: Settings) -> Path:
     return settings.data_dir / "desktop_command.json"
 
 
-def write_desktop_command(settings: Settings, action: str = "show") -> None:
+def write_desktop_command(settings: Settings, action: str = "show", **payload: Any) -> None:
     settings.data_dir.mkdir(parents=True, exist_ok=True)
-    atomic_write_json(desktop_command_path(settings), {"action": str(action), "ts": time.time()})
+    command = {"action": str(action), "ts": time.time()}
+    command.update({key: value for key, value in payload.items() if key not in {"action", "ts"}})
+    atomic_write_json(desktop_command_path(settings), command)

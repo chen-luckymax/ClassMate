@@ -32,6 +32,7 @@ from .pet_animations import (
 from .pet_bubble import SpeechBubble
 from .pet_card import AskCard, build_chat_html
 from .pet_controller import PetController
+from .pet_director import INITIAL_IDLE_DELAY, IdleDirector
 from .pet_effects import draw_effects
 from .pet_physics import (
     ThrowBody,
@@ -41,6 +42,13 @@ from .pet_physics import (
     step_throw,
 )
 from .pet_render import ASSET_DIR, SpriteBank, draw_character, load_sprite, shared_bank
+from .pet_sound import cue_for_action, play_sound
+
+
+def _audio_platform_ready() -> bool:
+    """Offscreen test/headless sessions have no audio output to play into."""
+    return QGuiApplication.platformName() != "offscreen"
+
 
 __all__ = [
     "ASSET_DIR",
@@ -102,9 +110,10 @@ class PetWindow(QWidget):
         self._shown_pose = ""
         self._fade_from = ""
         self._fade_start = 0.0
-        self._last_idle_key = ""
         self._rng = random.Random()
-        self._next_idle_at = time.monotonic() + self._rng.uniform(5.0, 8.0)
+        self._director = IdleDirector(self._rng, now=time.monotonic())
+        self.sound_enabled = True
+        self._last_sound_at = -999.0
         self.setWindowTitle("课伴")
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
@@ -133,15 +142,22 @@ class PetWindow(QWidget):
         self._active_key = None
         self.update()
 
+    def _begin_action(self, key: str, now: float) -> None:
+        spec = ACTIONS[key]
+        self._active_key = key
+        self._active_start = now
+        self._active_duration = spec.duration
+
     def play_action(self, key: str, *, announce: bool = True, line: str | None = None) -> bool:
         if key not in ACTIONS or key in {"idle", "drag"}:
             return False
         spec = ACTIONS[key]
         now = time.monotonic()
-        self._active_key = key
-        self._active_start = now
-        self._active_duration = spec.duration
-        self._next_idle_at = now + spec.duration + self._rng.uniform(6.0, 11.0)
+        self._begin_action(key, now)
+        self._director.note_action(key, now)
+        cue = cue_for_action(key)
+        if cue:
+            self.play_cue(cue)
         if announce:
             text = line or pick_line(spec, self._rng) or spec.label
             self.say(text)
@@ -150,10 +166,27 @@ class PetWindow(QWidget):
         return True
 
     def play_random_action(self, *, announce: bool = True) -> str:
-        key = choose_idle_action(self._rng, exclude=self._active_key or self._last_idle_key)
-        self._last_idle_key = key
+        exclude = self._active_key or self._director.last_action
+        key = choose_idle_action(self._rng, exclude=exclude or None)
         self.play_action(key, announce=announce)
         return key
+
+    def set_sound_enabled(self, enabled: bool) -> None:
+        self.sound_enabled = bool(enabled)
+
+    def play_cue(self, cue: str) -> bool:
+        """Short optional cue; silent when muted, in quiet mode, or hidden."""
+        if not cue or not self.sound_enabled or self.quiet or not self.isVisible():
+            return False
+        if not _audio_platform_ready():
+            return False
+        now = time.monotonic()
+        if now - self._last_sound_at < 0.18:
+            return False
+        if not play_sound(cue, enabled=True):
+            return False
+        self._last_sound_at = now
+        return True
 
     def set_bubble_enabled(self, enabled: bool) -> None:
         self.bubble_enabled = bool(enabled)
@@ -180,6 +213,8 @@ class PetWindow(QWidget):
                 self._drag_vx = 0.0
                 self._drag_vy = 0.0
                 self.moved.emit(self.pos())
+        else:
+            self._director.defer(time.monotonic(), INITIAL_IDLE_DELAY)
         self.update()
 
     def set_quiet(self, enabled: bool) -> None:
@@ -192,7 +227,7 @@ class PetWindow(QWidget):
             self._active_key = None
             self.bubble.hide_bubble()
         else:
-            self._next_idle_at = time.monotonic() + self._rng.uniform(5.0, 8.0)
+            self._director.defer(time.monotonic(), INITIAL_IDLE_DELAY)
         self.update()
 
     def is_pinned(self) -> bool:
@@ -292,7 +327,6 @@ class PetWindow(QWidget):
         self._throw = None
         self._drag_vx = 0.0
         self._drag_vy = 0.0
-        self._next_idle_at = time.monotonic() + self._rng.uniform(6.0, 10.0)
         self.moved.emit(self.pos())
         self.play_action("bounce", announce=False)
         if bounces >= 1 and not self.quiet:
@@ -303,23 +337,20 @@ class PetWindow(QWidget):
 
     def _maybe_trigger_idle(self, now: float | None = None) -> str | None:
         moment = time.monotonic() if now is None else float(now)
-        if self._drag_active or self._throw is not None or self._active_key is not None:
+        if self._active_key is not None and moment - self._active_start >= self._active_duration:
+            self._active_key = None
+        key = self._director.take(
+            moment,
+            blocked=self.quiet or self.reduced_motion,
+            busy=self._drag_active or self._throw is not None or self._active_key is not None,
+            interactive=self._state_action != "idle",
+            reactive=self._reactive,
+        )
+        if key is None:
             return None
-        if self.quiet or self.reduced_motion:
-            return None
-        if self._state_action != "idle" or self._reactive:
-            return None
-        if moment < self._next_idle_at:
-            return None
-        key = choose_idle_action(self._rng, exclude=self._last_idle_key)
-        self._last_idle_key = key
-        spec = ACTIONS[key]
-        self._active_key = key
-        self._active_start = moment
-        self._active_duration = spec.duration
-        self._next_idle_at = moment + spec.duration + self._rng.uniform(6.0, 11.0)
+        self._begin_action(key, moment)
         if self._rng.random() < 0.65:
-            line = pick_line(spec, self._rng)
+            line = pick_line(ACTIONS[key], self._rng)
             if line:
                 self.say(line)
         self.actionStarted.emit(key)
@@ -529,7 +560,7 @@ class PetWindow(QWidget):
             self._drag_active = False
             self.setCursor(Qt.OpenHandCursor)
             if was_drag:
-                self._next_idle_at = time.monotonic() + self._rng.uniform(6.0, 10.0)
+                self._director.defer(time.monotonic(), INITIAL_IDLE_DELAY)
                 if flips >= 3:
                     self._drag_vx = 0.0
                     self._drag_vy = 0.0
@@ -578,7 +609,7 @@ class PetWindow(QWidget):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         if not self._timer.isActive():
-            self._next_idle_at = time.monotonic() + self._rng.uniform(5.0, 8.0)
+            self._director.defer(time.monotonic(), INITIAL_IDLE_DELAY)
             self._timer.start()
         self.update()
 

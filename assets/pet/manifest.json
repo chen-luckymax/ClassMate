@@ -54,7 +54,11 @@
     "icecream": "xiaoye_icecream.png"
   },
   "frames": {
-    "idle_blink": "xiaoye_idle_blink.png"
+    "idle_blink": "xiaoye_idle_blink.png",
+    "wave_alt": "xiaoye_wave_alt.png",
+    "eat_alt": "xiaoye_eat_alt.png",
+    "sleep_alt": "xiaoye_sleep_alt.png",
+    "jump_alt": "xiaoye_jump_alt.png"
   },
   "menu_groups": [
     {
@@ -130,7 +134,14 @@
         "今天也一起加油吧",
         "挥挥～"
       ],
-      "keyframes": []
+      "keyframes": [
+        {
+          "pose": "wave_alt",
+          "start": 0.3,
+          "end": 0.88,
+          "fade": 0.07
+        }
+      ]
     },
     "happy": {
       "label": "开心",
@@ -149,7 +160,14 @@
         "嘿嘿，被夸啦",
         "今天状态满分！"
       ],
-      "keyframes": []
+      "keyframes": [
+        {
+          "pose": "jump_alt",
+          "start": 0.82,
+          "end": 1.42,
+          "fade": 0.07
+        }
+      ]
     },
     "jump": {
       "label": "蹦蹦跳跳",
@@ -169,7 +187,20 @@
         "跳一跳，精神好",
         "嘿咻嘿咻～"
       ],
-      "keyframes": []
+      "keyframes": [
+        {
+          "pose": "jump_alt",
+          "start": 0.3,
+          "end": 0.78,
+          "fade": 0.07
+        },
+        {
+          "pose": "jump_alt",
+          "start": 1.2,
+          "end": 1.68,
+          "fade": 0.07
+        }
+      ]
     },
     "spin": {
       "label": "转个圈圈",
@@ -324,7 +355,14 @@
         "充电中，请稍后",
         "梦里也要学习吗…"
       ],
-      "keyframes": []
+      "keyframes": [
+        {
+          "pose": "sleep_alt",
+          "start": 1.25,
+          "end": 2.05,
+          "fade": 0.09
+        }
+      ]
     },
     "eat": {
       "label": "干饭",
@@ -344,7 +382,14 @@
         "一大口！",
         "唔姆唔姆～"
       ],
-      "keyframes": []
+      "keyframes": [
+        {
+          "pose": "eat_alt",
+          "start": 0.22,
+          "end": 0.78,
+          "fade": 0.07
+        }
+      ]
     },
     "icecream": {
       "label": "吃冰激凌",
@@ -492,7 +537,21 @@
       "weight": 1.0,
       "emoji": "💫",
       "lines": [],
-      "keyframes": []
+      "keyframes": [
+        {
+          "pose": "jump_alt",
+          "start": 0.1,
+          "end": 0.32,
+          "fade": 0.06
+        }
+      ]
     }
+  },
+  "sounds": {
+    "tap": "sounds/tap.wav",
+    "chime": "sounds/chime.wav",
+    "nom": "sounds/nom.wav",
+    "lullaby": "sounds/lullaby.wav",
+    "notice": "sounds/notice.wav"
   }
 }

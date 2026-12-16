@@ -18,10 +18,11 @@ from .desktop_runs import desktop_command_path, read_desktop_state
 from .pet_animations import ACTIONS, MENU_GROUPS
 from .pet_controller import PetController
 from .pet_journal import record_focus_event, summarize_focus, summary_line
+from .pet_prefs import load_pet_ui, pet_ui_path, save_pet_ui
 from .pet_review import load_review_queue, load_review_state, mark_reminder, pick_daily_reminder
 from .pet_window import ASSET_DIR, PET_SIZES, AskCard, PetWindow
 from .practice_text import result_view
-from .utils import atomic_write_json, read_json
+from .utils import read_json
 
 # One-click care shortcuts: (action key, menu label, spoken line).
 QUICK_INTERACTS: tuple[tuple[str, str, str], ...] = (
@@ -72,10 +73,11 @@ def make_tray_icon() -> QIcon:
 class PetApp:
     def __init__(self, settings: Settings, *, hotkey_spec: str = "ctrl+alt+c", hidden: bool = False) -> None:
         self.settings = settings
+        self._started_at = time.time()
         self.app = QApplication.instance() or QApplication(["classmate-pet"])
         self.app.setQuitOnLastWindowClosed(False)
-        self.ui_path = settings.data_dir / "pet_ui.json"
-        self.ui_state = read_json(self.ui_path, {}) or {}
+        self.ui_path = pet_ui_path(settings)
+        self.ui_state = load_pet_ui(settings)
         self.controller = PetController(settings, hotkey_spec=hotkey_spec)
         self.pet = PetWindow(self.controller, size=self._saved_size())
         self.card = AskCard(self.controller)
@@ -88,6 +90,7 @@ class PetApp:
         self._last_cmd_key: tuple[Any, str] | None = None
         self._closed = False
         self._tray_dnd_action = None
+        self._tray_sound_action = None
         self._focus_started_mono = 0.0
         self._focus_planned = 0
         self._focus_kind = ""
@@ -100,6 +103,7 @@ class PetApp:
         self.pet.set_bubble_enabled(self._saved_flag("bubble", True))
         self.pet.set_pinned(self._saved_flag("pinned", True))
         self.pet.set_reduced_motion(self._saved_flag("reduced_motion", False))
+        self.pet.set_sound_enabled(self._saved_flag("sound", True))
         self._place_pet(self._saved_position())
         if self._saved_flag("dnd", False):
             self.controller.set_dnd(True)
@@ -198,11 +202,12 @@ class PetApp:
             "bubble": bool(self.pet.bubble_enabled),
             "pinned": bool(self.pet.is_pinned()),
             "reduced_motion": bool(self.pet.reduced_motion),
+            "sound": bool(self.pet.sound_enabled),
             "dnd": bool(self.controller.dnd),
         }
         self.ui_state = payload
         try:
-            atomic_write_json(self.ui_path, payload)
+            save_pet_ui(self.settings, payload)
         except Exception:
             pass
 
@@ -262,6 +267,10 @@ class PetApp:
         self._tray_dnd_action.setCheckable(True)
         self._tray_dnd_action.setChecked(bool(self.controller.dnd))
         self._tray_dnd_action.triggered.connect(self.controller.set_dnd)
+        self._tray_sound_action = menu.addAction("🔔 短音效")
+        self._tray_sound_action.setCheckable(True)
+        self._tray_sound_action.setChecked(bool(self.pet.sound_enabled))
+        self._tray_sound_action.triggered.connect(self._set_sound_enabled)
         show_action = menu.addAction("👀 显示小页")
         show_action.triggered.connect(self.show_pet)
         site_action = menu.addAction("🌐 打开网页")
@@ -342,6 +351,7 @@ class PetApp:
     def _on_answer_ready(self, _result: dict[str, Any]) -> None:
         if not self.card.isVisible() and not self.controller.dnd:
             self.pet.say("答好啦，点我看看～", 2400)
+            self.pet.play_cue("notice")
             if self.tray is not None:
                 self.tray.showMessage("课伴", "小页回答好啦，点我看看。", QSystemTrayIcon.Information, 2500)
 
@@ -469,6 +479,10 @@ class PetApp:
         dnd_action.setCheckable(True)
         dnd_action.setChecked(self.controller.dnd)
         dnd_action.triggered.connect(self.controller.set_dnd)
+        sound_action = menu.addAction("🔔 短音效")
+        sound_action.setCheckable(True)
+        sound_action.setChecked(self.pet.sound_enabled)
+        sound_action.triggered.connect(self._set_sound_enabled)
         reduced_action = menu.addAction("🌀 减少动态")
         reduced_action.setCheckable(True)
         reduced_action.setChecked(self.pet.reduced_motion)
@@ -569,6 +583,7 @@ class PetApp:
         self._focus_planned = 0
         if self.controller.dnd:
             return
+        self.pet.play_cue("notice")
         self.pet.play_action("stretch" if kind == "focus" else "happy", announce=False)
         text = "专注完成啦！起来活动一下，喝口水吧～" if kind == "focus" else "休息结束，继续加油～"
         self.pet.say(text, 3200)
@@ -607,6 +622,16 @@ class PetApp:
     def _sync_tray_state(self, *_args) -> None:
         if self._tray_dnd_action is not None:
             self._tray_dnd_action.setChecked(bool(self.controller.dnd))
+        if self._tray_sound_action is not None:
+            self._tray_sound_action.setChecked(bool(self.pet.sound_enabled))
+
+    def _set_sound_enabled(self, enabled: bool) -> None:
+        self.pet.set_sound_enabled(enabled)
+        self._save_ui_state()
+        self._sync_tray_state()
+        if enabled and not self.controller.dnd and not self.controller.focus.active():
+            self.pet.play_cue("tap")
+            self.pet.say("短音效打开啦～", 1500)
 
     def _set_reduced_motion(self, enabled: bool) -> None:
         self.pet.set_reduced_motion(enabled)
@@ -656,15 +681,23 @@ class PetApp:
         if not path.exists():
             return
         try:
+            stat = path.stat()
             cmd = read_json(path, {}) or {}
-            mtime = path.stat().st_mtime
         except Exception:
             return
         if not isinstance(cmd, dict):
             return
+        try:
+            if path.stat().st_mtime_ns == stat.st_mtime_ns:
+                path.unlink()
+        except Exception:
+            pass
         action = str(cmd.get("action") or "")
-        ts = cmd.get("ts") or mtime
-        key = (ts, action)
+        raw_ts = cmd.get("ts")
+        ts = raw_ts if isinstance(raw_ts, (int, float)) else stat.st_mtime
+        if float(ts) < self._started_at:
+            return
+        key = (float(ts), action)
         if key == self._last_cmd_key:
             return
         self._last_cmd_key = key
@@ -677,6 +710,8 @@ class PetApp:
             self.toggle_card()
         elif action == "hide":
             self.hide_card()
+        elif action == "set_dnd":
+            self.controller.set_dnd(bool(cmd.get("dnd")))
         elif action == "quit":
             self.quit()
 
