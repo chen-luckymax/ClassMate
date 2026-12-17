@@ -149,6 +149,34 @@ def test_soak_low_risk_edges(tmp_path):
     assert no_memory["ok"] is False
     assert any("内存采样" in w for w in no_memory["warnings"])
 
+    # 瞬时读失败/缺失不能被当成「截断到 0」：2 -> 缺失 -> 2 应计 0 个新增。
+    missing_logs = [{"path": "desktop.err.log", "exists": False, "readable": False, "size": 0, "mtime": None, "tracebacks": 0}]
+    present_logs = [{"path": "desktop.err.log", "exists": True, "readable": True, "size": 100, "mtime": 100.0, "tracebacks": 2}]
+    transient_log = soak.summarize(
+        [
+            _sample(0, logs=present_logs),
+            _sample(1, logs=missing_logs),
+            _sample(2, logs=present_logs),
+        ],
+        planned_seconds=20.0,
+        initial_tracebacks=2,
+        completed=True,
+        initial_logs={"desktop.err.log": 2},
+    )
+    assert transient_log["new_tracebacks"] == 0 and transient_log["ok"] is True
+    unreadable = soak.summarize(
+        [
+            _sample(0, logs=present_logs),
+            _sample(1, logs=[{"path": "desktop.err.log", "exists": True, "readable": False, "size": 100, "mtime": 100.0, "tracebacks": 0}]),
+            _sample(2, logs=present_logs),
+        ],
+        planned_seconds=20.0,
+        initial_tracebacks=2,
+        completed=True,
+        initial_logs={"desktop.err.log": 2},
+    )
+    assert unreadable["new_tracebacks"] == 0 and unreadable["ok"] is True
+
     # 权限受限或最后一帧瞬时读日志失败时，不能把正常日志误判为缺失。
     transient = soak.summarize(
         [
@@ -168,6 +196,12 @@ def test_soak_low_risk_edges(tmp_path):
             assert exc.code == 2
         else:
             raise AssertionError(f"--minutes {bad} 应该被拒绝")
+        try:
+            soak.main(["--minutes", "0.01", "--interval", bad, "--out", str(tmp_path)])
+        except SystemExit as exc:
+            assert exc.code == 2
+        else:
+            raise AssertionError(f"--interval {bad} 应该被拒绝")
 
 
 def test_winproc_process_alive_and_metrics_are_consistent():

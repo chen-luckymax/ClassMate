@@ -121,7 +121,11 @@ def _desktop_flag_toggle(
     notice_key = f"{key}_notice"
     if st.button(disable_label if enabled else enable_label, key=key, use_container_width=True):
         new_state = not enabled
-        pet_prefs.update_pet_ui(cfg, **{field: new_state})
+        try:
+            pet_prefs.update_pet_ui(cfg, **{field: new_state})
+        except TimeoutError:
+            st.error("桌面偏好文件正忙，请稍等一秒再点一次。")
+            return
         if alive:
             desktop.write_desktop_command(cfg, action, **{field: new_state})
             notice = f"已同步给桌面课伴：{name}已{'开启' if new_state else '关闭'}"

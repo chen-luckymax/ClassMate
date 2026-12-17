@@ -78,16 +78,20 @@ def _log_snapshot(paths: tuple[Path, ...] | list[Path]) -> tuple[list[dict[str, 
             stat = None
             exists = False
         count = 0
+        readable = False
         if exists:
             try:
                 text = path.read_text(encoding="utf-8", errors="ignore")
                 count = text.count(TRACEBACK_MARKER)
+                readable = True
             except OSError:
-                exists = False
+                # 文件存在但被短暂占用/杀毒锁住：保留 exists=True，标记不可读，避免被当成截断重置基线。
+                readable = False
         items.append(
             {
                 "path": str(path),
                 "exists": exists,
+                "readable": readable,
                 "size": int(stat.st_size) if stat else 0,
                 "mtime": round(float(stat.st_mtime), 3) if stat else None,
                 "tracebacks": count,
@@ -159,6 +163,9 @@ def summarize(
         new_tracebacks = 0
         for item in samples:
             for entry in item.get("logs") or []:
+                if not entry.get("exists") or entry.get("readable") is False:
+                    # 瞬时缺失/不可读不是截断：保持旧基线，等下次读到再比较。
+                    continue
                 path = str(entry.get("path") or "")
                 current = int(entry.get("tracebacks") or 0)
                 before = max(0, int(previous.get(path, 0)))

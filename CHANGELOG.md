@@ -19,6 +19,7 @@
 - 新增 `tests/test_soak_check.py`（4 项：汇总判定、时长/中断/日志缺失与陈旧门禁、日志截断/Traceback 增量与内存不可用边界、`winproc` 存活与指标）与 `test_reduced_motion_command_round_trip_and_bool_guard`；30 秒冒烟 PASS（桌面内存 70.89→70.95 MB，单核 CPU 均值约 7.0%，网页健康，日志可用且 0 新增 Traceback；冒烟证据在 `artifacts/soak/smoke/`）。
 - 复核残余项补齐：`--log` 使用 `type=Path`；`--minutes/--interval` 拒绝 `nan/inf/<=0`；Traceback 按每个日志的增量统计（日志被截断/轮转后重新出现的异常也会计入）；权限受限拿不到内存时判 `memory_ok=false` 并告警；`summarize` 的 `completed` 默认改为 `False`；`self_check` 抽出 `_wait_panel_window` / `_measure_orb_animation`，`check_desktop` 降到提醒线以下，点击重试前先重读状态避免反向切换。
 - 网页「设置 → 桌面课伴」补齐短音效与减少动态开关（与勿扰共用 `_desktop_flag_toggle`，向桌宠发送 `set_sound` / `set_reduced_motion` 命令并持久化）；`pet_prefs` 跨进程文件锁串行化读改写，`web_voice_enabled()` 抽成可测纯函数替代源码顺序断言；`self_check` 联动检查改为契约级冒烟，去除与 pytest 重复的断言。
+- 复核二轮残余补齐：日志快照增加 `readable` 标记，瞬时缺失/不可读不再被当成截断重置 Traceback 基线；`--interval` 非法值纳入用例；Unix 文件锁与 Windows 一致使用 2 秒非阻塞超时；网页偏好写入遇锁超时给出友好提示；`check_pet_companion` 补 `set_sound` 标记。
 
 > 本轮验证：全量 pytest 463 项通过，`scripts/self_check.py` 13 项 PASS，代码体检 160 文件 / 约 36000 行、死模块 0；桌面进程与 Streamlit 服务重启后实机点击/热键/动画正常。
 
