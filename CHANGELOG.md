@@ -8,7 +8,19 @@
 - 新增纯模块 `classmate/pet_director.py` 统一空闲动作调度：6–11 秒间隔、16–42 秒动作冷却、手动动作记录与抢占、安静/勿扰/专注/拖拽门控；窗口侧移除散落调度字段。
 - 新增 `classmate/pet_sound.py` 与 5 个原创合成短音效（tap / chime / nom / lullaby / notice）；右键与托盘新增「🔔 短音效」开关并持久化到 `pet_ui.json`，静音、勿扰、专注、隐藏或离屏时不播放。
 - 新增共享偏好模块 `classmate/pet_prefs.py`；网页设置页「桌面课伴」增加勿扰开关并向运行中的桌宠发送 `set_dnd` 命令；勿扰期间网页端隐藏麦克风录音入口并暂停语音转写（保留打字提问），旁听页按钮文案同步。
-- 测试新增导演模块 4 项单测与 7 项桌宠打磨测试；全量 pytest 457 项通过；`scripts/self_check.py` 扩为 13 项（新增桌宠导演与联动检查）全部通过。
+- 测试新增导演模块 4 项单测与 9 项桌宠打磨测试；全量 pytest 463 项通过；`scripts/self_check.py` 扩为 13 项（新增桌宠联动契约检查）全部通过。
+
+### 运行稳定工具与复核修复
+
+- 暂缓逐张手工补动作中间帧与小剧场；新增 `docs/pet-animation-pipeline.md` **仅作后期评估备忘（未拍板）**：当前路线仍是 2D 立绘 + 2.5D 渲染 + 关键帧 + 物理手感，不迁 Unity / Three.js / Live2D，也不马上改做预渲染片段；等后期美术细节上来后再评估是否优化动作。
+- 新增 `scripts/soak_check.py`：无第三方依赖，采样桌面进程存活/PID 稳定性/内存/CPU、网页健康，并同时扫描 `start.ps1` 的 `desktop.err.log` / `desktop.out.log` 与 `desktop.log` 中的 Traceback；只有完整跑满计划时长（≥95%）、日志存在且不早于进程启动时间、无新增 Traceback 才判 PASS，输出 `artifacts/soak/latest/report.json` 与 `report.md`。
+- 新增共享纯模块 `classmate/winproc.py`：统一配置 Win32 ctypes 函数原型（避免 64 位 HANDLE 截断），提供进程存活与内存/CPU/启动时间采样；访问受限时回退 `PROCESS_QUERY_LIMITED_INFORMATION` 并记录错误；`runner._pid_alive`、`self_check._process_alive` 与浸泡脚本共用，去掉三处重复实现。
+- 桌面命令处理增加布尔校验（`set_dnd` / `set_reduced_motion` 非布尔 payload 直接忽略）；`self_check.py` 抽出 `_set_desktop_reduced_motion` helper，临时关闭「减少动态」采样后恢复，恢复失败或桌宠先退出时直接写回偏好并记录备注；真实点击开关面板增加一次重试，容忍瞬态焦点丢失。
+- 新增 `tests/test_soak_check.py`（4 项：汇总判定、时长/中断/日志缺失与陈旧门禁、日志截断/Traceback 增量与内存不可用边界、`winproc` 存活与指标）与 `test_reduced_motion_command_round_trip_and_bool_guard`；30 秒冒烟 PASS（桌面内存 70.89→70.95 MB，单核 CPU 均值约 7.0%，网页健康，日志可用且 0 新增 Traceback；冒烟证据在 `artifacts/soak/smoke/`）。
+- 复核残余项补齐：`--log` 使用 `type=Path`；`--minutes/--interval` 拒绝 `nan/inf/<=0`；Traceback 按每个日志的增量统计（日志被截断/轮转后重新出现的异常也会计入）；权限受限拿不到内存时判 `memory_ok=false` 并告警；`summarize` 的 `completed` 默认改为 `False`；`self_check` 抽出 `_wait_panel_window` / `_measure_orb_animation`，`check_desktop` 降到提醒线以下，点击重试前先重读状态避免反向切换。
+- 网页「设置 → 桌面课伴」补齐短音效与减少动态开关（与勿扰共用 `_desktop_flag_toggle`，向桌宠发送 `set_sound` / `set_reduced_motion` 命令并持久化）；`pet_prefs` 跨进程文件锁串行化读改写，`web_voice_enabled()` 抽成可测纯函数替代源码顺序断言；`self_check` 联动检查改为契约级冒烟，去除与 pytest 重复的断言。
+
+> 本轮验证：全量 pytest 463 项通过，`scripts/self_check.py` 13 项 PASS，代码体检 160 文件 / 约 36000 行、死模块 0；桌面进程与 Streamlit 服务重启后实机点击/热键/动画正常。
 
 ### 听课页体验集中修复
 

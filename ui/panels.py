@@ -104,30 +104,78 @@ def maintenance_panel() -> None:
     st.caption("只删候选帧、重抽帧、下载视频、临时片段和旧日志。最近几次运行保留播放和审图痕迹。")
 
 
-def _desktop_dnd_control(alive: bool) -> None:
+def _desktop_flag_toggle(
+    cfg,
+    alive: bool,
+    *,
+    field: str,
+    action: str,
+    key: str,
+    enable_label: str,
+    disable_label: str,
+    name: str,
+    default: bool,
+) -> None:
+    current = pet_prefs.load_pet_ui(cfg).get(field, default)
+    enabled = current if isinstance(current, bool) else default
+    notice_key = f"{key}_notice"
+    if st.button(disable_label if enabled else enable_label, key=key, use_container_width=True):
+        new_state = not enabled
+        pet_prefs.update_pet_ui(cfg, **{field: new_state})
+        if alive:
+            desktop.write_desktop_command(cfg, action, **{field: new_state})
+            notice = f"已同步给桌面课伴：{name}已{'开启' if new_state else '关闭'}"
+        else:
+            notice = "已保存：下次启动桌面课伴时生效"
+        st.session_state[notice_key] = notice
+        st.rerun()
+    notice = st.session_state.pop(notice_key, "")
+    if notice:
+        st.caption(notice)
+
+
+def _desktop_prefs_controls(alive: bool) -> None:
     cfg = settings()
     dnd_on = pet_prefs.dnd_enabled(cfg)
     if dnd_on:
         st.info("🤫 勿扰模式已开启：桌面小页不主动冒泡/随机动作，也不探测前台；网页端暂停麦克风录音与语音转写，仍可打字提问。")
     else:
         st.caption("勿扰模式：桌面小页安静陪伴，网页端也暂停录音与语音转写。")
-    if st.button(
-        "🔔 关闭勿扰模式" if dnd_on else "🤫 开启勿扰模式",
+    _desktop_flag_toggle(
+        cfg,
+        alive,
+        field="dnd",
+        action="set_dnd",
         key="desktop_dnd_toggle",
-        use_container_width=True,
-    ):
-        new_state = not dnd_on
-        pet_prefs.update_pet_ui(cfg, dnd=new_state)
-        if alive:
-            desktop.write_desktop_command(cfg, "set_dnd", dnd=new_state)
-            notice = "已同步给桌面课伴：勿扰已开启" if new_state else "已同步给桌面课伴：勿扰已关闭"
-        else:
-            notice = "已保存：下次启动桌面课伴时生效"
-        st.session_state["desktop_dnd_notice"] = notice
-        st.rerun()
-    notice = st.session_state.pop("desktop_dnd_notice", "")
-    if notice:
-        st.caption(notice)
+        enable_label="🤫 开启勿扰模式",
+        disable_label="🔔 关闭勿扰模式",
+        name="勿扰",
+        default=False,
+    )
+    st.caption("短音效：小页点击、应答、干饭、哄睡和提醒的轻提示音；勿扰或专注时自动静音。")
+    _desktop_flag_toggle(
+        cfg,
+        alive,
+        field="sound",
+        action="set_sound",
+        key="desktop_sound_toggle",
+        enable_label="🔔 开启短音效",
+        disable_label="🔕 关闭短音效",
+        name="短音效",
+        default=True,
+    )
+    st.caption("减少动态：固定姿态、关闭呼吸和随机动作，保留状态、气泡和按钮反馈。")
+    _desktop_flag_toggle(
+        cfg,
+        alive,
+        field="reduced_motion",
+        action="set_reduced_motion",
+        key="desktop_reduced_motion_toggle",
+        enable_label="🌀 开启减少动态",
+        disable_label="▶️ 关闭减少动态",
+        name="减少动态",
+        default=False,
+    )
 
 
 def desktop_assistant_panel() -> None:
@@ -154,7 +202,7 @@ def desktop_assistant_panel() -> None:
             if st.button("停止桌面课伴", use_container_width=True, key="desktop_stop"):
                 runner.stop_desktop_assistant(settings())
                 st.rerun()
-        _desktop_dnd_control(True)
+        _desktop_prefs_controls(True)
         return
     st.caption("桌面会有一个圆形悬浮球：点一下就能问当前看到的这段视频，支持打字和语音；按 Ctrl+Alt+C 也能呼出。")
     if st.button("启动桌面课伴", use_container_width=True, type="primary", key="desktop_start"):
@@ -164,7 +212,7 @@ def desktop_assistant_panel() -> None:
             st.error(f"启动失败：{type(exc).__name__}: {exc}")
         else:
             st.rerun()
-    _desktop_dnd_control(False)
+    _desktop_prefs_controls(False)
     st.caption("如果启动后立刻退出，看 `data/logs/desktop.log`；常见原因是当前 Python 没有 Tkinter。")
 
 

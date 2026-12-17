@@ -48,15 +48,16 @@
 - [x] **空闲动作导演**：新增纯模块 `classmate/pet_director.py`，统一空闲权重调度、动作间 6–11s 间隔、16–42s 冷却、手动抢占与安静/勿扰/专注/拖拽门控；`PetWindow` 移除散落的调度字段
 - [x] **可选短音效与静音开关**：新增 `pet_sound.py` 与 5 个原创合成 WAV（tap / chime / nom / lullaby / notice）；动作与提醒映射音效，右键/托盘可勾选「🔔 短音效」，偏好持久化到 `pet_ui.json`；静音、勿扰、专注、隐藏或离屏时不播放
 - [x] **网页端勿扰联动**：新增共享偏好模块 `pet_prefs.py`；网页「设置 → 桌面课伴」可开启/关闭勿扰并向运行中的桌宠发送 `set_dnd` 命令；勿扰期间网页端隐藏麦克风录音入口并暂停语音转写（保留打字提问），旁听页按钮文案同步
-- [x] 自动验收与文档收尾：全量 pytest 457 项通过；`scripts/self_check.py` 13 项全部 PASS（新增桌宠导演与联动检查）；真实 Chrome 实测设置页勿扰开关切换与 `desktop_state.json` 同步、勿扰下问答框隐藏录音控件
+- [x] **网页端桌面偏好联动**：设置页可切换勿扰、短音效、减少动态并向桌宠发送 `set_dnd` / `set_sound` / `set_reduced_motion`；`pet_prefs` 用跨进程锁串行化读改写，`web_voice_enabled()` 统一网页录音/转写门控
+- [x] 自动验收与文档收尾：全量 pytest 463 项通过；`scripts/self_check.py` 13 项全部 PASS；真实 Chrome 实测设置页开关切换与 `desktop_state.json` 同步、勿扰下问答框隐藏录音控件
 
-> 本轮证据：全量 pytest 457 项通过；`scripts/self_check.py` 13 项全部 PASS（新增 `check_pet_delight`：导演权重/冷却/抢占/安静门控、4 张新中间帧接入 6 套动作、5 个短音效可静音且勿扰静音、网页勿扰开关与录音/转写门控）；真实 Chrome 端到端验证：设置页点击开启勿扰后 `pet_ui.json.dnd` 与桌面进程 `desktop_state.json.dnd` 均变为 true，点击关闭后恢复 false；勿扰开启时「这一段没懂 · 问课伴」问答框不渲染 `st.audio_input` 并显示暂停提示，关闭后恢复录音入口。
+> 本轮证据：全量 pytest 463 项通过；`scripts/self_check.py` 13 项全部 PASS（`check_pet_delight` 以契约级检查覆盖中间帧登记、音效映射、三项网页偏好命令与语音门控，细粒度单测由 pytest 承担）；真实 Chrome 端到端验证：设置页点击开启勿扰后 `pet_ui.json.dnd` 与桌面进程 `desktop_state.json.dnd` 均变为 true，点击关闭后恢复 false；新增的短音效/减少动态开关也实测点击往返同步到 `pet_ui.json`（测试后已恢复原偏好）；勿扰开启时「这一段没懂 · 问课伴」问答框不渲染 `st.audio_input` 并显示暂停提示，关闭后恢复录音入口。
 
 ## 下一阶段（按优先级）
 
 ### P1 动作质感（续）
 - [x] `assets/pet/manifest.json` 统一登记动作帧序列、时长、循环与授权
-- [x] 首批眨眼关键帧（idle 闭眼帧）与通用关键帧窗口；本轮已为 wave / eat / sleep / jump 各补 1 张原创中间帧并复用到 happy / bounce，后续 P4 继续补更多表情与组合帧
+- [x] 首批眨眼关键帧（idle 闭眼帧）与通用关键帧窗口；本轮已为 wave / eat / sleep / jump 各补 1 张原创中间帧并复用到 happy / bounce；**当前暂停逐张补中间帧**，路线仍是 2.5D 渲染 + 关键帧 + 物理手感，等后期美术细节上来后再评估是否值得优化动作（见 `docs/pet-animation-pipeline.md`，未拍板）
 - [x] 帧间交叉淡入（≤100ms）与脚底锚点对齐；去掉整图镜像（星形发卡与缎带不再左右互换）
 - [x] 保留“减少动态”降级为静态姿态
 
@@ -73,12 +74,19 @@
 - [x] 桌宠勿扰模式期间不探测前台窗口、不截屏、不主动弹气泡/托盘通知；网页端录音/转写已接入勿扰联动：设置页可切换勿扰，勿扰时隐藏录音入口并暂停语音转写
 
 ### P4 长期打磨
-- [ ] 更多帧与小剧场（read → yawn → sleep）
+- [ ] 更多帧与小剧场（read → yawn → sleep）——暂缓：当前不继续手工逐张补立绘，也不改动作路线；等后期美术精修时再评估
 - [x] 可选短音效与静音开关（5 个原创短音效、右键/托盘开关与持久化，勿扰/专注/隐藏时静音）
 - [ ] 1 小时浸泡测试、真实用户试用与性能报告
+
+### 当前：运行稳定与性能
+- [x] 后期动作优化备忘（未拍板）：`docs/pet-animation-pipeline.md` 记录大肥鱼式预渲染与原 2.5D 路线的差异，明确当前不改路线、等美术细节上来后再评估
+- [x] `scripts/soak_check.py` 浸泡与性能采样工具：跟踪桌面进程存活/重启、内存、CPU、网页健康、日志 Traceback，输出 JSON + Markdown 报告
+- [x] 新增 `tests/test_soak_check.py` 覆盖汇总判定；30 秒冒烟 PASS（桌面内存 70.89→70.95 MB，网页健康，日志可用且 0 新增 Traceback）
+- [ ] 真实 1 小时浸泡与用户试用（使用电脑时运行 `.\.venv\Scripts\python.exe scripts\soak_check.py --minutes 60`，报告落在 `artifacts/soak/latest/`）
 
 ## 明确不做
 
 - 不搬运大肥鱼等竞品素材；小页坚持原创形象
 - 不切 Unity / Three.js / Live2D；主流大肥鱼桌宠的质感来自预渲染片段 + 物理手感，而不是实时 3D
+- 当前也不改做预渲染动画片段；等后期美术细节上来后再评估是否优化（见 `docs/pet-animation-pipeline.md`，未拍板）
 - 不做双击摸头（会让单击开卡延迟约 250ms）

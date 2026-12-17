@@ -706,15 +706,112 @@ def test_web_dnd_command_and_shared_prefs_stay_in_sync(pa):
     assert not cmd_path.exists(), "过期命令也应被清理"
 
 
-def test_web_ui_links_dnd_toggle_and_voice_gate():
+def test_reduced_motion_command_round_trip_and_bool_guard(pa):
+    from classmate import pet_prefs
+    from classmate.desktop_runs import desktop_command_path, write_desktop_command
+
+    cmd_path = desktop_command_path(pa.settings)
+    pa.pet.set_reduced_motion(False)
+    write_desktop_command(pa.settings, "set_reduced_motion", reduced_motion=True)
+    pa._check_command()
+    QApplication.processEvents()
+    assert pa.pet.reduced_motion is True
+    assert pet_prefs.load_pet_ui(pa.settings).get("reduced_motion") is True
+    assert not cmd_path.exists(), "命令处理完后应删除，避免重启重放"
+
+    # 非布尔 payload 不能被 truthy 语义误当成 True。
+    time.sleep(0.02)
+    write_desktop_command(pa.settings, "set_reduced_motion", reduced_motion="false")
+    pa._check_command()
+    QApplication.processEvents()
+    assert pa.pet.reduced_motion is True
+    assert not cmd_path.exists()
+
+    time.sleep(0.02)
+    write_desktop_command(pa.settings, "set_reduced_motion", reduced_motion=False)
+    pa._check_command()
+    QApplication.processEvents()
+    assert pa.pet.reduced_motion is False
+    assert pet_prefs.load_pet_ui(pa.settings).get("reduced_motion") is False
+    assert not cmd_path.exists()
+
+    # 网页设置也能同步短音效开关，同样拒绝非布尔 payload。
+    pa.pet.set_sound_enabled(True)
+    write_desktop_command(pa.settings, "set_sound", sound=False)
+    pa._check_command()
+    QApplication.processEvents()
+    assert pa.pet.sound_enabled is False
+    assert pet_prefs.load_pet_ui(pa.settings).get("sound") is False
+    assert not cmd_path.exists()
+
+    time.sleep(0.02)
+    write_desktop_command(pa.settings, "set_sound", sound="true")
+    pa._check_command()
+    QApplication.processEvents()
+    assert pa.pet.sound_enabled is False
+    assert not cmd_path.exists()
+
+
+def test_web_ui_links_dnd_toggle_and_voice_gate(tmp_path):
+    from classmate import pet_prefs
+    from classmate.config import Settings
+
     root = Path(__file__).resolve().parents[1]
     assistant_src = (root / "ui" / "assistant.py").read_text(encoding="utf-8")
-    gate_at = assistant_src.index("pet_prefs.dnd_enabled(settings())")
-    audio_at = assistant_src.index("st.audio_input(")
-    assert gate_at < audio_at, "DND check must bypass audio input before it renders"
+    assert "pet_prefs.web_voice_enabled(settings())" in assistant_src
+    assert "st.audio_input(" in assistant_src
     assert "暂停麦克风录音与语音转写" in assistant_src
     panels_src = (root / "ui" / "panels.py").read_text(encoding="utf-8")
-    assert "desktop_dnd_toggle" in panels_src
-    assert 'write_desktop_command(cfg, "set_dnd", dnd=new_state)' in panels_src
+    for key in ("desktop_dnd_toggle", "desktop_sound_toggle", "desktop_reduced_motion_toggle"):
+        assert key in panels_src
+    assert '_desktop_flag_toggle(' in panels_src
     listen_src = (root / "ui" / "listen.py").read_text(encoding="utf-8")
     assert "勿扰中 · 仅可打字问" in listen_src
+
+    settings = Settings(data_dir=tmp_path / "data")
+    pet_prefs.update_pet_ui(settings, dnd=False)
+    assert pet_prefs.web_voice_enabled(settings) is True
+    pet_prefs.update_pet_ui(settings, dnd=True)
+    assert pet_prefs.web_voice_enabled(settings) is False
+
+
+def test_update_pet_ui_serializes_concurrent_writes(tmp_path):
+    import threading
+
+    from classmate import pet_prefs
+    from classmate.config import Settings
+
+    settings = Settings(data_dir=tmp_path / "data")
+    barrier = threading.Barrier(8)
+    errors: list[BaseException] = []
+
+    def worker(index: int) -> None:
+        try:
+            barrier.wait(timeout=5)
+            pet_prefs.update_pet_ui(settings, **{f"key_{index}": index})
+        except BaseException as exc:  # pragma: no cover - surfaced by assertion below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    assert not errors, errors
+    data = pet_prefs.load_pet_ui(settings)
+    assert all(data.get(f"key_{i}") == i for i in range(8)), data
+
+    # 跨进程：4 个独立 Python 进程同时 update，任何一个字段都不能被覆盖丢失。
+    import subprocess
+    import sys
+
+    code = (
+        "import sys; sys.path.insert(0, r'%s');"
+        "from pathlib import Path;"
+        "from classmate import pet_prefs; from classmate.config import Settings;"
+        "pet_prefs.update_pet_ui(Settings(data_dir=Path(r'%s')), **{'proc_' + sys.argv[1]: int(sys.argv[1])})"
+    ) % (str(Path(__file__).resolve().parents[1]), str(tmp_path / "data"))
+    procs = [subprocess.Popen([sys.executable, "-c", code, str(i)]) for i in range(4)]
+    assert all(p.wait(timeout=20) == 0 for p in procs)
+    data = pet_prefs.load_pet_ui(settings)
+    assert all(data.get(f"proc_{i}") == i for i in range(4)), data

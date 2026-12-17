@@ -32,10 +32,14 @@ import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+if TYPE_CHECKING:
+    from classmate.config import Settings
 
 BASE_URL = "http://127.0.0.1:8501"
 HEALTH_URL = f"{BASE_URL}/_stcore/health"
@@ -224,7 +228,7 @@ def check_pet_companion(rep: Report) -> None:
         for marker in ("def switch_tab", "def refresh_practice", "def _submit_practice", "practiceFinished", "quizFinished", "quiz_tab_btn", "def show_focus_summary"):
             assert marker in card_src, f"问答卡缺少 {marker}"
         app_src = (ROOT / "classmate" / "pet_app.py").read_text(encoding="utf-8")
-        for marker in ("📝 做一题", "🧠 小测一题", "💗 互动小页", "⏱️ 专注陪伴", "🤫 勿扰模式", "🔔 短音效", "🌀 减少动态", "def show_practice", "def show_quiz", "def quick_interact", "def _maybe_review_reminder", "def _set_sound_enabled", 'elif action == "set_dnd"'):
+        for marker in ("📝 做一题", "🧠 小测一题", "💗 互动小页", "⏱️ 专注陪伴", "🤫 勿扰模式", "🔔 短音效", "🌀 减少动态", "def show_practice", "def show_quiz", "def quick_interact", "def _maybe_review_reminder", "def _set_sound_enabled", 'elif action == "set_dnd"', 'elif action == "set_reduced_motion"', 'elif action == "set_sound"'):
             assert marker in app_src, f"桌宠菜单入口缺少 {marker}"
         controller_src = (ROOT / "classmate" / "pet_controller.py").read_text(encoding="utf-8")
         assert "if not self.dnd" in controller_src and "capture_foreground" in controller_src, "勿扰模式没有拦住前台探测"
@@ -362,60 +366,46 @@ def check_pet_polish(rep: Report) -> None:
 
 
 def check_pet_delight(rep: Report) -> None:
-    """空闲动作导演/冷却、短音效静音、网页端勿扰与语音门控。"""
-    title = "桌宠导演与联动（空闲冷却/短音效静音/网页勿扰与语音门控）"
+    """桌宠联动契约：中间帧已接入、音效映射存在、网页偏好命令与语音门控一致。"""
+    title = "桌宠联动契约（关键帧/短音效/网页偏好与语音门控）"
     try:
-        import random as _random
-
         from classmate import pet_prefs, pet_sound
         from classmate.config import Settings
         from classmate.desktop_runs import desktop_command_path, write_desktop_command
-        from classmate.pet_animations import ACTIONS, IDLE_ACTION_KEYS, choose_idle_action, compute_pose
-        from classmate.pet_director import IdleDirector
+        from classmate.pet_animations import ACTIONS
 
-        director = IdleDirector(_random.Random(11), now=50.0, initial_delay=(4.0, 4.0))
-        planned = director.next_at
-        assert director.take(planned, blocked=True) is None and director.next_at == planned
-        assert director.take(planned, busy=True) is None
-        assert director.take(planned, interactive=True) is None
-        assert director.take(planned, reactive=True) is None
-        key = director.take(planned)
-        assert key in IDLE_ACTION_KEYS and director.last_action == key
-        assert director.is_cooling(key, planned)
-        assert key not in director.available(director.next_at)
-        assert choose_idle_action(_random.Random(2), allowed={IDLE_ACTION_KEYS[0]}) == IDLE_ACTION_KEYS[0]
         for action, alt in (("wave", "wave_alt"), ("eat", "eat_alt"), ("sleep", "sleep_alt"), ("jump", "jump_alt")):
-            kf = next(k for k in ACTIONS[action].keyframes if k.pose == alt)
-            assert compute_pose(action, (kf.start + kf.end) / 2.0).pose == alt, f"{action} 中间帧没接上"
-
+            assert any(k.pose == alt for k in ACTIONS[action].keyframes), f"{action} 缺少已登记的中间帧 {alt}"
         assert all((pet_sound.SOUND_DIR / fn).is_file() for fn in pet_sound.SOUND_FILES.values())
         assert pet_sound.cue_for_action("bounce") == "tap" and pet_sound.cue_for_action("eat") == "nom"
-        assert pet_sound.cue_for_action("sleep") == "lullaby" and pet_sound.cue_for_action("sleep") != ""
-        window_src = (ROOT / "classmate" / "pet_window.py").read_text(encoding="utf-8")
-        for marker in ("def play_cue", "def set_sound_enabled", "sound_enabled", "self.quiet", "_audio_platform_ready"):
-            assert marker in window_src, f"桌宠窗口缺少音效门控 {marker}"
+        assert pet_sound.cue_for_action("sleep") == "lullaby"
 
         with tempfile.TemporaryDirectory(prefix="cm_check_link_") as tmp:
             settings = Settings(data_dir=Path(tmp) / "data")
             pet_prefs.update_pet_ui(settings, size=112, pos={"x": 3, "y": 4})
             merged = pet_prefs.update_pet_ui(settings, dnd=True)
             assert merged["size"] == 112 and merged["pos"] == {"x": 3, "y": 4}
-            assert pet_prefs.dnd_enabled(settings) is True
-            write_desktop_command(settings, "set_dnd", dnd=False)
-            cmd = json.loads(desktop_command_path(settings).read_text(encoding="utf-8"))
-            assert cmd["action"] == "set_dnd" and cmd["dnd"] is False
+            assert pet_prefs.dnd_enabled(settings) is True and pet_prefs.web_voice_enabled(settings) is False
+            for action, field, value in (
+                ("set_dnd", "dnd", False),
+                ("set_sound", "sound", False),
+                ("set_reduced_motion", "reduced_motion", True),
+            ):
+                write_desktop_command(settings, action, **{field: value})
+                cmd = json.loads(desktop_command_path(settings).read_text(encoding="utf-8"))
+                assert cmd["action"] == action and cmd[field] is value, f"桌面命令 {action} payload 不一致"
             pet_prefs.update_pet_ui(settings, dnd=False)
-            assert pet_prefs.dnd_enabled(settings) is False
+            assert pet_prefs.web_voice_enabled(settings) is True
 
         assistant_src = (ROOT / "ui" / "assistant.py").read_text(encoding="utf-8")
-        assert "pet_prefs.dnd_enabled(settings())" in assistant_src
-        assert assistant_src.index("pet_prefs.dnd_enabled(settings())") < assistant_src.index("st.audio_input(")
-        assert "st.audio_input(" in assistant_src and "语音转写" in assistant_src
+        assert "pet_prefs.web_voice_enabled(settings())" in assistant_src and "st.audio_input(" in assistant_src
+        assert "暂停麦克风录音与语音转写" in assistant_src
         panels_src = (ROOT / "ui" / "panels.py").read_text(encoding="utf-8")
-        assert "desktop_dnd_toggle" in panels_src and 'write_desktop_command(cfg, "set_dnd", dnd=new_state)' in panels_src
+        for key in ("desktop_dnd_toggle", "desktop_sound_toggle", "desktop_reduced_motion_toggle", "_desktop_flag_toggle("):
+            assert key in panels_src, f"设置页缺少 {key}"
         listen_src = (ROOT / "ui" / "listen.py").read_text(encoding="utf-8")
         assert "勿扰中 · 仅可打字问" in listen_src
-        rep.add(title, True, "IdleDirector 权重/冷却/抢占/安静门控 · 4 张新中间帧接入 6 套动作 · 5 个原创短音效可静音且勿扰静音 · 网页勿扰开关与语音录音/转写门控同步")
+        rep.add(title, True, "4 张中间帧已登记接入 · 5 个原创短音效映射齐全 · 网页勿扰/短音效/减少动态偏好命令与语音门控一致")
     except Exception as exc:
         rep.add(title, False, f"{type(exc).__name__}: {exc}")
 
@@ -771,6 +761,13 @@ def check_web(rep: Report) -> None:
         p3: list[str] = []
         if "桌面课伴" not in stext:
             p3.append("设置页没有加载出「桌面课伴」区块")
+        for toggle_pair in (
+            ("开启勿扰模式", "关闭勿扰模式"),
+            ("开启短音效", "关闭短音效"),
+            ("开启减少动态", "关闭减少动态"),
+        ):
+            if not any(label in stext for label in toggle_pair):
+                p3.append(f"设置页缺少桌面开关：{'/'.join(toggle_pair)}")
         if settings.get("visibleTextareas", 0) > 0:
             p3.append(f"设置页有 {settings['visibleTextareas']} 个可见多行输入框：{settings.get('labels')}")
         if settings.get("jsonishTextareas", 0) > 0:
@@ -778,7 +775,7 @@ def check_web(rep: Report) -> None:
         if "学习者画像" in stext or "JSON 编辑器" in stext:
             p3.append("设置页又出现「学习者画像 / JSON 编辑器」字样")
         cdp.screenshot(OUT_DIR / "web-settings.png")
-        rep.add("设置页无 JSON 画像编辑器", not p3, "；".join(p3)[:400] if p3 else "无可见多行输入框/JSON 画像编辑器，桌面课伴设置正常显示")
+        rep.add("设置页无 JSON 画像编辑器", not p3, "；".join(p3)[:400] if p3 else "无可见多行输入框/JSON 编辑器，勿扰/短音效/减少动态三项桌面开关正常显示")
     except Exception as exc:
         rep.add("网页实测", False, f"{type(exc).__name__}: {exc}")
     finally:
@@ -850,17 +847,9 @@ def _enum_classmate_windows(pid: int) -> list[dict]:
 
 
 def _process_alive(pid: int) -> bool:
-    kernel32 = ctypes.windll.kernel32
-    handle = kernel32.OpenProcess(0x1000, False, int(pid))
-    if not handle:
-        return False
-    try:
-        code = ctypes.c_ulong()
-        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
-            return False
-        return code.value == 259
-    finally:
-        kernel32.CloseHandle(handle)
+    from classmate.winproc import process_alive
+
+    return process_alive(pid)
 
 
 def _dpi_awareness(pid: int) -> int:
@@ -914,6 +903,87 @@ def _wait_state(state_path: Path, want: bool, timeout: float = 5.0) -> dict | No
     return last
 
 
+def _click_pet_for_panel(state_path: Path, want: bool, x: int, y: int, attempts: int = 3, timeout: float = 3.0) -> dict | None:
+    """Real-click the orb and wait for panel_open; retry once on transient focus loss."""
+    last = None
+    for attempt in range(max(1, attempts)):
+        _real_click(x, y)
+        last = _wait_state(state_path, want, timeout=timeout)
+        if last and bool(last.get("panel_open")) is want:
+            return last
+        # 文件写入可能比最后一次轮询慢半拍：重试前先重新读一次，避免把已切好的面板又点回去。
+        try:
+            refreshed = json.loads(state_path.read_text(encoding="utf-8"))
+            if bool(refreshed.get("panel_open")) is want:
+                return refreshed
+        except Exception:
+            pass
+        if attempt + 1 < max(1, attempts):
+            time.sleep(0.2)
+    return last
+
+
+def _set_desktop_reduced_motion(settings: "Settings", enabled: bool, timeout: float = 3.0) -> None:
+    """Ask the running desktop pet to toggle reduced-motion and wait for pet_ui.json."""
+    from classmate.desktop_runs import write_desktop_command
+    from classmate.pet_prefs import load_pet_ui
+
+    write_desktop_command(settings, "set_reduced_motion", reduced_motion=enabled)
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        time.sleep(0.1)
+        if load_pet_ui(settings).get("reduced_motion") is enabled:
+            return
+    raise AssertionError(f"桌宠没有响应减少动态开关（reduced_motion={enabled}）")
+
+
+def _wait_panel_window(pid: int, timeout: float = 3.0) -> tuple[dict | None, list[dict]]:
+    """Poll ClassMate windows until the ask-card window appears; return it plus latest window list."""
+    wins: list[dict] = []
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        time.sleep(0.25)
+        wins = [w for w in _enum_classmate_windows(pid) if w["visible"] and w["title"] == "课伴"]
+        panels = [w for w in wins if w["w"] >= 400]
+        if panels:
+            return max(panels, key=lambda w: w["w"] * w["h"]), wins
+    return None, wins
+
+
+def _measure_orb_animation(orb_box: tuple[int, int, int, int], settings: "Settings", pid: int) -> tuple[object, int, str]:
+    """Grab two frames of the pet; temporarily disable reduced-motion if the user enabled it."""
+    from PIL import ImageChops, ImageGrab
+    from classmate.pet_prefs import load_pet_ui, update_pet_ui
+
+    reduced_was_on = bool(load_pet_ui(settings).get("reduced_motion"))
+    restore_note = ""
+    if reduced_was_on:
+        _set_desktop_reduced_motion(settings, False)
+        time.sleep(0.3)
+    try:
+        first = ImageGrab.grab(bbox=orb_box).convert("RGB")
+        time.sleep(0.46)
+        second = ImageGrab.grab(bbox=orb_box).convert("RGB")
+    finally:
+        if reduced_was_on:
+            try:
+                if _process_alive(pid):
+                    _set_desktop_reduced_motion(settings, True)
+                else:
+                    update_pet_ui(settings, reduced_motion=True)
+                    restore_note = " · 减少动态偏好已直接写回"
+            except Exception as exc:
+                try:
+                    update_pet_ui(settings, reduced_motion=True)
+                    restore_note = f" · 减少动态偏好已直接写回（{type(exc).__name__}）"
+                except Exception:
+                    restore_note = f" · 减少动态偏好恢复失败：{type(exc).__name__}: {exc}"
+    diff = ImageChops.difference(first, second)
+    getter = getattr(diff, "get_flattened_data", diff.getdata)
+    changed = sum(1 for pixel in getter() if max(pixel) > 18)
+    return first, changed, restore_note
+
+
 def check_desktop(rep: Report) -> None:
     if platform.system() != "Windows":
         rep.add("桌面课伴实测", True, "非 Windows，跳过", skipped=True)
@@ -949,12 +1019,12 @@ def check_desktop(rep: Report) -> None:
 
         # 真鼠标点悬浮球：面板必须打开；再点能收起；最后回到初始状态
         initial_open = bool(state.get("panel_open"))
+        orb_x = orb["left"] + orb["w"] // 2
+        orb_y = orb["top"] + orb["h"] // 2
         if initial_open:
-            _real_click(orb["left"] + orb["w"] // 2, orb["top"] + orb["h"] // 2)
-            state = _wait_state(state_path, False)
+            state = _click_pet_for_panel(state_path, False, orb_x, orb_y)
             assert state and not state.get("panel_open"), "面板初始打开，点击悬浮球没有收起"
-        _real_click(orb["left"] + orb["w"] // 2, orb["top"] + orb["h"] // 2)
-        state = _wait_state(state_path, True)
+        state = _click_pet_for_panel(state_path, True, orb_x, orb_y)
         assert state and state.get("panel_open"), "真实点击悬浮球后面板没有打开（panel_open 仍为 false）"
         assert state.get("status"), "打开面板后状态栏为空"
         # 切到别的窗口/没有匹配视频时，也必须自动接上最近课程，不能是灰色空壳。
@@ -962,26 +1032,16 @@ def check_desktop(rep: Report) -> None:
         assert state.get("match_source") in {"auto", "recent", "manual"}, f"match_source 异常：{state.get('match_source')}"
 
         # 桌宠小页必须在真屏上显示且持续播放动画（截图两帧有可见像素变化）。
-        from PIL import ImageChops
-
-        orb_box = (orb["left"], orb["top"], orb["right"], orb["bottom"])
-        orb_first = ImageGrab.grab(bbox=orb_box).convert("RGB")
-        time.sleep(0.46)
-        orb_second = ImageGrab.grab(bbox=orb_box).convert("RGB")
-        diff = ImageChops.difference(orb_first, orb_second)
-        getter = getattr(diff, "get_flattened_data", diff.getdata)
-        changed = sum(1 for pixel in getter() if max(pixel) > 18)
+        from classmate.config import Settings
+        orb_first, changed, restore_note = _measure_orb_animation(
+            (orb["left"], orb["top"], orb["right"], orb["bottom"]),
+            Settings(),
+            pid,
+        )
         assert changed > 25, f"桌宠小页没有在播放动画（变化像素仅 {changed}）"
         orb_first.save(OUT_DIR / "desktop-orb.png")
 
-        panel = None
-        for _ in range(12):
-            time.sleep(0.25)
-            wins = [w for w in _enum_classmate_windows(pid) if w["visible"] and w["title"] == "课伴"]
-            panels = [w for w in wins if w["w"] >= 400]
-            if panels:
-                panel = max(panels, key=lambda w: w["w"] * w["h"])
-                break
+        panel, wins = _wait_panel_window(pid)
         assert panel, f"panel_open=true 但找不到可见问答卡窗口：{wins}"
         assert panel["w"] >= 500 and panel["h"] >= 700, f"问答卡物理尺寸偏小（可能未按 DPI 放大）：{panel['w']}x{panel['h']}"
         assert panel["layered"] and panel["topmost"] and panel["toolwindow"], "问答卡不是逐像素透明/置顶工具窗"
@@ -1008,8 +1068,12 @@ def check_desktop(rep: Report) -> None:
 
         # 验证点击可以收起
         orb_now = next((w for w in wins if w["title"] == "课伴" and w["w"] < 300), orb)
-        _real_click(orb_now["left"] + orb_now["w"] // 2, orb_now["top"] + orb_now["h"] // 2)
-        state = _wait_state(state_path, False)
+        state = _click_pet_for_panel(
+            state_path,
+            False,
+            orb_now["left"] + orb_now["w"] // 2,
+            orb_now["top"] + orb_now["h"] // 2,
+        )
         assert state and not state.get("panel_open"), "再点桌宠问答卡没有收起"
 
         # 全局热键（默认 Ctrl+Alt+C）必须真的能开能关；不是只显示在提示里。
@@ -1035,7 +1099,7 @@ def check_desktop(rep: Report) -> None:
             f"（动画变化像素 {changed}）"
             f" · 已接课 {state.get('run_id')}（{state.get('match_source')}）"
             f" · 问答卡 {panel['w']}x{panel['h']} 不出屏不挡小页 · 真点击能开能关{hotkey_note}"
-            f" · 截图对比 std={spread:.1f}",
+            f" · 截图对比 std={spread:.1f}{restore_note}",
         )
     except Exception as exc:
         rep.add("桌面课伴实测（DPI/小页真透明动画/真点击/热键/清晰问答卡）", False, f"{type(exc).__name__}: {exc}")

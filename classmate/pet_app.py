@@ -711,7 +711,17 @@ class PetApp:
         elif action == "hide":
             self.hide_card()
         elif action == "set_dnd":
-            self.controller.set_dnd(bool(cmd.get("dnd")))
+            value = cmd.get("dnd")
+            if isinstance(value, bool):
+                self.controller.set_dnd(value)
+        elif action == "set_reduced_motion":
+            value = cmd.get("reduced_motion")
+            if isinstance(value, bool):
+                self._set_reduced_motion(value)
+        elif action == "set_sound":
+            value = cmd.get("sound")
+            if isinstance(value, bool):
+                self._set_sound_enabled(value)
         elif action == "quit":
             self.quit()
 

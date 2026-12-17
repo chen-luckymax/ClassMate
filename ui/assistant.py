@@ -194,7 +194,7 @@ def render_panel(
             st.session_state[_pending_key(run_id)] = typed.strip()
             st.session_state[f"assistant_t_{run_id}"] = float(playhead)
 
-        if pet_prefs.dnd_enabled(settings()):
+        if not pet_prefs.web_voice_enabled(settings()):
             st.caption("🤫 勿扰模式中：网页端暂停麦克风录音与语音转写，打字提问照常可用。可在「设置 → 桌面课伴」关闭勿扰。")
         elif importlib.util.find_spec("faster_whisper") is not None:
             st.caption("也可以点话筒直接说，说完再点停止，自动转成文字。")
