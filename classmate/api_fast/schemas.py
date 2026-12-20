@@ -355,6 +355,7 @@ class ExplanationRequest(BaseModel):
     strategy: str = Field(default="", pattern="^(what|why|plain|example)?$")
     source_kind: str = Field(default="", pattern="^(video|code|text|screen)?$")
     history: list[ExplanationHistoryTurn] | None = Field(default=None, max_length=8)
+    image: str = Field(default="", max_length=12_000_000, description="网页圈选裁剪图的 data URL 或 base64；直接交给视觉模型，不做 OCR")
 
 
 class ExplanationEffectiveOut(BaseModel):

@@ -277,6 +277,6 @@ def test_screenshot_focus_card_hides_editor_and_explains_direct_image(qapp, tmp_
     assert card.focus_editor.isHidden()
     assert card.focus_source_block.preview_caption.text().find("原图直接发给小页") >= 0
     assert "不做文字识别" in card.focus_source_block.preview_caption.text()
-    assert "追问这张图" in card.focus_source_block.bottom_note.text()
+    assert card.focus_source_block.bottom_note.text() == "已截图发给小页看图"
     labels = [btn.text() for btn in card._strategy_btns]  # noqa: SLF001
     assert "这张图在讲什么" in labels and "哪里有问题" in labels

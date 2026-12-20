@@ -31,7 +31,7 @@ class MicRecorder:
         *,
         samplerate: int = SAMPLE_RATE,
         frames_per_read: int = 1600,
-        silence_seconds: float = 0.85,
+        silence_seconds: float = 1.5,
         min_speech_seconds: float = 0.28,
         max_seconds: float = 35.0,
         noise_floor: float = 0.010,

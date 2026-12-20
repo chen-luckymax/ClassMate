@@ -21,6 +21,7 @@ export interface ExplainRunInput {
   strategy: string;
   sourceKind: string;
   focusContext: FocusContext | null;
+  image?: string;
   history: Array<{ role: "user" | "assistant"; content: string }>;
 }
 
@@ -54,6 +55,7 @@ export async function runExplanation(
         strategy: input.strategy,
         source_kind: input.sourceKind,
         history: input.history,
+        image: input.image,
         use_model: true,
       },
       {

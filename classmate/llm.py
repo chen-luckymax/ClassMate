@@ -181,6 +181,101 @@ class OpenAICompatibleClient:
         except ValueError as exc:
             raise LLMError(f"模型没有返回可解析 JSON：{truncate_text(text, 700)}") from exc
 
+    def chat_stream(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        model: str | None = None,
+        max_tokens: int = 2500,
+        temperature: float = 0.2,
+        timeout: float | None = None,
+        retries: int = 0,
+    ):
+        """Yield provider delta text as it arrives (OpenAI-compatible SSE).
+
+        Retries only happen before the first delta is yielded; once the caller
+        has seen partial text we cannot transparently replay without duplicating
+        it, so a mid-stream error is raised as ``LLMError`` for the caller to
+        replace with its fallback.
+        """
+        if not self.available():
+            raise LLMError("LLM 未配置：请设置 CLASSMATE_LLM_BASE_URL 与 CLASSMATE_LLM_API_KEY（视觉模型可另配 CLASSMATE_VISION_BASE_URL / CLASSMATE_VISION_API_KEY）")
+        payload: dict[str, Any] = {
+            "model": model or self.settings.text_model or "auto",
+            "messages": messages,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "stream": True,
+        }
+        if self.settings.disable_thinking:
+            payload["thinking"] = {"type": "disabled"}
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream",
+        }
+        last_error: Exception | None = None
+        for attempt in range(retries + 1):
+            started = time.monotonic()
+            yielded = False
+            try:
+                with self._client.stream(
+                    "POST",
+                    self._endpoint(),
+                    headers=headers,
+                    json=payload,
+                    timeout=timeout or self.settings.request_timeout,
+                ) as response:
+                    if response.status_code >= 400:
+                        response.read()
+                        body = response.text[:500]
+                        if response.status_code == 429:
+                            last_error = LLMError(f"LLM HTTP 429: {body}")
+                            if attempt < retries:
+                                time.sleep(_retry_after_seconds(response))
+                                continue
+                            break
+                        raise LLMError(f"LLM HTTP {response.status_code}: {body}")
+                    usage: Any = None
+                    for raw_line in response.iter_lines():
+                        line = raw_line.strip() if isinstance(raw_line, str) else str(raw_line).strip()
+                        if not line or not line.startswith("data:"):
+                            continue
+                        data = line[5:].strip()
+                        if not data:
+                            continue
+                        if data == "[DONE]":
+                            break
+                        try:
+                            obj = json.loads(data)
+                        except ValueError:
+                            continue
+                        if isinstance(obj, dict) and obj.get("usage"):
+                            usage = obj.get("usage")
+                        choices = obj.get("choices") if isinstance(obj, dict) else None
+                        if not choices:
+                            continue
+                        delta = choices[0].get("delta") if isinstance(choices[0], dict) else None
+                        piece = delta.get("content") if isinstance(delta, dict) else None
+                        if isinstance(piece, str) and piece:
+                            yielded = True
+                            yield piece
+                    self._record_usage(usage, seconds=time.monotonic() - started)
+                    return
+            except (httpx.HTTPError, ValueError, LLMError) as exc:
+                if "thinking" in payload and "thinking" in str(exc).lower():
+                    payload.pop("thinking", None)
+                    if not yielded:
+                        continue
+                last_error = exc
+                if yielded:
+                    raise LLMError(str(exc)) from exc
+                if attempt < retries:
+                    time.sleep(0.8 * (2**attempt))
+                    continue
+                break
+        raise LLMError(str(last_error) if last_error else "LLM 流式请求失败")
+
 
 # -- shared pooled client ----------------------------------------------------
 #

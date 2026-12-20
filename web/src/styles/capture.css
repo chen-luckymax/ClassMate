@@ -91,6 +91,27 @@
   pointer-events: none;
 }
 
+.capture-question {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--surface-2);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.msg-shot {
+  display: block;
+  max-width: 220px;
+  max-height: 150px;
+  margin: 4px 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: #fff;
+  object-fit: contain;
+}
+
 .capture-actions {
   display: flex;
   flex-wrap: wrap;

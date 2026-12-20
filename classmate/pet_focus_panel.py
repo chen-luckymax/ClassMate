@@ -20,7 +20,8 @@ PREVIEW_MAX_HEIGHT = 84
 PREVIEW_CAPTION = "来自截图 · 识别到的文字"
 IMAGE_PREVIEW_CAPTION = "来自截图 · 原图直接发给小页（不做文字识别）"
 BOTTOM_NOTE = "确认后放进对话框，再输入哪里不懂"
-IMAGE_BOTTOM_NOTE = "已经发给小页看图；也可以直接追问这张图，小页会一直看着它"
+TEXT_BOTTOM_NOTE = "只识别文字、不发截图；可直接改字再点下面按钮问"
+IMAGE_BOTTOM_NOTE = "已截图发给小页看图"
 
 
 class FocusSourceBlock(QWidget):
@@ -81,10 +82,19 @@ class FocusSourceBlock(QWidget):
         """Refresh the block from the controller's pending-focus payload."""
         pending = pending or {}
         image_only = bool(pending.get("image_only"))
+        source_kind = str(pending.get("source_kind") or "")
+        text_pick = source_kind in {"text", "area_text"}
         self._apply_source_label(pending)
-        self._apply_preview(str(pending.get("preview_path") or ""), image_only=image_only)
+        preview_path = "" if text_pick else str(pending.get("preview_path") or "")
+        self._apply_preview(preview_path, image_only=image_only)
         status = str(pending.get("status") or "ready")
-        self.bottom_note.setText(IMAGE_BOTTOM_NOTE if image_only else BOTTOM_NOTE)
+        if image_only:
+            note = IMAGE_BOTTOM_NOTE
+        elif text_pick:
+            note = TEXT_BOTTOM_NOTE
+        else:
+            note = BOTTOM_NOTE
+        self.bottom_note.setText(note)
         self.bottom_note.setVisible(bool(pending) and status == "ready")
         self._relayout()
 

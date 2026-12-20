@@ -46,6 +46,50 @@ _IMAGE_LINE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
 
 
 class PetFocusMixin:
+    def _find_stream_message(self, run_id: str) -> dict[str, Any] | None:
+        for message in reversed(self._chat(run_id)):
+            if message.get("streaming"):
+                return message
+        return None
+
+    def _replace_stream_message(
+        self,
+        run_id: str,
+        content: str,
+        *,
+        source: str = "",
+        error: bool = False,
+        append_if_missing: bool = True,
+    ) -> None:
+        message = self._find_stream_message(run_id)
+        if message is not None:
+            message["content"] = content
+            message["source"] = source
+            message.pop("streaming", None)
+            if error:
+                message["error"] = True
+            else:
+                message.pop("error", None)
+            return
+        if not append_if_missing:
+            return
+        payload: dict[str, Any] = {"role": "assistant", "content": content, "source": source}
+        if error:
+            payload["error"] = True
+        self._append_chat(run_id, payload)
+
+    def _on_answer_delta(self, run_id: str, text: str) -> None:
+        message = self._find_stream_message(run_id)
+        if message is None:
+            message = {"role": "assistant", "content": text, "source": "", "streaming": True}
+            self._append_chat(run_id, message)
+        else:
+            message["content"] = text
+        if self.run and self.run.get("run_id") == run_id:
+            self.conversationChanged.emit()
+
+    def _on_chat_delta(self, run_id: str, text: str) -> None:
+        self._on_answer_delta(run_id, text)
     """Shared focus-ladder / intent-handler behaviour for the pet controller."""
 
     # -- focus ladder / action confirm ---------------------------------
@@ -194,18 +238,24 @@ class PetFocusMixin:
         self._release_pending_preview()
         token = self._focus_generation
         loading_text = (
-            "划选要读的文字区域，松开后自动识别…"
+            "划选要读的文字区域，松开后只识别文字…"
             if str(kind or "") == "text"
-            else "框好区域后，把截图原图直接发给小页…"
+            else "框选画面，松手直接发图给小页看图（不识字）…"
+        )
+        mode = str(kind or "")
+        source_label = (
+            "来自：划字 · 只识别文字（不发送截图）"
+            if mode == "text"
+            else "来自：截图提问 · 直接发图（自动发送）"
         )
         self.pending_focus = {
             "run_id": str(self.run["run_id"] or "") if self.run else "",
             "status": "loading",
-            "source_kind": str(kind or ""),
+            "source_kind": mode,
             "focus_error": "",
             "loading_text": loading_text,
             "context": {},
-            "source_label": "",
+            "source_label": source_label if mode in {"text", "region"} else "",
             "preview_path": "",
             "image_paths": [],
             "image_only": False,
@@ -232,27 +282,29 @@ class PetFocusMixin:
         snippet = " ".join(str(text or "").split())
         if error or len(snippet) < 2:
             message = str(error or "").strip() or "没看清框里的字，框紧一点再试一次"
-            self._pending_focus_error(message)
+            self._pending_focus_error(message, source_kind=self._pending_source_kind())
             return
         preview_path = self._detach_pending_preview()
         source_kind = self._pending_source_kind()
         if source_kind == "area_text":
-            source_label = "来自：划字 · 拖选区域识别"
+            source_label = "来自：划字 · 拖选区域识别（只出文字）"
         elif source_kind == "screen":
             source_label = "来自：截图 · 识别到的文字"
         else:
             source_label = ""
-        ok = self.present_focus(
-            text,
-            source_kind=source_kind,
-            source_label=source_label,
-            preview_path=preview_path,
-        )
-        if not ok and preview_path:
+        # Text mode must look like text, not a screenshot: no thumbnail is
+        # kept for an OCR crop, and any legacy preview is discarded here.
+        if preview_path:
             try:
                 Path(preview_path).unlink(missing_ok=True)
             except OSError:
                 pass
+        self.present_focus(
+            text,
+            source_kind=source_kind,
+            source_label=source_label,
+            preview_path="",
+        )
 
     def _pending_source_kind(self) -> str:
         """Map the picker mode recorded in pending_focus to a stored source_kind."""
@@ -372,21 +424,34 @@ class PetFocusMixin:
         return True
 
     def ask_image_default(self, image_path: str) -> bool:
-        """Send the screenshot as an image and ask the default open question."""
+        """Send the screenshot straight away and clear the pending panel.
+
+        One-shot by design: once the image is dispatched the preview panel is
+        removed immediately (no persistent thumbnail squeezing the chat), and
+        the temporary crop is deleted after the answer worker finishes.
+        """
         pending = self.pending_focus if isinstance(self.pending_focus, dict) else None
         if not pending or not pending.get("image_only"):
             return False
         ctx = pending.get("context") if isinstance(pending.get("context"), dict) else {}
         from .tutor import DEFAULT_IMAGE_ASK
 
-        return self.ask(
+        started = self.ask(
             DEFAULT_IMAGE_ASK,
             focus_text="",
-            display_text="【截图】请小页看看这张图，分析画面内容和可能的问题",
+            display_text="【截图已发送】请小页看看这张图在讲什么、有没有问题",
             focus_context=ctx,
             source_kind="screen_image",
             images=[str(image_path)],
+            ephemeral_images=True,
         )
+        if not started:
+            return False
+        # Transfer ownership of the temp image to the worker; drop the panel.
+        self._detach_pending_preview()
+        self.pending_focus = None
+        self.focusUiChanged.emit()
+        return True
 
     def auto_focus_current(self) -> bool:
         """Present what the lecture is at the *fresh* playhead, no OCR call.
@@ -873,8 +938,10 @@ class PetFocusMixin:
                 run_id, chat_reply.fallback_chat_reply(question), intent.source_label("chat"), False
             )
             return True
-        # Configured model: answer on a daemon thread and publish back on the
-        # controller thread. Do not set busy or touch voice/recording here.
+        # Publish the user's bubble immediately; the model reply arrives on a
+        # daemon thread. Never set busy or touch voice/recording here.
+        self._set_status("小页正在回你…")
+        self.conversationChanged.emit()
         threading.Thread(
             target=self._chat_reply_worker,
             args=(run_id, question, course_title),
@@ -884,14 +951,25 @@ class PetFocusMixin:
         return True
 
     def _chat_reply_worker(self, run_id: str, question: str, course_title: str) -> None:
-        result = chat_reply.chat_reply(self.settings, question, course_title=course_title)
+        streamed = {"text": "", "at": 0.0}
+
+        def on_delta(piece: str) -> None:
+            streamed["text"] += piece
+            now = time.monotonic()
+            if now - streamed["at"] >= 0.06 or piece.endswith(("\n", "。", "！", "？", "，", ";", "；")):
+                streamed["at"] = now
+                self._chatDeltaArrived.emit(run_id, streamed["text"])
+
+        result = chat_reply.chat_reply(
+            self.settings, question, course_title=course_title, on_delta=on_delta
+        )
         self._chatArrived.emit(run_id, result.reply, result.source, result.from_model)
 
     def _on_chat_answer(self, run_id: str, reply: str, source: str, from_model: bool) -> None:
         self._finish_chat_reply(run_id, reply, source, from_model)
 
     def _finish_chat_reply(self, run_id: str, reply: str, source: str, from_model: bool) -> None:
-        self._append_chat(run_id, {"role": "assistant", "content": reply, "source": source})
+        self._replace_stream_message(run_id, reply, source=source)
         self.last_feedback = None
         self.feedback_recorded = ""
         self._apply_event(["success"], hold_ms=1200)

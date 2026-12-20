@@ -486,7 +486,7 @@ def _walk(base_url: str, hits: list[dict[str, Any]], out_dir: Path) -> dict[str,
         evidence["uncovered"].append("划词选区由脚本按段落注入；未模拟人手拖拽轨迹。")
         evidence["uncovered"].append("网页端无真实播放器实时播放头；playhead 取自当前小节起止。")
         if not capture_confirmed:
-            evidence["uncovered"].append("截图识别未确认落库（OCR 未返回文字）；并存断言仅覆盖划词分块。")
+            evidence["uncovered"].append("截图圈选直发未确认：未捕获到含裁剪图的用户消息。")
     finally:
         if cdp is not None and proc is not None:
             _close_browser(cdp, proc)
@@ -565,14 +565,18 @@ def _check_focus_flow(report: dict[str, Any], failures: list[str]) -> None:
         failures.append(f"服务端截屏未进入框选阶段：stage={shot.get('stage')}")
     if int(shot.get("gdm_calls", 0)) != 0:
         failures.append(f"截图流程调用了 getDisplayMedia {shot.get('gdm_calls')} 次")
+    if not shot.get("selection_required"):
+        failures.append("未拖框圈选时主按钮仍可点击（不得替用户发整页）")
+    if not shot.get("direct_image_sent"):
+        failures.append("圈选后没有把裁剪原图直接发进聊天")
 
     coexist = report["coexist_items"] or []
     coexist_text = "\n".join(item.get("text", "") for item in coexist)
     if report.get("capture_confirmed"):
         if "【划词1】" not in coexist_text:
             failures.append("并存列表缺少划词分块")
-        if "【截图】" not in coexist_text:
-            failures.append("并存列表缺少截图分块")
+        if "【截图】" in coexist_text:
+            failures.append("截图不该再加入待问摘录（应直接发原图）")
 
     merged = report["merged_body"] or {}
     merged_text = str(merged.get("focus_text") or "")
@@ -580,8 +584,8 @@ def _check_focus_flow(report: dict[str, Any], failures: list[str]) -> None:
         failures.append(f"合并 focus_text 未按【划词1】…格式：{merged_text!r}")
     if len(merged_text) > 1200:
         failures.append(f"合并 focus_text 超过 1200 字：{len(merged_text)}")
-    if report.get("capture_confirmed") and "【截图】" not in merged_text:
-        failures.append("提交 focus_text 缺少截图分块，截图与划词可能互相覆盖")
+    if report.get("capture_confirmed") and "【截图】" in merged_text:
+        failures.append("截图不应再混入 focus_text（应走 image 原图通道）")
     failures.extend(_check_body_contract(merged, "合并摘录请求体"))
 
     here = report["here_unsure"] or {}

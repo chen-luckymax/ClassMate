@@ -8,9 +8,11 @@ from typing import Any, Callable
 
 from fastapi import FastAPI, Request
 
+from ... import chat_reply
 from ...core import ClassMateError, Database
 from ...learner import LearnerRepository
-from ...tutor import TutorService
+from ...tutor import TutorService, answer_image_data_url
+from ...tutor import intent as tutor_intent
 from ...tutor.focus_flow import normalize_explanation_prefs
 from ..http import (
     PROTECTED_RESPONSES,
@@ -36,8 +38,17 @@ def tutor_for(
     db: Database,
     use_model: bool,
     generator_builder: Callable[[Any], Callable[[str], str] | None],
+    on_delta: Callable[[str], None] | None = None,
 ) -> TutorService:
-    generator = generator_builder(settings) if use_model else None
+    generator = None
+    if use_model:
+        if on_delta is not None:
+            try:
+                generator = generator_builder(settings, on_delta=on_delta)
+            except TypeError:
+                generator = generator_builder(settings)
+        else:
+            generator = generator_builder(settings)
     return TutorService(db, settings=settings, generator=generator)
 
 
@@ -85,18 +96,111 @@ def _history_turns(payload: ExplanationRequest) -> list[dict[str, str]] | None:
     return [turn.model_dump() for turn in payload.history]
 
 
-async def explanation_events(request: Request, tutor: TutorService, db: Database, payload: ExplanationRequest):
+async def _relay_deltas(request: Request, task: "asyncio.Task[Any]", queue: "asyncio.Queue[str]", pieces: list[str]):
+    """Yield delta SSE events as the worker thread pushes text pieces."""
+    while True:
+        if await request.is_disconnected():
+            task.cancel()
+            raise asyncio.CancelledError()
+        if task.done():
+            # Let call_soon_threadsafe callbacks already queued on the loop run.
+            await asyncio.sleep(0)
+            if queue.empty():
+                return
+        try:
+            piece = await asyncio.wait_for(queue.get(), timeout=0.05)
+        except asyncio.TimeoutError:
+            continue
+        if piece:
+            pieces.append(piece)
+            yield sse("delta", {"text": piece})
+
+
+def _is_web_chat(payload: ExplanationRequest) -> bool:
+    """Only bare casual turns (no focus/screenshot/study context) take chat."""
+    if payload.image or payload.focus_text or payload.focus_context:
+        return False
+    if payload.source_kind or payload.concept or payload.level or payload.strategy:
+        return False
+    try:
+        return tutor_intent.classify_intent(
+            payload.question, has_run=bool(payload.media_id), settings=None, allow_llm=False
+        ) == "chat"
+    except Exception:
+        return False
+
+
+def _chat_result(payload: ExplanationRequest, reply: chat_reply.ChatReply) -> dict[str, Any]:
+    return {
+        "id": f"chat_{payload.media_id or 'local'}",
+        "answer": reply.reply,
+        "anchors": [],
+        "citations": [],
+        "concept": "",
+        "grounded": False,
+        "mode": "chat",
+        "degraded": False,
+        "level": payload.level,
+        "strategy": payload.strategy,
+        "source_kind": "chat",
+    }
+
+
+async def explanation_events(
+    request: Request,
+    tutor: TutorService,
+    db: Database,
+    payload: ExplanationRequest,
+    *,
+    settings: Any = None,
+    generator_builder: Callable[..., Any] | None = None,
+):
     # Send a comment immediately so a slow model does not leave the connection
     # silent before headers/first event; comments are ignored by SSE parsers.
     yield ": waiting\n\n"
     if await request.is_disconnected():
         return
-    yield sse("status", {"stage": "thinking", "model": bool(payload.use_model)})
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue[str] = asyncio.Queue()
+
+    def on_delta(piece: str) -> None:
+        if piece:
+            loop.call_soon_threadsafe(queue.put_nowait, piece)
+
+    is_image = bool(payload.image)
+    is_chat = (not is_image) and _is_web_chat(payload)
+    yield sse("status", {"stage": "thinking", "model": bool(payload.use_model or is_image or is_chat)})
     if await request.is_disconnected():
         return
-    try:
-        result = await asyncio.to_thread(
-            tutor.explain,
+    if is_image:
+        if settings is None:
+            yield sse("error", {"code": "internal_error", "message": "缺少运行配置，无法看图"})
+            return
+        coro = asyncio.to_thread(
+            answer_image_data_url,
+            settings,
+            payload.image,
+            payload.question,
+            history=_history_turns(payload),
+            on_delta=on_delta,
+        )
+    elif is_chat:
+        if settings is None:
+            yield sse("error", {"code": "internal_error", "message": "缺少运行配置，无法回复"})
+            return
+        coro = asyncio.to_thread(
+            chat_reply.chat_reply,
+            settings,
+            payload.question,
+            course_title="",
+            on_delta=on_delta,
+        )
+    else:
+        active_tutor = tutor
+        if generator_builder is not None and settings is not None and payload.use_model:
+            active_tutor = tutor_for(settings, db, True, generator_builder, on_delta=on_delta)
+        coro = asyncio.to_thread(
+            active_tutor.explain,
             payload.question,
             media_id=payload.media_id,
             playhead=payload.playhead,
@@ -110,14 +214,31 @@ async def explanation_events(request: Request, tutor: TutorService, db: Database
             strategy=payload.strategy,
             source_kind=payload.source_kind,
         )
+    task = asyncio.create_task(coro)
+    pieces: list[str] = []
+    try:
+        async for event in _relay_deltas(request, task, queue, pieces):
+            yield event
+        raw = await task
+    except asyncio.CancelledError:
+        return
     except ClassMateError as exc:
         yield sse("error", {"code": exc.code, "message": exc.message, "details": exc.details})
         return
-    except Exception:
+    except Exception as exc:
+        if is_image or is_chat:
+            message = str(exc) if str(exc).strip() else "小页暂时没能回复，请稍后再试"
+            yield sse("error", {"code": "vision_error" if is_image else "chat_error", "message": message})
+            return
         LOGGER.exception("explanation stream failed")
         yield sse("error", {"code": "internal_error", "message": "讲解生成失败，请稍后再试"})
         return
-    result = _enrich_explanation(db, result, payload.focus_text)
+    if is_image:
+        result = raw
+    elif is_chat:
+        result = _chat_result(payload, raw)
+    else:
+        result = _enrich_explanation(db, raw, payload.focus_text)
     if await request.is_disconnected():
         return
     yield sse(
@@ -135,10 +256,12 @@ async def explanation_events(request: Request, tutor: TutorService, db: Database
     for anchor in result["anchors"]:
         yield sse("anchor", anchor)
     answer = str(result["answer"] or "")
-    for index in range(0, len(answer), 64):
-        if await request.is_disconnected():
-            return
-        yield sse("delta", {"text": answer[index : index + 64]})
+    if not pieces:
+        # Non-streaming generator/test path keeps the old chunked replay.
+        for index in range(0, len(answer), 64):
+            if await request.is_disconnected():
+                return
+            yield sse("delta", {"text": answer[index : index + 64]})
     if await request.is_disconnected():
         return
     yield sse("done", result)
@@ -232,6 +355,13 @@ def register_tutor_routes(app: FastAPI, resolve_runtime, generator_builder) -> N
         active_settings, active_db, _ = resolve_runtime()
         tutor = tutor_for(active_settings, active_db, payload.use_model, generator_builder)
         return SSEStreamingResponse(
-            explanation_events(request, tutor, active_db, payload),
+            explanation_events(
+                request,
+                tutor,
+                active_db,
+                payload,
+                settings=active_settings,
+                generator_builder=generator_builder,
+            ),
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )

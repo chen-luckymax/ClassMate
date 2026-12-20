@@ -3,7 +3,7 @@ import type { Note, NoteCue } from "../../../shared/api/client";
 import { appendPendingExchange, applyStopped, greetingMessage, type ChatMessage, type LevelAction } from "../services/chat";
 import { buildHistory } from "../services/chatHistory";
 import { runExplanation } from "../services/explainRunner";
-import { resolveAskContext } from "../services/askContext";
+import { resolveAskContext, type AskContext } from "../services/askContext";
 import { DEFAULT_SOURCE_ID, sourceKindFor, type SourceKindId } from "../services/focusPick";
 import { makeFocusActions } from "../services/focusActions";
 import { buildHereFocus } from "../services/hereFocus";
@@ -18,6 +18,8 @@ interface ChatOptions {
 interface AskOptions {
   level?: string; strategy?: string; focusText?: string; concept?: string;
   playhead?: number | null; term?: string; anchor?: ChatMessage | null; bubbleLabel?: string;
+  /** Cropped screenshot chosen by the learner; sent straight to the vision model. */
+  image?: string;
 }
 
 export function useClassroomChat({ runId, note, concept, playhead, activeSection, cues }: ChatOptions) {
@@ -36,9 +38,7 @@ export function useClassroomChat({ runId, note, concept, playhead, activeSection
   const messageId = useRef(0);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const messagesRef = useRef<ChatMessage[]>([]);
-
   useEffect(() => { messagesRef.current = messages; }, [messages]);
-
   useEffect(() => {
     askAbort.current?.abort();
     activePetId.current = null;
@@ -49,24 +49,25 @@ export function useClassroomChat({ runId, note, concept, playhead, activeSection
     setCaptureOpen(false); setExcerpts([]); setPendingTerm("");
     return () => askAbort.current?.abort();
   }, [runId, note]);
-
   useEffect(() => { chatEndRef.current?.scrollIntoView({ block: "end" }); }, [messages]);
 
   const ask = useCallback(
     async (rawQuestion: string, options: AskOptions = {}) => {
-      const question = rawQuestion.trim();
+      const question = rawQuestion.trim() || (options.image ? "看看这块，帮我讲讲这是什么、有没有问题。" : "");
       if (!question || !runId || asking) return;
       setInput(""); setAsking(true);
       messageId.current += 2;
       const petId = messageId.current;
-      const ctx = resolveAskContext(options.anchor ?? null, {
-        focusText, excerpts, concept, playhead, activeSection, term: options.term,
-      });
+      const ctx: AskContext = options.image
+        ? { focusText: "", focusContext: null, playhead: options.playhead ?? playhead, concept: "", term: "", excerpts: [] }
+        : resolveAskContext(options.anchor ?? null, {
+            focusText, excerpts, concept, playhead, activeSection, term: options.term,
+          });
       setMessages((prev) => appendPendingExchange(prev, {
         userId: petId - 1, petId, question, userMeta: "你",
         concept: ctx.concept, focusText: ctx.focusText, focusContext: ctx.focusContext,
         playhead: ctx.playhead, excerpts: ctx.excerpts, term: ctx.term,
-        bubbleLabel: options.bubbleLabel,
+        bubbleLabel: options.image ? undefined : options.bubbleLabel, image: options.image,
       }));
       const history = buildHistory(messagesRef.current);
       const controller = new AbortController();
@@ -75,7 +76,8 @@ export function useClassroomChat({ runId, note, concept, playhead, activeSection
         await runExplanation({
           question, runId, playhead: ctx.playhead, concept: ctx.concept, focusText: ctx.focusText,
           level: options.level ?? level, strategy: options.strategy ?? strategy,
-          sourceKind: sourceKindFor(sourceId), focusContext: ctx.focusContext, history,
+          sourceKind: options.image ? "" : sourceKindFor(sourceId), focusContext: ctx.focusContext,
+          image: options.image, history,
         }, setMessages, petId, controller);
       } finally {
         setAsking(false);
@@ -85,17 +87,13 @@ export function useClassroomChat({ runId, note, concept, playhead, activeSection
     },
     [asking, concept, excerpts, focusText, level, playhead, runId, sourceId, strategy, activeSection],
   );
-
   const anchorOf = () =>
     [...messagesRef.current].reverse().find((item) => item.role === "user" && !item.greeting) ?? null;
   /** Quick follow-up (举个例子/考考我/为什么…) reuses the original anchor. */
   const askFollowUp = useCallback(
-    (question: string, bubbleLabel?: string) => {
-      void ask(question, { anchor: anchorOf(), bubbleLabel });
-    },
+    (question: string, bubbleLabel?: string) => { void ask(question, { anchor: anchorOf(), bubbleLabel }); },
     [ask],
   );
-
   const askLevelAction = useCallback(
     (action: LevelAction) => {
       if (action.key === "enough" || action.key === "miss") return;
@@ -108,7 +106,6 @@ export function useClassroomChat({ runId, note, concept, playhead, activeSection
     },
     [ask],
   );
-
   const askHereUnsure = useCallback(() => {
     const { focus, concept: fallbackConcept } = buildHereFocus(activeSection, cues, playhead, concept);
     if (!focus) return;
@@ -116,18 +113,15 @@ export function useClassroomChat({ runId, note, concept, playhead, activeSection
       focusText: focus, concept: fallbackConcept, bubbleLabel: "这里不懂",
     });
   }, [activeSection, cues, playhead, concept, ask]);
-
   const askTerm = useCallback((term: string) => {
     setPendingTerm(term);
     setInput(`解释一下「${term}」`);
   }, []);
-
   const focus = makeFocusActions(setFocusText, setSourceId, setCaptureOpen, {
     appendExcerpt: (text: string, source) => setExcerpts((prev) => addExcerpt(prev, text, source)),
     removeExcerpt: (id: string) => setExcerpts((prev) => removeExcerpt(prev, id)),
     clearExcerpts: () => setExcerpts(clearExcerpts()),
   });
-
   const stop = useCallback(() => {
     const controller = askAbort.current;
     if (!controller) return;
@@ -136,7 +130,6 @@ export function useClassroomChat({ runId, note, concept, playhead, activeSection
     if (petId != null) setMessages((prev) => applyStopped(prev, petId));
     setAsking(false);
   }, []);
-
   const submit = useCallback(
     (event: FormEvent) => {
       event.preventDefault();
@@ -145,7 +138,13 @@ export function useClassroomChat({ runId, note, concept, playhead, activeSection
     },
     [ask, input, pendingTerm],
   );
-
+  const sendCapture = useCallback(
+    (image: string, question: string) => {
+      setCaptureOpen(false);
+      void ask(question, { image });
+    },
+    [ask],
+  );
   return {
     messages, setMessages, input, setInput, asking, chatEndRef,
     ask, askFollowUp, askLevelAction, askHereUnsure, askTerm, stop, submit,
@@ -154,7 +153,6 @@ export function useClassroomChat({ runId, note, concept, playhead, activeSection
     excerpts, appendExcerpt: focus.appendExcerpt, removeExcerpt: focus.removeExcerpt,
     clearExcerpts: focus.clearExcerpts,
     captureOpen, openCapture: focus.openCapture, closeCapture: focus.closeCapture,
-    confirmCapture: focus.confirmCapture, saveFocusEdit: focus.saveFocusEdit,
-    pendingTerm,
+    sendCapture, saveFocusEdit: focus.saveFocusEdit, pendingTerm,
   };
 }

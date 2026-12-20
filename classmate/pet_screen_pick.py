@@ -20,17 +20,27 @@ class ScreenPickOverlay(QWidget):
     cancelled = Signal()
 
     _HINTS = {
-        "region": "按住鼠标拖一个框，圈住你不懂的那一行或那一段\n松开自动问小页 · Esc 取消",
-        "text": "划选要读的文字区域，松开自动识别\nEsc 取消",
+        "region": "截图提问｜拖框圈住画面，松手直接发图给小页看图\n不识别文字、不留在待问区 · Esc 取消",
+        "text": "划字读取｜拖过一行文字，松手只识别文字\n识别后可改字再问，不发送截图 · Esc 取消",
+    }
+    _TINTS = {
+        "region": QColor(12, 14, 20, 120),
+        "text": QColor(16, 42, 78, 104),
+    }
+    _BORDERS = {
+        "region": "#F2A65A",
+        "text": "#5AA9F2",
     }
 
     def __init__(self, mode: str = "region") -> None:
         super().__init__(None)
         self._mode = str(mode or "region")
+        if self._mode not in self._HINTS:
+            self._mode = "region"
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WA_DeleteOnClose, True)
-        self.setCursor(Qt.CrossCursor)
+        self.setCursor(Qt.IBeamCursor if self._mode == "text" else Qt.CrossCursor)
         self.setFocusPolicy(Qt.StrongFocus)
         self._backing = None
         self._origin = QPoint()
@@ -73,13 +83,13 @@ class ScreenPickOverlay(QWidget):
 
     def paintEvent(self, event) -> None:  # noqa: N802 (Qt API)
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor(12, 14, 20, 120))
+        painter.fillRect(self.rect(), self._TINTS.get(self._mode, self._TINTS["region"]))
         rect = self._selection()
         if self._dragging and rect.width() > 2 and rect.height() > 2:
             painter.setCompositionMode(QPainter.CompositionMode_Clear)
             painter.fillRect(rect, Qt.transparent)
             painter.setCompositionMode(QPainter.CompositionMode_SourceOver)
-            painter.setPen(QPen(QColor("#F2A65A"), 2))
+            painter.setPen(QPen(QColor(self._BORDERS.get(self._mode, self._BORDERS["region"])), 2))
             painter.drawRect(rect)
         if not self._dragging:
             painter.setPen(QColor(255, 248, 236, 235))

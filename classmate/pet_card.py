@@ -739,7 +739,17 @@ class AskCard(PracticePageMixin, QWidget):
             error = status == "error"
             image_only = bool(pending.get("image_only")) and not loading and not error
             content = str(pending.get("content") or "")
-            self.focus_title.setText("你指的是这张截图" if image_only else "你指的是这段（可改）")
+            source_kind = str(pending.get("source_kind") or "")
+            text_pick = source_kind in {"text", "area_text"}
+            if image_only:
+                title = "你指的是这张截图"
+            elif text_pick:
+                title = "正在识别划字…" if loading else (
+                    "划字没认出来，重圈一次" if error else "划字识别到的文字（可改）"
+                )
+            else:
+                title = "你指的是这段（可改）"
+            self.focus_title.setText(title)
             if loading:
                 loading_text = str(pending.get("loading_text") or "").strip() or "正在识别… 请稍等"
                 self.focus_loading_label.setText(loading_text)

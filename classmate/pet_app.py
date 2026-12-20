@@ -338,7 +338,8 @@ class PetApp:
             lambda: self._start_screen_pick(
                 mode=(
                     "text"
-                    if str((self.controller.pending_focus or {}).get("source_kind") or "") == "text"
+                    if str((self.controller.pending_focus or {}).get("source_kind") or "")
+                    in {"text", "area_text"}
                     else "region"
                 )
             )
@@ -573,9 +574,8 @@ class PetApp:
             return
         if pick_kind == "text":
             # "划字读取文字": drag-select a text region, OCR only this mode.
-            if isinstance(pending, dict):
-                pending["preview_path"] = str(path)
-                self.controller.focusUiChanged.emit()
+            # Do NOT show a screenshot thumbnail here: text mode returns an
+            # editable text snippet, never an image preview.
             self.controller._set_status("正在识别划选的文字…")
             self.show_card()
             threading.Thread(
@@ -585,19 +585,21 @@ class PetApp:
                 daemon=True,
             ).start()
             return
-        # "框选屏幕提问": never OCR. Send the original PNG to the vision model;
-        # desktop overlays over the region used to produce interleaved mojibake.
-        if not self.controller.present_focus_image(str(path), token=token):
+        # "框选屏幕提问": never OCR. Send the original PNG straight to the
+        # vision model and drop the pending panel immediately so the image
+        # never blocks the conversation or the input box.
+        started = self.controller.ask_image_default(str(path))
+        if not started:
             try:
                 path.unlink(missing_ok=True)
             except OSError:
                 pass
-            if self._card_before_pick or self.card.isVisible() is False:
+            self.controller.cancel_focus()
+            if self._card_before_pick or not self.card.isVisible():
                 self.show_card()
             return
-        self.controller._set_status("截好了，正在把这张图直接发给小页看图…")
+        self.controller._set_status("截图已发送，小页正在看图…")
         self.show_card()
-        self.controller.ask_image_default(str(path))
 
     def _screen_ocr_worker(self, path: Path, token: int) -> None:
         text, error = "", ""
@@ -607,8 +609,13 @@ class PetApp:
             text, error = ocr_image_file(path)
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"
-        # The preview PNG stays on disk until the pending focus is cancelled,
-        # re-picked or submitted; do not unlink here.
+        finally:
+            # Text mode has no screenshot preview to keep; the temp crop is
+            # only needed for the OCR pass.
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
         # A cancel / re-pick bumps the generation; a late OCR result with a
         # stale token is dropped by the controller instead of repainting.
         self.controller.finish_focus_ocr(text, error, token=token)

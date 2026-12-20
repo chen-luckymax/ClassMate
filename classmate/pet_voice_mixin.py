@@ -102,7 +102,7 @@ class PetVoiceMixin:
         self._apply_event(["wait_user"])
         warmup = self.warmup.snapshot()
         hint = f"语音模型还在准备（{warmup['progress']}%），先录着，好了马上转写…"
-        self._set_status(hint if warmup["status"] == "warming" else "正在听你说… 停顿 0.8 秒会自动发送，也可以再点「停止」。")
+        self._set_status(hint if warmup["status"] == "warming" else "正在听你说… 停顿一会儿会自动发送，也可以再点「停止」；没说完别停太久。")
         self.voiceChanged.emit()
         if callable(getattr(recorder, "should_auto_stop", None)):
             self._voice_timer.start()

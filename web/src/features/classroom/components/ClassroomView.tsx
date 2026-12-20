@@ -119,7 +119,7 @@ export function ClassroomView({ runId, initialPlayhead, onBack, onToast }: Class
         onPickText={(text) => chat.pickFocus(text, "note")}
         onSaveFocus={chat.saveFocusEdit}
         onCloseCapture={chat.closeCapture}
-        onConfirmCapture={chat.confirmCapture}
+        onSendCapture={chat.sendCapture}
       />
       {help ? (
         <TermHelpPopover

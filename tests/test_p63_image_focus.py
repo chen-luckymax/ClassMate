@@ -88,14 +88,14 @@ def test_ask_image_default_and_followup_send_original_image(qapp, tmp_path, monk
     _wait_idle(controller, qapp)
     assert calls and calls[0]["images"] == [str(image)]
     assert calls[0]["source_kind"] == "screen_image"
-    # The pending screenshot stays available for follow-ups.
-    assert controller.pending_focus and controller.pending_focus["image_only"] is True
+    # Screenshot questions are one-shot: after sending, the pending preview is
+    # cleared so it never blocks the chat/input area.
+    assert controller.pending_focus is None
 
     assert controller.ask("图里第三行是什么？") is True
     _wait_idle(controller, qapp)
     assert len(calls) == 2
-    assert calls[1]["images"] == [str(image)]
-    assert calls[1]["focus_context"]["kind"] == "screen"
+    assert not calls[1].get("images")
 
 
 def test_image_strategy_keeps_pending_and_attaches_image(qapp, tmp_path, monkeypatch):

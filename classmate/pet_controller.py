@@ -85,7 +85,8 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
     _warmupResult = Signal(bool, str)
     _keepaliveEvent = Signal(dict)
     _chatArrived = Signal(str, str, str, bool)
-
+    _answerDeltaArrived = Signal(str, str)
+    _chatDeltaArrived = Signal(str, str)
     def __init__(self, settings: Settings, *, hotkey_spec: str = "ctrl+alt+c") -> None:
         super().__init__()
         self.settings = settings
@@ -165,7 +166,8 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
         self._warmupResult.connect(self._on_warmup_result)
         self._keepaliveEvent.connect(self._on_keepalive_event)
         self._chatArrived.connect(self._on_chat_answer)
-
+        self._answerDeltaArrived.connect(self._on_answer_delta)
+        self._chatDeltaArrived.connect(self._on_chat_delta)
     def prewarm_voice(self) -> None:
         """Warm the local voice model at start; state/progress go via voiceWarmupChanged."""
         has_model = (Path(self.settings.data_dir) / "models").is_dir()
@@ -177,20 +179,16 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
             return
         self._warmup_timer.start()
         threading.Thread(target=self._warmup_worker, name="classmate-voice-prewarm", daemon=True).start()
-
     def voice_warmup(self) -> dict[str, Any]:
         """Read-only warm-up snapshot for payloads and the card."""
         return self.warmup.snapshot()
-
     def _warmup_worker(self) -> None:
         from .voice_input import warm_model
 
         ok, reason = run_load(lambda: warm_model(self.settings))
         self._warmupResult.emit(ok, reason)
-
     def _tick_warmup(self) -> None:
         self.voiceWarmupChanged.emit(self.warmup.tick())
-
     def _on_warmup_result(self, ok: bool, reason: str) -> None:
         self._warmup_timer.stop()
         self.voiceWarmupChanged.emit(self.warmup.mark_ready() if ok else self.warmup.mark_failed(reason))
@@ -198,7 +196,6 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
         # retries on the next voice press, which starts the keepalive again.
         if ok:
             self.keepalive.start()
-
     def _on_keepalive_event(self, snapshot: dict[str, Any]) -> None:
         """Map a keepalive probe result onto the warm-up tracker (UI thread)."""
         status = str(snapshot.get("status") or "")
@@ -213,7 +210,6 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
             with self._warmup_lock:
                 self.warmup.begin(has_model=(Path(self.settings.data_dir) / "models").is_dir())
             self.voiceWarmupChanged.emit(self.warmup.snapshot())
-
     def stop_keepalive(self) -> None:
         """Stop the keepalive probe thread on app exit; never leak it."""
         try:
@@ -222,14 +218,12 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
             LOGGER.debug("keepalive stop failed", exc_info=True)
 
     # -- state / helpers ------------------------------------------------
-
     def _set_status(self, text: str) -> None:
         text = str(text or "")
         if text == self.status:
             return
         self.status = text
         self.statusChanged.emit(text)
-
     def _flags(self) -> dict[str, bool]:
         return make_flags(
             busy=self.busy,
@@ -238,7 +232,6 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
             dnd=self.dnd,
             focus=self.focus.active(),
         )
-
     def _set_state(self, state: str, *, hold_ms: int = 0) -> None:
         decision = enter_state(self.pet_state, state, flags=self._flags())
         if not decision.accepted:
@@ -251,7 +244,6 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
             self._state_token += 1
             token = self._state_token
             QTimer.singleShot(hold, lambda value=state, tok=token: self._revert_state(value, tok))
-
     def _revert_state(self, state: str, token: int | None = None) -> None:
         if token is not None and token != self._state_token:
             return
@@ -260,40 +252,32 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
         if not should_revert_to_idle(state, self._flags()):
             return
         self._set_state("idle")
-
     def touch(self) -> None:
         self._last_activity = time.monotonic()
         if self.pet_state == "sleep":
             self._set_state("idle")
-
     def _maybe_rest(self) -> None:
         if not can_sleep(self.pet_state, self._flags()):
             return
         if time.monotonic() - self._last_activity >= 240:
             self._set_state("sleep")
-
     def _apply_event(self, events: list[str], *, hold_ms: int = 0) -> None:
         target = resolve_highest_priority_state(events, flags=self._flags())
         self._set_state(target, hold_ms=hold_ms)
-
     def _note_affect(self, fact: str) -> None:
         self.affect = pet_affect.update(self.affect, fact, now=time.monotonic())
-
     def _chat(self, run_id: str) -> list[dict[str, Any]]:
         return self.conversations.setdefault(run_id, [])
-
     def _append_chat(self, run_id: str, message: dict[str, Any]) -> None:
         history = self._chat(run_id)
         history.append(message)
         overflow = len(history) - MAX_HISTORY_MESSAGES
         if overflow > 0:
             del history[:overflow]
-
     def current_chat(self) -> list[dict[str, Any]]:
         if not self.run:
             return []
         return self._chat(str(self.run["run_id"]))
-
     def _read_watching(self) -> dict[str, Any] | None:
         """Last real-browser watching snapshot; ``None`` when unavailable."""
         try:
@@ -307,11 +291,9 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
     def auto_focus_active(self) -> bool:
         """Whether the passive follow-along session is currently running."""
         return self._auto_focus.active
-
     def auto_focus_enabled(self) -> bool:
         """Toggle persisted preference; True by default."""
         return self._auto_focus.enabled
-
     def set_auto_focus_enabled(self, enabled: bool) -> None:
         """Persist the auto-focus preference and apply it to the tracker."""
         from . import pet_prefs
@@ -322,7 +304,6 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
         if not enabled:
             self._auto_session_start_wall = None
             self._set_status("已关闭自动专注；需要时手动点专注。")
-
     def _matched_run_id(self) -> str:
         """Run id attached to the current foreground/watching signal, if any."""
         if not self.run:
@@ -330,7 +311,6 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
         if self._match_source in {"auto", "recent"} and self._foreground_matched:
             return str(self.run.get("run_id") or "")
         return ""
-
     def _observe_auto_focus(self) -> None:
         """Drive the passive session from the latest watching + foreground signal."""
         watching = self._read_watching()
@@ -351,7 +331,6 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
             if summary is not None:
                 self._set_status(summary.message)
             self.autoFocusChanged.emit()
-
     def _record_auto_session(self, summary: Any) -> None:
         """Write the completed session to the shared study stats.
 
@@ -386,13 +365,11 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
         except Exception as exc:
             LOGGER.debug("auto session stats write failed: %s", exc)
             self._journal_auto_session(seconds, run_ids, started_at, ended_at)
-
     def _open_stats_db(self) -> Any:
         """Open the shared learner DB; kept indirect so the import stays lazy."""
         from .core import Database
 
         return Database.from_settings(self.settings)
-
     def _journal_auto_session(
         self,
         seconds: float,
@@ -422,7 +399,6 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
                 )
         except OSError:
             LOGGER.debug("auto session journal write failed", exc_info=True)
-
     def context_payload(self) -> dict[str, Any]:
         if not self.run:
             watching = self._read_watching()
@@ -496,7 +472,6 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
             "auto_focus_active": self.auto_focus_active,
             "auto_focus_enabled": self.auto_focus_enabled(),
         }
-
     def runs(self) -> list[dict[str, Any]]:
         try:
             return load_runs(self.settings)
@@ -504,7 +479,6 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
             return []
 
     # -- periodic refresh ----------------------------------------------
-
     def refresh(self) -> None:
         # Quiet mode must not probe the foreground window (privacy: no screen /
         # window snooping while the learner is in a meeting or self-study).
@@ -524,7 +498,6 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
         self._maybe_rest()
         self.affect = pet_affect.decay(self.affect, time.monotonic())
         self._write_state()
-
     def _is_own(self, snap: dict[str, Any]) -> bool:
         hwnd = int(snap.get("hwnd") or 0)
         if hwnd and hwnd in self.own_hwnds:
@@ -532,7 +505,6 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
         title = str(snap.get("title") or "")
         process = str(snap.get("process") or "").lower()
         return title.startswith("课伴") and process in {"python.exe", "pythonw.exe"}
-
     def _fallback_recent_if_empty(self) -> None:
         if self.run is not None or self._pending_job is not None:
             return
@@ -542,7 +514,6 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
             self._select_run(fallback, source="recent")
         else:
             self._set_status("还没有课程笔记；点右上角「打开网页」先导入或生成一节课。")
-
     def _apply_foreground(self, snap: dict[str, Any]) -> None:
         if not snap or self._is_own(snap):
             self._fallback_recent_if_empty()
@@ -573,7 +544,6 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
         if fallback:
             self._foreground_matched = False
             self._select_run(fallback, source="recent")
-
     def _note_ingest_error(self, url: str, exc: Exception) -> None:
         """Surface auto-ingest failures as readable status instead of swallowing."""
         LOGGER.warning("auto ingest failed url=%s", url, exc_info=True)
@@ -581,7 +551,6 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
         if url:
             self._ingest_cooldown[url] = time.monotonic() + 60.0
         self._set_status(f"识别新视频失败：{clean}；稍后再试。")
-
     def _start_auto_ingest(self, url: str, title: str, *, manual: bool = False) -> None:
         """Kick off the shared idempotent auto-ingest worker for one URL."""
         self._auto_ingest_url = url
@@ -597,7 +566,6 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
             name="classmate-auto-ingest",
             daemon=True,
         ).start()
-
     def _prompt_auto_ingest(self, url: str, title: str) -> None:
         """Ask the learner to confirm an ingest with real card action buttons."""
         self._ingest_prompt_url = url
@@ -617,7 +585,6 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
         self.focusUiChanged.emit()
         self.conversationChanged.emit()
         self._write_state()
-
     def _maybe_auto_ingest(self, snap: dict[str, Any]) -> None:
         """Auto-attach or ask about a real video page that has no run yet."""
         if self._auto_ingest_active:
@@ -679,7 +646,6 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
         if not allowed:
             return
         self._start_auto_ingest(url, title)
-
     def _auto_ingest_worker(self, url: str) -> None:
         try:
             from .desktop_ingest import submit_auto_ingest, watch_ingest
@@ -689,7 +655,6 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
         except Exception as exc:
             result = {"ok": False, "url": url, "error": f"{type(exc).__name__}: {exc}"}
         self._ingestArrived.emit(result)
-
     def _on_ingest_result(self, payload: dict[str, Any]) -> None:
         self._auto_ingest_active = None
         url = str(payload.get("url") or "")
@@ -704,7 +669,6 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
             return
         self._pending_ingest_run = payload
         self._finish_pending_ingest()
-
     def _finish_pending_ingest(self) -> None:
         payload = self._pending_ingest_run
         if not payload:
@@ -833,6 +797,7 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
         strategy: str = "",
         source_kind: str = "",
         images: list[str] | None = None,
+        ephemeral_images: bool = False,
     ) -> bool:
         self.touch()
         if self.busy:
@@ -904,6 +869,7 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
                 strategy,
                 source_kind,
                 image_paths,
+                ephemeral_images,
             ),
             name="classmate-pet-ask",
             daemon=True,
@@ -1021,11 +987,13 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
         self.focusUiChanged.emit()
         return True
 
-    def _pending_focus_error(self, message: str) -> None:
+    def _pending_focus_error(self, message: str, source_kind: str = "") -> None:
         """Record an OCR failure as a visible pending-focus error state.
 
         An empty/blank OCR result must not be submitted as a question; the card
         shows the message and a retry ("重圈") instead of strategy buttons.
+        ``source_kind`` keeps the retry on the same picker mode (text OCR vs
+        screenshot) instead of silently switching flows.
         """
         run_id = str(self.run["run_id"] or "") if self.run else ""
         self._release_pending_preview()
@@ -1033,7 +1001,7 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
             "run_id": run_id,
             "context": None,
             "strategy": "",
-            "source_kind": "screen",
+            "source_kind": str(source_kind or "screen"),
             "status": "error",
             "focus_error": str(message or "").strip(),
             "source_label": "",
@@ -1135,6 +1103,7 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
         strategy: str = "",
         source_kind: str = "",
         images: list[str] | None = None,
+        ephemeral_images: bool = False,
     ) -> None:
         result: dict[str, Any]
         image_paths = [str(item) for item in (images or []) if str(item).strip()]
@@ -1147,6 +1116,16 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
             window = segment_help.segment_window(run["work_dir"], t)
             concept = str(window.get("title", "") if window.get("ok") else "").strip()[:80]
             meta: dict[str, Any] = {}
+            stream_id = str(run["run_id"] or "")
+            streamed = {"text": "", "at": 0.0}
+
+            def on_delta(piece: str) -> None:
+                streamed["text"] += piece
+                now = time.monotonic()
+                if now - streamed["at"] >= 0.06 or piece.endswith(("\n", "。", "！", "？", "，", ";", "；")):
+                    streamed["at"] = now
+                    self._answerDeltaArrived.emit(stream_id, streamed["text"])
+
             answer = tutor.answer_question(
                 self.settings,
                 work_dir=run["work_dir"],
@@ -1163,6 +1142,7 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
                 strategy=strategy,
                 source_kind=source_kind,
                 images=image_paths,
+                on_delta=on_delta,
             )
             grounded = bool(meta.get("grounded", False))
             if image_paths:
@@ -1205,8 +1185,19 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
                 "error": f"{type(exc).__name__}: {exc}",
                 "t": t,
                 "intent": "study",
-                "source": "依据课程",
+                "source": "依据截图" if image_paths else "依据课程",
             }
+        finally:
+            if ephemeral_images:
+                # One-shot screenshot crop: delete after the vision call has
+                # consumed it. Only touch classmate's own temp crops.
+                for item in image_paths:
+                    target = Path(item)
+                    if target.name.startswith("pet_pick_"):
+                        try:
+                            target.unlink(missing_ok=True)
+                        except OSError:
+                            pass
         self._answerArrived.emit(result)
 
     def _on_answer(self, result: dict[str, Any]) -> None:
@@ -1216,7 +1207,7 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
         if result.get("ok"):
             answer = str(result.get("answer") or "").strip()
             source = str(result.get("source") or "依据课程")
-            self._append_chat(run_id, {"role": "assistant", "content": answer, "source": source})
+            self._replace_stream_message(run_id, answer, source=source)
             self.last_answer = answer
             if current:
                 self._backfill_focus_flow(result)
@@ -1236,9 +1227,11 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
                 self.focus_flow = None
                 self.pending_focus = None
             error = desktop_theme.brief(str(result.get("error") or "未知错误"), 200)
-            self._append_chat(
+            self._replace_stream_message(
                 run_id,
-                {"role": "assistant", "content": f"小页暂时没回应：{error}", "error": True},
+                f"小页暂时没回应：{error}",
+                source="",
+                error=True,
             )
             self._apply_event(["error"])
             self._note_affect(pet_affect.FACT_ANSWERED_ERROR)

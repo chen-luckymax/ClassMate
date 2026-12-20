@@ -2535,6 +2535,13 @@
               }
             ],
             "title": "History"
+          },
+          "image": {
+            "type": "string",
+            "maxLength": 12000000,
+            "title": "Image",
+            "description": "网页圈选裁剪图的 data URL 或 base64；直接交给视觉模型，不做 OCR",
+            "default": ""
           }
         },
         "additionalProperties": false,

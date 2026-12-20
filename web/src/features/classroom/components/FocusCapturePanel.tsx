@@ -1,21 +1,19 @@
 import { X } from "lucide-react";
 import { CaptureFrameStage } from "./CaptureFrameStage";
-import { CaptureResultStage } from "./CaptureResultStage";
 import { CaptureSourceStage } from "./CaptureSourceStage";
 import { useFocusCapture } from "../hooks/useFocusCapture";
 
 interface FocusCapturePanelProps {
   open: boolean;
   disabled: boolean;
-  initialText: string;
-  onConfirm: (text: string) => void;
+  onSend: (image: string, question: string) => void;
   onClose: () => void;
 }
 
-/** Screenshot modal: grab a frame, crop it, read visible text, confirm/edit. */
-export function FocusCapturePanel({ open, disabled, initialText, onConfirm, onClose }: FocusCapturePanelProps) {
-  const capture = useFocusCapture(open, initialText, onConfirm);
-  const { frame, stage, draft, warnings, error, busy } = capture;
+/** Screenshot modal: capture/upload, make the learner drag a crop, send the crop directly. */
+export function FocusCapturePanel({ open, disabled, onSend, onClose }: FocusCapturePanelProps) {
+  const capture = useFocusCapture(open, onSend);
+  const { frame, stage, question, setQuestion, error, busy } = capture;
 
   const handleClose = () => {
     capture.reset();
@@ -45,21 +43,13 @@ export function FocusCapturePanel({ open, disabled, initialText, onConfirm, onCl
         ) : null}
 
         {stage === "frame" && frame ? (
-          <CaptureFrameStage frame={frame} busy={busy} onRecognize={capture.recognize} onReshoot={capture.reshoot} />
-        ) : null}
-
-        {stage === "recognizing" ? <p className="capture-hint">正在读取截图里的文字…</p> : null}
-
-        {(stage === "done" || stage === "error") && frame ? (
-          <CaptureResultStage
-            ok={stage === "done"}
-            error={error}
-            draft={draft}
-            warnings={warnings}
+          <CaptureFrameStage
+            frame={frame}
             busy={busy}
-            onChangeDraft={capture.setDraft}
-            onRetry={capture.reshoot}
-            onConfirm={capture.confirmDraft}
+            question={question}
+            onQuestionChange={setQuestion}
+            onSend={capture.send}
+            onReshoot={capture.reshoot}
           />
         ) : null}
       </section>

@@ -132,8 +132,33 @@ def scene_focus_popover(
     time.sleep(0.2)
 
 
+_DRAG_CROP_JS = """
+(() => {
+  const wrap = document.querySelector('.capture-frame-wrap');
+  if (!wrap) return false;
+  const r = wrap.getBoundingClientRect();
+  try { wrap.setPointerCapture = () => {}; } catch (e) {}
+  const fire = (type, x, y) => wrap.dispatchEvent(new PointerEvent(type, {
+    bubbles: true, clientX: x, clientY: y, pointerId: 7, pointerType: 'mouse', isPrimary: true,
+  }));
+  fire('pointerdown', r.left + r.width * 0.18, r.top + r.height * 0.18);
+  fire('pointermove', r.left + r.width * 0.72, r.top + r.height * 0.66);
+  fire('pointerup', r.left + r.width * 0.72, r.top + r.height * 0.66);
+  return true;
+})()
+"""
+
+_SELECTION_READY_JS = """
+(() => {
+  const b = document.querySelector('.capture-actions .capture-primary');
+  return !!(document.querySelector('.capture-sel') && b && !b.disabled
+    && (b.textContent || '').includes('就这块问小页'));
+})()
+"""
+
+
 def scene_screenshot(cdp: Any, session_id: str, out_dir: Path, evidence: dict[str, Any]) -> bool:
-    """Server-side screenshot path: assert no getDisplayMedia and reach the crop stage."""
+    """Server-side screenshot path: require a learner-drawn crop and send that crop directly."""
     cdp.eval(session_id, _GDM_INSTALL_JS)
     click_row_button(cdp, session_id, "截图")
     if not wait_panel_stage(cdp, session_id, "source", 8.0):
@@ -143,21 +168,44 @@ def scene_screenshot(cdp: Any, session_id: str, out_dir: Path, evidence: dict[st
     reached_frame = wait_panel_stage(cdp, session_id, "frame", 20.0)
     stage = cdp.eval(session_id, _PANEL_STAGE_JS)
     gdm = int(cdp.eval(session_id, _GDM_CALLS_JS) or 0)
-    confirmed = False
+    selection_required = False
+    direct_image_sent = False
     if reached_frame:
-        click_panel_primary(cdp, session_id)
-        if wait_panel_stage(cdp, session_id, "done", 25.0):
-            time.sleep(0.2)
-            cdp.eval(
-                session_id,
-                "(() => { const b=[...document.querySelectorAll('.capture-actions .capture-primary')]"
-                ".find(x=>(x.textContent||'').trim()==='确认所选文字'); b?.click(); return true; })()",
-            )
-            time.sleep(0.3)
-            confirmed = cdp.eval(session_id, _PANEL_STAGE_JS) == "closed"
-    evidence["screenshot"] = {"stage": stage, "reached_frame": reached_frame, "gdm_calls": gdm, "capture_confirmed": confirmed}
+        # No crop yet: the primary button must be disabled (can't send the whole screen).
+        before_click = cdp.eval(
+            session_id,
+            "(() => { const b=document.querySelector('.capture-actions .capture-primary');"
+            " const wasDisabled=!!b?.disabled; b?.click(); return wasDisabled; })()",
+        )
+        selection_required = bool(before_click) and cdp.eval(session_id, _PANEL_STAGE_JS) == "frame"
+        cdp.eval(session_id, _DRAG_CROP_JS)
+        deadline = time.monotonic() + 3.0
+        ready = False
+        while time.monotonic() < deadline:
+            if cdp.eval(session_id, _SELECTION_READY_JS):
+                ready = True
+                break
+            time.sleep(0.15)
+        if ready:
+            click_panel_primary(cdp, session_id)
+            deadline = time.monotonic() + 8.0
+            while time.monotonic() < deadline:
+                closed = cdp.eval(session_id, _PANEL_STAGE_JS) == "closed"
+                has_image = bool(cdp.eval(session_id, "!!document.querySelector('.msg.user .msg-shot')"))
+                if closed and has_image:
+                    direct_image_sent = True
+                    break
+                time.sleep(0.25)
+    evidence["screenshot"] = {
+        "stage": stage,
+        "reached_frame": reached_frame,
+        "gdm_calls": gdm,
+        "selection_required": selection_required,
+        "direct_image_sent": direct_image_sent,
+        "capture_confirmed": direct_image_sent,
+    }
     (out_dir / "p63-screenshot-no-share.png").write_bytes(cdp.screenshot(session_id))
-    return confirmed
+    return direct_image_sent
 
 
 def scene_coexist(cdp: Any, session_id: str, out_dir: Path, evidence: dict[str, Any]) -> None:

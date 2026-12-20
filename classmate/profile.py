@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import json
 import re
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -63,6 +64,21 @@ DEFAULT_PROFILE: dict[str, Any] = {
     "style": "口语化，逐行解释，先跑再讲，不要 AI 腔",
 }
 
+# The optional local Go profile service is not always running. On Windows a
+# refused connection to 127.0.0.1 can take ~2.5 seconds; doing that on every
+# practice submission made grading appear stuck. After one failed connect we
+# skip the HTTP probe for a minute and fall back to the local file immediately.
+_PROFILE_HTTP_COOLDOWN_S = 60.0
+_http_down_until: dict[str, float] = {}
+
+
+def _local_http_ready(key: str) -> bool:
+    return time.monotonic() >= _http_down_until.get(key, 0.0)
+
+
+def _local_http_failed(key: str) -> None:
+    _http_down_until[key] = time.monotonic() + _PROFILE_HTTP_COOLDOWN_S
+
 
 class ProfileStore:
     def __init__(self, settings: Settings, path: str | Path | None = None):
@@ -71,25 +87,39 @@ class ProfileStore:
         if not self.path.exists():
             atomic_write_json(self.path, DEFAULT_PROFILE)
         self._base = settings.profile_url.rstrip("/")
-        self._client = _make_client(local=True, timeout=3.0)
+        self._http_key = f"{self._base}|{self.path}"
+        # Built lazily: creating an httpx Client costs ~0.4s on Windows, and
+        # when the optional local profile service is down grading skips it.
+        self._client: httpx.Client | None = None
+
+    def _http(self) -> httpx.Client:
+        if self._client is None:
+            self._client = _make_client(local=True, timeout=httpx.Timeout(3.0, connect=0.15))
+        return self._client
 
     def close(self) -> None:
-        self._client.close()
+        if self._client is not None:
+            self._client.close()
+            self._client = None
 
     def health(self) -> bool:
+        if not _local_http_ready(self._http_key):
+            return False
         try:
-            resp = self._client.get(self._base + "/health")
+            resp = self._http().get(self._base + "/health")
             return resp.status_code == 200
         except httpx.HTTPError:
+            _local_http_failed(self._http_key)
             return False
 
     def get(self) -> dict[str, Any]:
-        try:
-            resp = self._client.get(self._base + "/profile")
-            if resp.status_code == 200 and isinstance(resp.json(), dict):
-                return resp.json()
-        except (httpx.HTTPError, ValueError):
-            pass
+        if _local_http_ready(self._http_key):
+            try:
+                resp = self._http().get(self._base + "/profile")
+                if resp.status_code == 200 and isinstance(resp.json(), dict):
+                    return resp.json()
+            except (httpx.HTTPError, ValueError):
+                _local_http_failed(self._http_key)
         data = read_json(self.path, DEFAULT_PROFILE)
         return data if isinstance(data, dict) else copy.deepcopy(DEFAULT_PROFILE)
 
@@ -97,23 +127,26 @@ class ProfileStore:
         profile = _normalize_profile(profile)
         with _file_lock(self.path):
             atomic_write_json(self.path, profile)
+            if not _local_http_ready(self._http_key):
+                return
             try:
-                resp = self._client.put(self._base + "/profile", json=profile)
+                resp = self._http().put(self._base + "/profile", json=profile)
                 if resp.status_code not in (200, 204):
                     raise httpx.HTTPError(f"profile service returned {resp.status_code}")
             except httpx.HTTPError:
                 # The file remains the source of truth when the optional Go service is down.
-                pass
+                _local_http_failed(self._http_key)
 
     def add_learned_concept(self, concept: str) -> dict[str, Any]:
         concept = (concept or "").strip()
         if concept:
-            try:
-                resp = self._client.post(self._base + "/profile/concepts", json={"concept": concept})
-                if resp.status_code == 200 and isinstance(resp.json(), dict):
-                    return resp.json()
-            except (httpx.HTTPError, ValueError):
-                pass
+            if _local_http_ready(self._http_key):
+                try:
+                    resp = self._http().post(self._base + "/profile/concepts", json={"concept": concept})
+                    if resp.status_code == 200 and isinstance(resp.json(), dict):
+                        return resp.json()
+                except (httpx.HTTPError, ValueError):
+                    _local_http_failed(self._http_key)
             with _file_lock(self.path):
                 profile = read_json(self.path, DEFAULT_PROFILE)
                 learned = profile.setdefault("learned_concepts", [])
@@ -126,12 +159,13 @@ class ProfileStore:
     def add_pitfall(self, error: str, cause: str = "") -> dict[str, Any]:
         error = (error or "").strip()
         if error:
-            try:
-                resp = self._client.post(self._base + "/profile/pitfalls", json={"error": error, "cause": (cause or "").strip()})
-                if resp.status_code == 200 and isinstance(resp.json(), dict):
-                    return resp.json()
-            except (httpx.HTTPError, ValueError):
-                pass
+            if _local_http_ready(self._http_key):
+                try:
+                    resp = self._http().post(self._base + "/profile/pitfalls", json={"error": error, "cause": (cause or "").strip()})
+                    if resp.status_code == 200 and isinstance(resp.json(), dict):
+                        return resp.json()
+                except (httpx.HTTPError, ValueError):
+                    _local_http_failed(self._http_key)
             with _file_lock(self.path):
                 profile = read_json(self.path, DEFAULT_PROFILE)
                 pitfalls = profile.setdefault("pitfalls_hit", [])

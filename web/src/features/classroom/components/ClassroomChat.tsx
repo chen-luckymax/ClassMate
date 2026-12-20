@@ -23,7 +23,7 @@ interface ClassroomChatProps {
   onLevelAction: (message: ChatMessage, action: LevelAction) => void;
   onClearFocus: () => void; onRemoveExcerpt: (id: string) => void; onClearExcerpts: () => void;
   onPickScreen: () => void; onPickText: (text: string) => void; onSaveFocus: (text: string) => void;
-  onCloseCapture: () => void; onConfirmCapture: (text: string) => void;
+  onCloseCapture: () => void; onSendCapture: (image: string, question: string) => void;
 }
 
 export function ClassroomChat(props: ClassroomChatProps) {
@@ -32,7 +32,7 @@ export function ClassroomChat(props: ClassroomChatProps) {
     chatEndRef, inputRef, glossary, excerpts, pendingTerm,
     onInputChange, onAskFollowUp, onAskHereUnsure, onSubmit, onStop, onFeedback, onLevelAction,
     onClearFocus, onRemoveExcerpt, onClearExcerpts, onPickScreen, onPickText, onSaveFocus,
-    onCloseCapture, onConfirmCapture,
+    onCloseCapture, onSendCapture,
   } = props;
   const lastPetId = [...messages].reverse().find((message) => message.role === "pet")?.id ?? null;
   const contextLabel = sectionContextLabel(sections, activeSection);
@@ -50,7 +50,7 @@ export function ClassroomChat(props: ClassroomChatProps) {
           captureOpen={captureOpen} inputRef={inputRef} excerpts={excerpts}
           onClearFocus={onClearFocus} onRemoveExcerpt={onRemoveExcerpt} onClearExcerpts={onClearExcerpts}
           onPickScreen={onPickScreen} onPickText={onPickText} onSaveFocus={onSaveFocus}
-          onCloseCapture={onCloseCapture} onConfirmCapture={onConfirmCapture}
+          onCloseCapture={onCloseCapture} onSendCapture={onSendCapture}
         />
         <div className="quick-actions">
           {QUICK_ASKS.map((item) => (

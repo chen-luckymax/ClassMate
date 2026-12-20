@@ -261,14 +261,18 @@ class TutorService:
             question, focus_text, concept=concept, preferences=prefs, level=level,
         )
 
-    def _note_fallback_answer(self, note_section: str, note_context: str) -> str:
-        """Deterministic, note-grounded answer when the model is unavailable."""
+    def _note_fallback_answer(self, note_section: str, note_context: str, question: str = "") -> str:
+        """Honest, short degradation message when the model is unavailable.
+
+        It must NOT dump the note body: when the model fails a learner asking
+        about one sentence used to receive a screenful of unrelated section
+        text and assumed the pet was "only reciting notes".
+        """
         title = f"「{note_section}」" if note_section.strip() else "这一节"
-        body = truncate_text(note_context, 240)
+        asked = f"你问的「{truncate_text(question, 28)}」" if str(question or "").strip() else "这个问题"
         return (
-            f"这一节笔记讲的是{title}：{body}。"
-            "当前讲解模型暂时没能回答，你可以换个说法再问一次；"
-            "笔记里没讲到的内容不要当作课程原话。"
+            f"刚才讲解模型暂时没能回答，{asked}我没答上来。"
+            f"{title}的笔记还在，稍后再问一次，或者把具体不懂的那句圈出来问我。"
         )
 
     @staticmethod
@@ -378,7 +382,7 @@ class TutorService:
             )
             return answer, True
         if has_note:
-            return self._note_fallback_answer(note_section, note_context), True
+            return self._note_fallback_answer(note_section, note_context, question), True
         answer = self._scaffold(
             question, anchors, slice_data, concept,
             note_context=note_context, note_section=note_section,
@@ -428,7 +432,12 @@ class TutorService:
             if not guard_ok:
                 raise ValueError("模型回答未通过输出策略校验")
             return candidate, trimmed, matched, False
-        except Exception:
+        except Exception as exc:
+            LOGGER.warning(
+                "tutor model answer failed: %s: %s",
+                type(exc).__name__,
+                str(exc).replace("\n", " ")[:200],
+            )
             return "", trimmed, [], True
 
     def explain(
