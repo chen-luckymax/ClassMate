@@ -8,7 +8,7 @@ interface CaptureSourceStageProps {
   onPickFile: (file: File) => void;
 }
 
-/** First step: share a screen/tab/window, or fall back to an uploaded image. */
+/** First step: grab the full screen on the local machine, or upload an image. */
 export function CaptureSourceStage({ disabled, busy, error, onPickDisplay, onPickFile }: CaptureSourceStageProps) {
   const fileInput = useRef<HTMLInputElement | null>(null);
 
@@ -22,7 +22,7 @@ export function CaptureSourceStage({ disabled, busy, error, onPickDisplay, onPic
     <div className="capture-stage">
       <div className="capture-source">
         <button type="button" className="quick-btn capture-primary" onClick={onPickDisplay} disabled={disabled || busy}>
-          截取屏幕
+          截取当前屏幕
         </button>
         <button type="button" className="quick-btn" onClick={() => fileInput.current?.click()} disabled={disabled || busy}>
           上传截图
@@ -34,7 +34,7 @@ export function CaptureSourceStage({ disabled, busy, error, onPickDisplay, onPic
           {error}
         </p>
       ) : (
-        <p className="capture-hint">浏览器会弹出分享选择，选正在看的视频或整页即可。</p>
+        <p className="capture-hint">本机直接截取当前屏幕，不会弹出共享屏幕选择；截不到时可以上传截图。</p>
       )}
     </div>
   );

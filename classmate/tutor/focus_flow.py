@@ -130,10 +130,18 @@ def guess_focus_kind(text: Any) -> str:
 
 def strategy_options(kind: str = "text") -> list[dict[str, str]]:
     """The four fixed strategy choices, with labels adapted to the focus kind."""
-    what_label = "这行在干嘛" if kind == "code" else "这段在干嘛"
+    if kind == "screen":
+        what_label = "这张图在讲什么"
+        why_label = "哪里有问题"
+    elif kind == "code":
+        what_label = "这行在干嘛"
+        why_label = "为什么这样"
+    else:
+        what_label = "这段在干嘛"
+        why_label = "为什么这样"
     return [
         {"key": "what", "label": what_label},
-        {"key": "why", "label": "为什么这样"},
+        {"key": "why", "label": why_label},
         {"key": "plain", "label": "换个说法"},
         {"key": "example", "label": "举个例子"},
     ]
@@ -141,6 +149,16 @@ def strategy_options(kind: str = "text") -> list[dict[str, str]]:
 
 def build_strategy_question(strategy: str, kind: str = "text") -> str:
     """Turn a strategy key into a natural Chinese question for the tutor."""
+    if kind == "screen":
+        if strategy == "what":
+            return "这张截图里在讲什么？请先描述图里实际能看到的内容，再点出关键信息。"
+        if strategy == "why":
+            return "这张截图里哪里有问题、报错或最容易看不懂？请指出关键位置和原因。"
+        if strategy == "plain":
+            return "请换一个更通俗的说法，把这张截图里的内容讲清楚，短一点。"
+        if strategy == "example":
+            return "请结合这张截图给一个最小、能照着做或照着敲的例子。"
+        raise ValueError(f"未知策略：{strategy}")
     line = "这一行" if kind == "code" else "这一段"
     if strategy == "what":
         return f"{line}在干嘛？它具体做了什么、表达了什么？"

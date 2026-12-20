@@ -263,8 +263,9 @@ def quiz_result_html(question: StructuredQuestion | dict[str, Any], result: dict
 
     data = question.to_dict() if isinstance(question, StructuredQuestion) else dict(question)
     verdict = str(result.get("verdict") or "uncertain")
-    color = {"correct": "#256E68", "incorrect": "#B4472D", "uncertain": "#8A6A2F"}.get(verdict, "#3B2E26")
-    title = _html.escape(str(result.get("title") or ""))
+    color = {"correct": "#256E68", "incorrect": "#B3382C", "uncertain": "#8A6A2F"}.get(verdict, "#3B2E26")
+    raw_title = _html.escape(str(result.get("title") or ""))
+    title = raw_title if verdict != "incorrect" or raw_title.startswith("✗") else f"✗ 答错了：{raw_title}"
     lines = [
         f'<p style="margin:0 0 6px 0;color:{color};font-weight:700;">{title}</p>'
     ]

@@ -42,5 +42,16 @@ class QuizState:
     def answered_indexes(self) -> set[int]:
         return {i for i, answer in self._answers.items() if answer.answered}
 
+    def verdicts(self) -> dict[int, str]:
+        """Map answered question index -> ``correct`` / ``incorrect`` / ``uncertain``."""
+        result: dict[int, str] = {}
+        for index, answer in self._answers.items():
+            if not answer.answered:
+                continue
+            verdict = str((answer.result or {}).get("verdict") or "")
+            if verdict:
+                result[index] = verdict
+        return result
+
     def clear(self) -> None:
         self._answers.clear()

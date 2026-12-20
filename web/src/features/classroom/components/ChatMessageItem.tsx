@@ -65,8 +65,11 @@ export function ChatMessageItem({ message, isLatestPet, runId, glossary, onFeedb
   return (
     <div className={`msg ${message.role}${message.error ? " error" : ""}`}>
       {message.meta ? <small>{message.meta}</small> : null}
+      {message.role === "user" && message.image ? (
+        <img className="msg-shot" src={message.image} alt="你圈选的截图" />
+      ) : null}
       {message.pending && !message.text ? (
-        <span className="typing">正在整理这一节…</span>
+        <span className="typing">小页正在想…</span>
       ) : (
         <div
           ref={textRef}

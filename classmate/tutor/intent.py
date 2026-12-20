@@ -105,6 +105,73 @@ _CHAT_PATTERNS: tuple[str, ...] = (
     "我累了",
 )
 
+# Short wake-words / conversational statements. Checked after study-weak cues
+# so "我只是想问这个怎么用" still routes to study, while a bare "小页小页" or
+# "我只是教一下你并没有干什么" gets a short chat reply instead of a note dump.
+_WAKE_WORDS: tuple[str, ...] = (
+    "小页",
+    "小页小页",
+    "小夜",
+    "小夜小夜",
+    "小叶",
+    "小叶小叶",
+)
+
+_CHAT_STATEMENT_PATTERNS: tuple[str, ...] = (
+    "我只是",
+    "我刚才",
+    "并没有",
+    "没干什么",
+    "没干嘛",
+    "不是那个意思",
+    "误会",
+    "想多了",
+    "别讲笔记",
+    "别背笔记",
+    "别老讲",
+    "别只顾着",
+    "不用讲笔记",
+    "没让你讲",
+    "谁让你讲",
+    "别念了",
+    "别讲了",
+    "别说了",
+    "停一下",
+    "先停",
+    "你在干嘛",
+    "你在干什么",
+    "你干嘛",
+    "你干什么",
+    "你干啥",
+    "听不懂",
+    "没听懂",
+    "看不懂",
+    "没看懂",
+    "有点懵",
+    "好懵",
+    "好困",
+    "困了",
+    "有点累",
+    "好累",
+    "好饿",
+    "饿了",
+    "好无聊",
+    "无聊死了",
+    "好烦",
+    "烦死",
+    "崩溃了",
+    "服了",
+    "无语",
+    "笑死",
+    "哈哈",
+    "什么鬼",
+    "好吧",
+    "行吧",
+    "随便聊聊",
+    "聊聊天",
+    "陪我聊",
+)
+
 # Strong topical / content-question terms force a study turn even when the
 # sentence also names the current course or contains a question word.
 _STUDY_STRONG: tuple[str, ...] = (
@@ -277,9 +344,9 @@ def _llm_classify(text: str, settings: Any) -> str | None:
     if settings is None or not bool(getattr(settings, "llm_configured", False)):
         return None
     try:
-        from ..llm import OpenAICompatibleClient
+        from ..llm import get_shared_client
 
-        client = OpenAICompatibleClient(settings)
+        client = get_shared_client(settings)
         prompt = (
             "把下面这句课堂对话归类为一种：study（问课程内容/知识点）、"
             "meta（问当前在看哪节课、播到哪、第几分钟等运行状态）、"
@@ -311,6 +378,7 @@ def classify_intent(
     *,
     has_run: bool = True,
     settings: Any = None,
+    allow_llm: bool = True,
 ) -> str:
     """Classify one chat turn into ``study``/``meta``/``action``/``chat``.
 
@@ -329,13 +397,19 @@ def classify_intent(
         return "meta"
     if any(keyword in raw for keyword in _STUDY_STRONG):
         return "study"
+    if normalized in {_normalize(word) for word in _WAKE_WORDS}:
+        return "chat"
     if _matches(_CHAT_PATTERNS, normalized):
         return "chat"
     if any(keyword in raw for keyword in _STUDY_WEAK):
         return "study"
+    if _matches(_CHAT_STATEMENT_PATTERNS, normalized):
+        return "chat"
 
     # Ambiguous turn: let the configured model break the tie, if any.
-    if settings is not None:
+    # Interactive callers (desktop pet ask on the UI thread) pass allow_llm=False
+    # so an ambiguous sentence never blocks the UI on an HTTP round-trip.
+    if allow_llm and settings is not None:
         label = _llm_classify(raw, settings)
         if label:
             return label

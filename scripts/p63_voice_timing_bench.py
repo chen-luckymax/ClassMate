@@ -8,7 +8,9 @@ Writes ``before_after_benchmark`` into ``p63-voice-timing.json``.
 
 from __future__ import annotations
 
+import base64
 import json
+import subprocess
 import sys
 import time
 import types
@@ -23,6 +25,9 @@ from classmate.utils import atomic_write_json  # noqa: E402
 LATEST = ROOT / "artifacts" / "self-check" / "latest"
 OUT = LATEST / "p63-voice-timing.json"
 AUDIO = LATEST / "audio" / "clip_a.wav"
+# Isolated worker port for the exit/recovery check; the production desktop
+# worker on 8766 and any running pet process are never touched.
+WORKER_BENCH_PORT = 8798
 
 
 def _snapshot(settings):
@@ -141,11 +146,155 @@ def _stop_wait_bench() -> dict:
     return out
 
 
+def _short_payload(wav_bytes: bytes, settings: Settings) -> dict:
+    return {
+        "audio_format": "wav",
+        "audio": base64.b64encode(wav_bytes).decode("ascii"),
+        "language": "zh",
+        "hotwords": settings.whisper_hotwords,
+        "model": settings.whisper_model,
+    }
+
+
+def _wait_short_job(settings: Settings, job_id: str, timeout: float = 60.0) -> dict:
+    from classmate import asr_worker
+
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        job = asr_worker._json_request(settings, "GET", f"/jobs/{job_id}", timeout=5.0)
+        if job and job.get("status") in {"done", "error", "cancelled"}:
+            return job
+        time.sleep(0.05)
+    return {"status": "error", "text": "", "error": "client poll timeout"}
+
+
+def _worker_recovery_bench() -> dict:
+    """Boot an isolated worker, transcribe hot twice, exit it, then recover.
+
+    Mirrors the desktop keepalive/录音前恢复 path: after the worker idles out,
+    ``ensure_worker`` respawns the child and ``warmup_worker`` reloads the model.
+    Port and process are isolated; the 8766 production worker and the pet app
+    are never touched.
+    """
+    import os
+
+    from classmate import asr_worker
+
+    if not AUDIO.is_file():
+        return {"source": "skipped", "reason": "缺少 clip_a.wav 样本"}
+    settings = Settings.from_env(
+        overrides={"data_dir": ROOT / "data", "asr_worker_port": WORKER_BENCH_PORT}
+    )
+    log_path = LATEST / "voice-recovery-worker.log"
+    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    proc: subprocess.Popen | None = None
+    wav = AUDIO.read_bytes()
+
+    def transcribe_once() -> dict:
+        started = time.perf_counter()
+        posted = asr_worker._json_request(
+            settings, "POST", "/transcribe_short", _short_payload(wav, settings), timeout=10.0
+        )
+        if not posted or not posted.get("job_id"):
+            return {"status": "error", "text": "", "error": "worker rejected job"}
+        job = _wait_short_job(settings, str(posted["job_id"]))
+        return {
+            "status": job.get("status"),
+            "text": str(job.get("text") or ""),
+            "seconds": job.get("seconds"),
+            "queued_s": job.get("queued_s"),
+            "duration_s": round(time.perf_counter() - started, 3),
+        }
+
+    try:
+        with log_path.open("ab") as log:
+            proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "classmate.asr_worker",
+                    "--port",
+                    str(WORKER_BENCH_PORT),
+                    "--idle-timeout",
+                    "120",
+                ],
+                cwd=str(ROOT),
+                env=os.environ.copy(),
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                creationflags=creationflags,
+            )
+        health = None
+        deadline = time.time() + 30.0
+        while time.time() < deadline:
+            if proc.poll() is not None:
+                break
+            health = asr_worker.health(settings, timeout=1.0)
+            if health is not None:
+                break
+            time.sleep(0.4)
+        if health is None:
+            return {"source": "error", "port": WORKER_BENCH_PORT, "reason": "隔离端口 worker 未起来"}
+
+        # Cold model load through /warmup.
+        t0 = time.perf_counter()
+        warm = asr_worker._json_request(
+            settings, "POST", "/warmup", {"model": settings.whisper_model}, timeout=120.0
+        )
+        cold_s = round(time.perf_counter() - t0, 3)
+        hot = [transcribe_once(), transcribe_once()]
+
+        # Simulate the 30-minute idle exit: shut the worker down and confirm it is gone.
+        asr_worker._json_request(settings, "POST", "/shutdown", {}, timeout=5.0)
+        try:
+            proc.wait(timeout=10.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        exited = asr_worker.health(settings, timeout=1.0) is None
+
+        # Keepalive/录音前恢复: respawn then reload the model.
+        t0 = time.perf_counter()
+        asr_worker.ensure_worker(settings)
+        recovered_warm = asr_worker.warmup_worker(
+            settings, model=settings.whisper_model, timeout=120.0
+        )
+        reheat_s = round(time.perf_counter() - t0, 3)
+        after = transcribe_once()
+
+        # Shut the recovered worker down too; ensure_worker's respawned child
+        # is not tracked as a Popen, so the HTTP shutdown is the cleanup path.
+        asr_worker._json_request(settings, "POST", "/shutdown", {}, timeout=5.0)
+
+        return {
+            "source": "real",
+            "port": WORKER_BENCH_PORT,
+            "model": settings.whisper_model,
+            "cold_warmup_s": cold_s,
+            "warmup_ok": bool(warm and warm.get("ok")),
+            "hot_repeat": hot,
+            "worker_exited": exited,
+            "reheat_recovery_s": reheat_s,
+            "reheat_warmup_ok": bool(recovered_warm),
+            "after_reheat": after,
+            "note": "worker 复用项目 data 模型缓存只读快照；端口隔离，未触碰 8766 与桌宠进程。",
+        }
+    except Exception as exc:
+        return {"source": "error", "port": WORKER_BENCH_PORT, "error": f"{type(exc).__name__}: {exc}"}
+    finally:
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+
 def main() -> int:
     data = json.loads(OUT.read_text(encoding="utf-8")) if OUT.is_file() else {}
     data["before_after_benchmark"] = {
         "decode": _decode_bench(),
         "silence_auto_stop": _stop_wait_bench(),
+        "worker_recovery": _worker_recovery_bench(),
     }
     # Pull real text-LLM question response timing from the tutor proof if present.
     tutor_file = LATEST / "p63-tutor-llm.json"

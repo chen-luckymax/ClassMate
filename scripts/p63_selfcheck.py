@@ -148,7 +148,7 @@ def practice_timing() -> dict:
             "compile error / runtime error / timeout classified without a model",
             "output-matched exercise judged directly against stdout",
         ],
-        "llm_guardrails": {"max_tokens": 300, "timeout_s": 30, "retries": 0},
+        "llm_guardrails": {"max_tokens": 200, "timeout_s": 30, "retries": 0},
         "stages": {},
     }
 
@@ -195,7 +195,7 @@ def practice_timing() -> dict:
     det_calls = teacher.calls
 
     # LLM path: no expected output; the first submission pays one model call, the
-    # identical repeat within TTL reuses the cached verdict (judge_cache_hit).
+    # identical repeat within TTL reuses the shared cached verdict (judge_cache_hit).
     t0 = time.monotonic()
     llm_first = grader.submit(code=CODE_HELLO, question="输出 hello", use_llm=True)
     llm_first_s = time.monotonic() - t0
@@ -205,6 +205,8 @@ def practice_timing() -> dict:
     llm_repeat_s = time.monotonic() - t0
     llm2_calls = teacher.calls
 
+    from classmate.code_runner import _persistent_go_cache
+
     result["stages"] = {
         "compile_run_go": go_stage,
         "deterministic_classify": {
@@ -212,11 +214,29 @@ def practice_timing() -> dict:
             "seconds": round(deterministic_s, 3),
             "teacher_calls": det_calls,
             "verdict": deterministic["verdict"],
+            "timings": deterministic.get("timings", {}),
             "note": "expected-output match classified in code; model not consulted",
         },
-        "llm_judge_first": {"source": "mock", "seconds": round(llm_first_s, 3), "teacher_calls": llm1_calls, "verdict": llm_first["verdict"]},
-        "llm_judge_repeat_cached": {"source": "mock", "seconds": round(llm_repeat_s, 3), "teacher_calls": llm2_calls, "verdict": llm_repeat["verdict"], "warnings": llm_repeat["warnings"]},
-        "shared_go_cache": {"source": "real", "note": "persistent GOCACHE reused across submissions", "env": "GOCACHE=tempdir/classmate_go_cache"},
+        "llm_judge_first": {
+            "source": "mock",
+            "seconds": round(llm_first_s, 3),
+            "teacher_calls": llm1_calls,
+            "verdict": llm_first["verdict"],
+            "timings": llm_first.get("timings", {}),
+        },
+        "llm_judge_repeat_cached": {
+            "source": "mock",
+            "seconds": round(llm_repeat_s, 3),
+            "teacher_calls": llm2_calls,
+            "verdict": llm_repeat["verdict"],
+            "warnings": llm_repeat["warnings"],
+            "timings": llm_repeat.get("timings", {}),
+        },
+        "shared_go_cache": {
+            "source": "real",
+            "note": "persistent GOCACHE reused across submissions",
+            "env": f"GOCACHE={_persistent_go_cache()}",
+        },
     }
     atomic_write_json(LATEST / "p63-practice-timing.json", result)
     return result
@@ -323,11 +343,14 @@ def kuazi_probe() -> dict:
     except Exception as exc:  # pragma: no cover - probe only
         attempt_control["note"] = f"自建控件探测失败：{type(exc).__name__}: {exc}"
 
-    result = attempt_session if attempt_session.has_text else attempt_control
+    if attempt_session.has_text:
+        result = {"text": attempt_session.text, "source": attempt_session.source, "note": attempt_session.note}
+    else:
+        result = attempt_control
     probe = {
         "environment": _env_block(),
         "uia_available": True,
-        "channels": [desktop_text_select.SOURCE_UIA_SELECTION, desktop_text_select.SOURCE_UIA_VALUE, desktop_text_select.SOURCE_CLIPBOARD],
+        "channels": [desktop_text_select.SOURCE_UIA_SELECTION, desktop_text_select.SOURCE_CLIPBOARD],
         "attempt_session_focus": {"text": attempt_session.text, "source": attempt_session.source, "note": attempt_session.note},
         "attempt_built_control": attempt_control,
         "selection": {"text": result.get("text", ""), "source": result.get("source", ""), "note": result.get("note", "")},

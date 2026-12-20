@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QRect, QRectF, Qt, Signal
+from PySide6.QtCore import QPointF, QRect, QRectF, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QPainter
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -42,45 +42,107 @@ _RESULT_MAX = 120
 
 
 class _QuizProgress(QWidget):
-    """Segmented progress strip: current highlighted, answered marked."""
+    """Segmented progress strip: correct green, wrong red, current outlined, unanswered pale.
+
+    Clicking any segment emits ``questionActivated(index)`` so learners can jump
+    straight back to a wrong question. The hit target spans the full 18px height
+    (the visible bar is 10px), which keeps the control comfortable to click.
+    """
+
+    questionActivated = Signal(int)
+
+    CORRECT = "#2E7D5B"
+    WRONG = "#C0392B"
+    CURRENT = "#CE5B35"
+    UNANSWERED = "#E4D4C1"
+    _BAR_TOP = 4.0
+    _BAR_HEIGHT = 10.0
+    _GAP = 6.0
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._count = 0
         self._index = -1
         self._answered: set[int] = set()
-        self.setFixedHeight(8)
+        self._verdicts: dict[int, str] = {}
+        self.setFixedHeight(18)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setMouseTracking(True)
+        self.setToolTip("绿色=答对 · 红色=答错 · 橙色=当前题 · 浅色=未答。点击色块可跳到对应题。")
 
-    def set_state(self, count: int, index: int, answered: set[int]) -> None:
-        self._count = count
-        self._index = index
+    def set_state(
+        self,
+        count: int,
+        index: int,
+        answered: set[int],
+        verdicts: dict[int, str] | None = None,
+    ) -> None:
+        self._count = max(0, int(count))
+        self._index = int(index)
         self._answered = set(answered)
-        self.setVisible(count > 1)
+        self._verdicts = dict(verdicts or {})
+        self.setVisible(self._count > 1)
         self.update()
+
+    def segment_rects(self) -> list[QRectF]:
+        if self._count <= 0:
+            return []
+        width = float(max(1, self.width()))
+        seg_w = max(6.0, (width - self._GAP * (self._count - 1)) / self._count)
+        return [
+            QRectF(i * (seg_w + self._GAP), self._BAR_TOP, seg_w, self._BAR_HEIGHT)
+            for i in range(self._count)
+        ]
+
+    def segment_index_at(self, point: QPointF | float) -> int:
+        """Return the segment under ``point`` (x or QPointF), or -1."""
+        x = float(point.x()) if isinstance(point, QPointF) else float(point)
+        for i, rect in enumerate(self.segment_rects()):
+            if rect.left() - self._GAP / 2 <= x <= rect.right() + self._GAP / 2:
+                return i
+        return -1
+
+    def _color_for(self, index: int) -> QColor:
+        verdict = self._verdicts.get(index, "")
+        if verdict == "incorrect":
+            return QColor(self.WRONG)
+        if verdict == "correct":
+            return QColor(self.CORRECT)
+        if index in self._answered:
+            return QColor("#256E68")
+        if index == self._index:
+            return QColor(self.CURRENT)
+        return QColor(self.UNANSWERED)
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        rect = self.rect()
         if self._count <= 0:
             painter.end()
             return
-        gap = 6
-        seg_w = max(6.0, (rect.width() - gap * (self._count - 1)) / self._count)
-        y = (rect.height() - 4) / 2
-        for i in range(self._count):
-            x = i * (seg_w + gap)
-            seg = QRectF(x, y, seg_w, 4)
-            if i == self._index:
-                painter.setBrush(QColor("#CE5B35"))
-            elif i in self._answered:
-                painter.setBrush(QColor("#256E68"))
-            else:
-                painter.setBrush(QColor("#EFE2D1"))
+        for i, seg in enumerate(self.segment_rects()):
             painter.setPen(Qt.NoPen)
-            painter.drawRoundedRect(seg, 2, 2)
+            painter.setBrush(self._color_for(i))
+            painter.drawRoundedRect(seg, 4, 4)
+            if i == self._index:
+                ring = seg.adjusted(-1.5, -1.5, 1.5, 1.5)
+                pen = painter.pen()
+                pen.setColor(QColor("#3B2E26"))
+                pen.setWidthF(1.6)
+                painter.setPen(pen)
+                painter.setBrush(Qt.NoBrush)
+                painter.drawRoundedRect(ring, 5, 5)
         painter.end()
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            index = self.segment_index_at(event.position())
+            if index >= 0:
+                self.questionActivated.emit(index)
+                event.accept()
+                return
+        super().mousePressEvent(event)
 
 
 class QuizPage(QWidget):
@@ -97,6 +159,10 @@ class QuizPage(QWidget):
         self._state = QuizState()
         self._drafts: dict[int, int | None] = {}
         self._statement_expanded = False
+        self._auto_timer = QTimer(self)
+        self._auto_timer.setSingleShot(True)
+        self._auto_timer.timeout.connect(self._auto_advance_next)
+        self._auto_from: int | None = None
         self._build()
 
     # -- layout ---------------------------------------------------------
@@ -112,6 +178,7 @@ class QuizPage(QWidget):
         self.count.setObjectName("practiceMeta")
         top.addWidget(self.count)
         self.progress = _QuizProgress()
+        self.progress.questionActivated.connect(self._jump_to)
         top.addWidget(self.progress, 1)
         self.prev_btn = QPushButton("上一题")
         self.prev_btn.setObjectName("chip")
@@ -219,6 +286,7 @@ class QuizPage(QWidget):
             return
         self._run_id = run_id
         self._note_stamp = stamp
+        self._cancel_auto_advance()
         self._index = 0
         self._state.clear()
         self._drafts.clear()
@@ -445,7 +513,13 @@ class QuizPage(QWidget):
             self.count.setText(f"第 {self._index + 1} 题 / 共 {count} 题")
         else:
             self.count.setText("")
-        self.progress.set_state(count, self._index, self._state.answered_indexes())
+        self.count.setToolTip("上方色块：绿=答对，红=答错，橙=当前，浅色=未答；点击色块可跳题。")
+        self.progress.set_state(
+            count,
+            self._index,
+            self._state.answered_indexes(),
+            self._state.verdicts(),
+        )
 
     def _persist_draft(self) -> None:
         """Remember the current (unsubmitted) pick for this question."""
@@ -455,9 +529,34 @@ class QuizPage(QWidget):
         )
         self._drafts[self._index] = selected
 
+    def _cancel_auto_advance(self) -> None:
+        self._auto_from = None
+        if hasattr(self, "_auto_timer") and self._auto_timer.isActive():
+            self._auto_timer.stop()
+
+    def _jump_to(self, index: int) -> None:
+        if not (0 <= index < len(self._questions)) or index == self._index:
+            return
+        self._cancel_auto_advance()
+        self._persist_draft()
+        self._index = index
+        self._show_current()
+
+    def _auto_advance_next(self) -> None:
+        from_index = self._auto_from
+        self._auto_from = None
+        if from_index is None or from_index != self._index:
+            return
+        if self._index >= len(self._questions) - 1:
+            return
+        self._persist_draft()
+        self._index += 1
+        self._show_current()
+
     def _prev(self) -> None:
         if len(self._questions) < 2 or self._index <= 0:
             return
+        self._cancel_auto_advance()
         self._persist_draft()
         self._index -= 1
         self._show_current()
@@ -465,6 +564,7 @@ class QuizPage(QWidget):
     def _next(self) -> None:
         if len(self._questions) < 2 or self._index >= len(self._questions) - 1:
             return
+        self._cancel_auto_advance()
         self._persist_draft()
         self._index += 1
         self._show_current()
@@ -515,9 +615,13 @@ class QuizPage(QWidget):
         self._fit_result_height()
         self._update_controls()
         self.quizFinished.emit(result)
+        if result.get("verdict") == "correct" and self._index < len(self._questions) - 1:
+            self._auto_from = self._index
+            self._auto_timer.start(650)
 
     def _redo_current(self) -> None:
         """Explicit re-answer entry: drop the saved snapshot and reopen fresh."""
+        self._cancel_auto_advance()
         self._state.discard(self._index)
         self._show_current()
 

@@ -334,12 +334,21 @@ class PetApp:
         self.card.voiceToggled.connect(self.controller.toggle_voice)
         self.card.pointRequested.connect(lambda: self._start_screen_pick(mode="region"))
         self.card.focusTextEdited.connect(self.controller.update_pending_focus_text)
-        self.card.focusRetryRequested.connect(lambda: self._start_screen_pick(mode="region"))
+        self.card.focusRetryRequested.connect(
+            lambda: self._start_screen_pick(
+                mode=(
+                    "text"
+                    if str((self.controller.pending_focus or {}).get("source_kind") or "")
+                    in {"text", "area_text"}
+                    else "region"
+                )
+            )
+        )
         self.card.openSiteRequested.connect(self.controller.open_site)
         # New card signals may land with the desktop UI worker; wire defensively
         # so a card that still lacks them does not raise at startup.
         self._wire_optional(self.card, "autoFocusRequested", self.controller.auto_focus_current)
-        self._wire_optional(self.card, "areaFocusRequested", self.controller.focus_area_text)
+        self._wire_optional(self.card, "areaFocusRequested", lambda: self._start_screen_pick(mode="text"))
         self._wire_optional(self.card, "focusCancelRequested", self._cancel_screen_pick)
         self.card.hideRequested.connect(self.hide_card)
         self.card.focusLost.connect(self._on_card_focus_lost)
@@ -557,25 +566,40 @@ class PetApp:
         self._screen_overlay = None
         from .screen_ocr import save_pixmap_temp
 
+        pending = self.controller.pending_focus
+        pick_kind = str((pending or {}).get("source_kind") or "region")
         path, save_error = save_pixmap_temp(pixmap, self.settings.data_dir)
         if path is None:
             self.controller.finish_focus_ocr("", save_error, token=token)
             return
-        # Keep the saved screenshot as the panel thumbnail. The OCR worker must
-        # not delete it; the controller releases the file on cancel / re-pick /
-        # submit.
-        pending = self.controller.pending_focus
-        if isinstance(pending, dict):
-            pending["preview_path"] = str(path)
-            self.controller.focusUiChanged.emit()
-        self.controller._set_status("正在看你圈出来的这一小段…")
+        if pick_kind == "text":
+            # "划字读取文字": drag-select a text region, OCR only this mode.
+            # Do NOT show a screenshot thumbnail here: text mode returns an
+            # editable text snippet, never an image preview.
+            self.controller._set_status("正在识别划选的文字…")
+            self.show_card()
+            threading.Thread(
+                target=self._screen_ocr_worker,
+                args=(path, token),
+                name="classmate-pet-ocr",
+                daemon=True,
+            ).start()
+            return
+        # "框选屏幕提问": never OCR. Send the original PNG straight to the
+        # vision model and drop the pending panel immediately so the image
+        # never blocks the conversation or the input box.
+        started = self.controller.ask_image_default(str(path))
+        if not started:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            self.controller.cancel_focus()
+            if self._card_before_pick or not self.card.isVisible():
+                self.show_card()
+            return
+        self.controller._set_status("截图已发送，小页正在看图…")
         self.show_card()
-        threading.Thread(
-            target=self._screen_ocr_worker,
-            args=(path, token),
-            name="classmate-pet-ocr",
-            daemon=True,
-        ).start()
 
     def _screen_ocr_worker(self, path: Path, token: int) -> None:
         text, error = "", ""
@@ -585,8 +609,13 @@ class PetApp:
             text, error = ocr_image_file(path)
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"
-        # The preview PNG stays on disk until the pending focus is cancelled,
-        # re-picked or submitted; do not unlink here.
+        finally:
+            # Text mode has no screenshot preview to keep; the temp crop is
+            # only needed for the OCR pass.
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
         # A cancel / re-pick bumps the generation; a late OCR result with a
         # stale token is dropped by the controller instead of repainting.
         self.controller.finish_focus_ocr(text, error, token=token)
@@ -1092,6 +1121,7 @@ class PetApp:
             self._closed = True
             self._save_ui_state()
             self.controller.cancel_voice()
+            self.controller.stop_keepalive()
             try:
                 self.controller.set_ask_open(False)
             except Exception:
@@ -1110,6 +1140,7 @@ class PetApp:
         self._closed = True
         self._save_ui_state()
         self.controller.cancel_voice()
+        self.controller.stop_keepalive()
         try:
             self.controller.set_ask_open(False)
         except Exception:

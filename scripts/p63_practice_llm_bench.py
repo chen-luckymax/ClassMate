@@ -71,13 +71,15 @@ def main() -> int:
             {
                 "source": "real",
                 "first_seconds": first_s,
+                "first_timings": first.get("timings", {}),
                 "first_verdict": first["verdict"],
                 "teacher_calls_after_first": calls_after_first,
                 "repeat_seconds": repeat_s,
+                "repeat_timings": repeat.get("timings", {}),
                 "repeat_verdict": repeat["verdict"],
                 "repeat_warnings": repeat["warnings"],
                 "teacher_calls_total": teacher.calls,
-                "note": "包含真实 go 编译运行 + 真实模型 JSON 批改；重复提交命中 600s judge cache",
+                "note": "包含真实 go 编译运行 + 真实模型 JSON 批改；重复提交命中进程共享 judge 缓存（运行/判题/格式化耗时见 timings）",
             }
         )
     except Exception as exc:  # noqa: BLE001 - record real failure honestly

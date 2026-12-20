@@ -41,6 +41,25 @@ def _disable_asr_worker_spawn(monkeypatch):
     monkeypatch.setattr(asr_worker, "ensure_worker", lambda settings: "")
 
 
+@pytest.fixture(autouse=True)
+def _clear_practice_shared_state():
+    """Drop the process-wide judge cache and pooled LLM clients between tests.
+
+    Both are shared singletons; without clearing them one test's FakeTeacher
+    verdict or FakeClient would leak into the next test's assertions.
+    """
+    from classmate import llm as llm_module
+    from classmate.judge_cache import clear_judge_cache
+
+    def _reset() -> None:
+        clear_judge_cache()
+        llm_module.close_shared_clients()
+
+    _reset()
+    yield
+    _reset()
+
+
 @pytest.fixture(scope="session")
 def _session_tk_root():
     tk = pytest.importorskip("tkinter")

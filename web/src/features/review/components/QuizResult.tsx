@@ -10,11 +10,20 @@ interface QuizResultProps {
 }
 
 export function QuizResult({ grade, runId, last, onNext, onOpenSource }: QuizResultProps) {
+  const toneClass = grade.correct === true ? "correct" : grade.correct === false ? "wrong" : "uncertain";
+  const title =
+    grade.correct === true
+      ? last
+        ? "答对了，这组完成"
+        : "答对了，马上进入下一题…"
+      : grade.correct === false
+        ? "这题答错了，看看解析"
+        : "这题小页没法确认";
   return (
-    <div className="quiz-result">
-      <div className={`flex items-center gap-1.5 text-[13px] font-semibold ${grade.correct ? "text-green" : "text-accent-deep"}`}>
-        {grade.correct ? <Check size={15} aria-hidden="true" /> : <X size={15} aria-hidden="true" />}
-        {grade.correct === true ? "答对了" : grade.correct === false ? "这题答错了，看看解析" : "这题小页没法确认"}
+    <div className={`quiz-result ${toneClass}`} role="status" aria-live="polite">
+      <div className={`quiz-result-title flex items-center gap-1.5 text-[13px] font-semibold ${toneClass}`}>
+        {grade.correct === true ? <Check size={15} aria-hidden="true" /> : <X size={15} aria-hidden="true" />}
+        {title}
       </div>
       {grade.answer_text ? <p className="mt-1 text-[13px] text-ink">正确答案：<b>{grade.answer_text}</b></p> : null}
       <p className="mt-1 text-[13px] leading-6 text-ink-2">{grade.explanation}</p>

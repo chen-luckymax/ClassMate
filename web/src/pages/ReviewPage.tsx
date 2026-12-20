@@ -4,10 +4,13 @@ import "../styles/review-p63.css";
 import { BankCard } from "../features/review/components/BankCard";
 import { FocusCard } from "../features/review/components/FocusCard";
 import { PracticeCard } from "../features/review/components/PracticeCard";
-import { QuizCard } from "../features/review/components/QuizCard";
+import { QuizEntryCard } from "../features/review/components/QuizEntryCard";
+import { ReviewHeader } from "../features/review/components/ReviewHeader";
 import { StageRail } from "../features/review/components/StageRail";
 import { WeakPointsCard } from "../features/review/components/WeakPointsCard";
+import { QuizPage } from "../features/review/pages/QuizPage";
 import { useReviewData } from "../features/review/hooks/useReviewData";
+import { useReviewPanel } from "../features/review/hooks/useReviewPanel";
 import type { BankReviewItem, FocusStatsLocal, ReviewFlagPayload } from "../features/review/reviewTypes";
 import { isDue, shortDate } from "../features/review/reviewFormat";
 
@@ -22,6 +25,7 @@ const EMPTY_FOCUS: FocusStatsLocal = { today_minutes: 0, week_minutes: 0, streak
 
 export function ReviewPage({ courses, onHome, onToast, onOpenSource }: ReviewPageProps) {
   const { overview, loading, busy, error, attempt, mastered, flag, reload, clearError } = useReviewData();
+  const panel = useReviewPanel();
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
 
   const pending = overview?.pending ?? [];
@@ -91,18 +95,7 @@ export function ReviewPage({ courses, onHome, onToast, onOpenSource }: ReviewPag
 
   return (
     <main className="shell py-8 pb-12">
-      <section className="mb-6 flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <div className="eyebrow">复盘空间</div>
-          <h1 className="mt-2 font-serif text-[clamp(30px,3.2vw,42px)] font-extrabold leading-tight tracking-[-0.02em] text-ink">
-            把错题练成自己的。
-          </h1>
-          <p className="mt-2 max-w-[640px] text-[14.5px] leading-7 text-ink-2">
-            先在心里回想，再看解析；答错了就回到原文核对一遍。待复习 → 正在练 → 已掌握，按自己的节奏来。
-          </p>
-        </div>
-        <button type="button" className="btn btn-ghost" onClick={onHome}>回到今日</button>
-      </section>
+      <ReviewHeader onHome={onHome} />
 
       {loading && !overview ? (
         <section className="rounded-[14px] border border-line bg-surface px-5 py-8 text-[14px] text-ink-2" aria-live="polite">
@@ -119,7 +112,14 @@ export function ReviewPage({ courses, onHome, onToast, onOpenSource }: ReviewPag
         </section>
       ) : null}
 
-      {overview ? (
+      {panel.quizOpen ? (
+        <QuizPage
+          courses={courses}
+          initialScope={panel.quizScope}
+          onBack={panel.closeQuiz}
+          onOpenSource={onOpenSource}
+        />
+      ) : overview ? (
         <>
           {error ? (
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-accent/30 bg-accent-soft/60 px-4 py-2.5 text-[13px] text-accent-deep" role="alert">
@@ -147,9 +147,12 @@ export function ReviewPage({ courses, onHome, onToast, onOpenSource }: ReviewPag
                 items={bankItems}
                 activeKey={activeItem?.item_key ?? ""}
                 busy={Boolean(busy)}
+                initialConcept={panel.practiceConcept}
                 onSelect={handleSelect}
                 onReopen={(item) => void handleReopen(item)}
+                onClearConceptFilter={panel.clearPracticeConcept}
               />
+              <QuizEntryCard courses={courses} onStart={panel.openQuiz} />
             </div>
             <aside className="space-y-5">
               <FocusCard focus={focus} />
@@ -157,8 +160,8 @@ export function ReviewPage({ courses, onHome, onToast, onOpenSource }: ReviewPag
                 weak={overview.weak_concepts as never}
                 issues={overview.misconceptions as never}
                 onOpenSource={onOpenSource}
+                onPracticeConcept={panel.practiceConceptFor}
               />
-              <QuizCard courses={courses} onOpenSource={onOpenSource} />
             </aside>
           </div>
         </>

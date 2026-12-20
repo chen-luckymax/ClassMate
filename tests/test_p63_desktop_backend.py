@@ -19,6 +19,7 @@ import pytest
 
 from classmate import desktop_text_select, tutor
 from classmate.config import Settings
+from classmate.desktop_runs import write_ui_t
 from classmate.pet_controller import PetController
 from classmate.practice import PracticeGrader
 from classmate.winproc import hidden_subprocess_kwargs
@@ -46,6 +47,7 @@ def _controller(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, note_md: str) -
     controller = PetController(settings, hotkey_spec="")
     controller.select_manual({"run_id": "demo", "title": "Go 结构体", "work_dir": str(folder)})
     controller.t = 10.0
+    write_ui_t(settings, "demo", 10.0, source="player", playing=True)
     return controller
 
 
@@ -74,7 +76,7 @@ def test_auto_focus_prefers_section_note_sentence_over_subtitle(
     assert "json.Marshal" in ctx["content"]
     assert "标签写在反引号里" in ctx["content"]
     assert ctx["section"] == "1. 把结构体转成 JSON"
-    assert pending["source_label"] == "来自：第 1 节 · 1. 把结构体转成 JSON（00:00–02:30）"
+    assert pending["source_label"] == "来自：当前播放位置 00:10 · 第 1 节 · 1. 把结构体转成 JSON（00:00–02:30）"
     assert pending["source_kind"] == "auto"
 
 
@@ -104,7 +106,7 @@ def test_subtitle_fallback_labels_honestly(
 
     snippet = controller._current_subtitle_snippet()
     assert snippet is not None
-    assert snippet["source_label"].startswith("来自：字幕")
+    assert snippet["source_label"].startswith("来自：当前播放位置 ") and "字幕" in snippet["source_label"]
     assert snippet["text"] == "好 那么他有这三个参数"
 
 
@@ -191,6 +193,23 @@ def test_read_selected_text_empty_returns_honest_hint(monkeypatch: pytest.Monkey
     monkeypatch.setattr(desktop_text_select, "_focused_control", lambda: _FakeControl())
     result = desktop_text_select.read_selected_text()
     assert not result.has_text
+    assert "选中文字" in result.note
+
+
+def test_read_selected_text_never_returns_whole_value_as_selection(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # Chrome/Edge expose the page URL or the whole document through
+    # ValuePattern even when nothing is selected; that must not be reported
+    # as "the words you selected".
+    monkeypatch.setattr(
+        desktop_text_select,
+        "_focused_control",
+        lambda: _FakeControl(value="chrome://doubao-chat/chat/38457923742070530"),
+    )
+    result = desktop_text_select.read_selected_text()
+    assert not result.has_text
+    assert "chrome://" not in result.text
     assert "选中文字" in result.note
 
 

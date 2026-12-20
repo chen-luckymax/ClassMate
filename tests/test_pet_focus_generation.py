@@ -19,6 +19,7 @@ from PySide6.QtWidgets import QApplication
 
 from classmate import segment_help, tutor
 from classmate.config import Settings
+from classmate.desktop_runs import write_ui_t
 from classmate.pet_controller import PetController
 
 
@@ -119,6 +120,7 @@ def test_stale_finish_ocr_after_repick_is_dropped(qapp, tmp_path, monkeypatch):
 
 def test_auto_focus_current_prefers_note_sentence_over_subtitle(qapp, tmp_path, monkeypatch):
     controller = _controller(tmp_path, monkeypatch)
+    write_ui_t(controller.settings, "demo", 1.0, source="player", playing=True)
     monkeypatch.setattr(
         segment_help,
         "segment_window",
@@ -136,13 +138,13 @@ def test_auto_focus_current_prefers_note_sentence_over_subtitle(qapp, tmp_path, 
     pending = controller.pending_focus
     assert pending["status"] == "ready"
     assert pending["source_kind"] == "auto"
-    # A2: the visible sentence comes from the AI note, not the ASR subtitle line.
     assert "函数" in pending["context"]["content"]
-    assert pending["source_label"].startswith("来自：第")
+    assert pending["source_label"].startswith("来自：当前播放位置 ")
 
 
 def test_auto_focus_current_errors_without_usable_content(qapp, tmp_path, monkeypatch):
     controller = _controller(tmp_path, monkeypatch)
+    write_ui_t(controller.settings, "demo", 1.0, source="player", playing=True)
     monkeypatch.setattr(segment_help, "segment_window", lambda _dir, _t: {"ok": False})
     monkeypatch.setattr(tutor, "note_markdown", lambda _dir: "")
 
@@ -152,15 +154,28 @@ def test_auto_focus_current_errors_without_usable_content(qapp, tmp_path, monkey
     assert pending["focus_error"]
 
 
-def test_auto_focus_current_falls_back_to_note_paragraph(qapp, tmp_path, monkeypatch):
+def test_auto_focus_current_refuses_stale_playhead(qapp, tmp_path, monkeypatch):
     controller = _controller(tmp_path, monkeypatch)
-    monkeypatch.setattr(segment_help, "segment_window", lambda _dir, _t: {"ok": False})
+
+    assert controller.auto_focus_current() is False
+    pending = controller.pending_focus
+    assert pending["status"] == "error"
+    assert "不能假装知道你看到哪" in pending["focus_error"]
+    assert pending["context"] is None
+
+
+def test_auto_focus_current_never_falls_back_to_first_note_paragraph(qapp, tmp_path, monkeypatch):
+    controller = _controller(tmp_path, monkeypatch)
+    write_ui_t(controller.settings, "demo", 1.0, source="player", playing=True)
+    monkeypatch.setattr(controller, "_current_note_section_snippet", lambda: None)
+    monkeypatch.setattr(controller, "_current_subtitle_snippet", lambda: None)
     monkeypatch.setattr(tutor, "note_markdown", lambda _dir: "# 笔记\n切片是底层数组的视图。\n")
 
-    assert controller.auto_focus_current() is True
+    assert controller.auto_focus_current() is False
     pending = controller.pending_focus
-    assert pending["source_kind"] == "auto"
-    assert "切片" in pending["context"]["content"]
+    assert pending["status"] == "error"
+    assert "不会拿别的段落冒充" in pending["focus_error"]
+    assert pending["context"] is None
 
 
 def test_open_site_lands_on_today_without_run_query(qapp, tmp_path, monkeypatch):

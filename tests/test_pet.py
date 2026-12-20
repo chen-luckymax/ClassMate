@@ -773,7 +773,7 @@ def test_voice_toggle_records_transcribes_and_asks(pa, fake_tutor, monkeypatch):
 
     QTest.mouseClick(pa.card.voice_btn, Qt.LeftButton)
     QApplication.processEvents()
-    assert FakeRecorder.instances[-1].stopped is True
+    assert wait_until(lambda: FakeRecorder.instances[-1].stopped is True, 2000)
     assert wait_until(lambda: not pa.controller.busy and not pa.controller.voice_busy, 3000)
     assert calls, "transcribe_recording should have been called"
     assert pa.controller.current_chat()[0]["content"] == "语音里问的问题"
@@ -810,7 +810,7 @@ def test_voice_stop_error_and_transcribe_error(pa, monkeypatch):
     QApplication.processEvents()
     QTest.mouseClick(pa.card.voice_btn, Qt.LeftButton)
     QApplication.processEvents()
-    assert "没录上音" in pa.controller.status
+    assert wait_until(lambda: "没录上音" in pa.controller.status, 2000)
     assert "麦克风被占用" in pa.controller.status
     assert pa.controller.recording is False and pa.controller.voice_busy is False
 

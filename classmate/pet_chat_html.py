@@ -78,12 +78,23 @@ def build_chat_html(controller) -> str:
             parts.append(
                 f'<p style="margin:5px 0 2px 0; color:{color}; font-size:11px;">{label}</p>'
             )
+            streaming = bool(message.get("streaming"))
+            if streaming and not content:
+                body = '<span style="color:#8D7D6E;">正在想…</span>'
+            else:
+                body = render_answer_html(content)
+                if streaming:
+                    body += '<span style="color:#C1542F;">▍</span>'
             parts.append(
                 '<table width="100%" cellpadding="5" cellspacing="0"><tr>'
                 f'<td bgcolor="{bg}"><p style="margin:0; line-height:1.45;">'
-                f"{render_answer_html(content)}</p></td></tr></table>"
+                f"{body}</p></td></tr></table>"
             )
-    if controller.busy:
+    streaming_visible = any(
+        str(message.get("role") or "") == "assistant" and message.get("streaming")
+        for message in messages[-24:]
+    )
+    if controller.busy and not streaming_visible:
         parts.append(
             '<p style="margin:8px 4px; color:#8D7D6E;">小页正在看字幕和笔记…</p>'
         )

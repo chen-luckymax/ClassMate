@@ -26,25 +26,13 @@ export function FocusPickRow({
 }: FocusPickRowProps) {
   const [editing, setEditing] = useState(false);
   const [listOpen, setListOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement | null>(null);
+  const moreRef = useRef<HTMLButtonElement | null>(null);
   const activeSource = SOURCE_KIND_OPTIONS.find((option) => option.id === sourceId);
   const hasExcerpts = excerpts.length > 0;
 
   useEffect(() => {
-    if (!listOpen) return;
-    const onPointerDown = (event: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) setListOpen(false);
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setListOpen(false);
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [listOpen]);
+    if (!hasExcerpts) setListOpen(false);
+  }, [hasExcerpts]);
 
   if (editing) {
     return (
@@ -81,21 +69,28 @@ export function FocusPickRow({
   }
 
   const preview = hasExcerpts ? excerptPreview(excerpts) : focusText.slice(0, 60);
-  const handleClearAll = () => { onClearFocus(); onClearExcerpts(); setListOpen(false); };
+  const handleClearAll = () => {
+    onClearFocus();
+    onClearExcerpts();
+    setListOpen(false);
+  };
 
   return (
-    <div className="focus-row" ref={rootRef}>
+    <div className="focus-row">
       <div className="focus-chip" aria-label="当前所指内容">
         <span className="focus-badge">{activeSource?.label ?? "来源"}</span>
         <span className="focus-chip-text" title={preview}>{preview}</span>
-        {hasExcerpts && excerpts.length > 1 ? (
+        {hasExcerpts ? (
           <button
+            ref={moreRef}
             type="button"
             className="focus-more"
             aria-label={`查看全部 ${excerpts.length} 条摘录`}
+            aria-expanded={listOpen}
+            aria-haspopup="listbox"
             onClick={() => setListOpen((value) => !value)}
           >
-            +{excerpts.length - 1}
+            {excerpts.length > 1 ? `+${excerpts.length - 1}` : "清单"}
           </button>
         ) : null}
         {!hasExcerpts ? (
@@ -108,7 +103,15 @@ export function FocusPickRow({
         </button>
       </div>
       <div className="focus-tools">
-        <button type="button" className="quick-btn" onClick={onPickScreen} disabled={disabled}>换图</button>
+        <button
+          type="button"
+          className="quick-btn"
+          title="重新截图"
+          onClick={onPickScreen}
+          disabled={disabled}
+        >
+          截图
+        </button>
         <button
           type="button"
           className={`quick-btn${picking ? " active" : ""}`}
@@ -120,7 +123,13 @@ export function FocusPickRow({
         </button>
       </div>
       {listOpen && hasExcerpts ? (
-        <FocusExcerptList excerpts={excerpts} onRemove={onRemoveExcerpt} onClearAll={handleClearAll} />
+        <FocusExcerptList
+          excerpts={excerpts}
+          anchorRef={moreRef}
+          onRemove={onRemoveExcerpt}
+          onClearAll={handleClearAll}
+          onClose={() => setListOpen(false)}
+        />
       ) : null}
     </div>
   );

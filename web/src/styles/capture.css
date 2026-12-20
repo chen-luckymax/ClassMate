@@ -91,6 +91,27 @@
   pointer-events: none;
 }
 
+.capture-question {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--surface-2);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.msg-shot {
+  display: block;
+  max-width: 220px;
+  max-height: 150px;
+  margin: 4px 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: #fff;
+  object-fit: contain;
+}
+
 .capture-actions {
   display: flex;
   flex-wrap: wrap;
@@ -170,6 +191,19 @@
   display: flex;
   gap: 6px;
   justify-content: flex-end;
+}
+
+/* tokens.css removes the default textarea outline; keep a visible keyboard focus ring here. */
+.capture-field textarea:focus-visible,
+.focus-edit-bar textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-color: var(--accent);
+}
+
+.capture-field:focus-within,
+.focus-edit-bar:focus-within {
+  border-radius: 9px;
 }
 
 /* ---------- P6.2 text pick / focus tools ---------- */

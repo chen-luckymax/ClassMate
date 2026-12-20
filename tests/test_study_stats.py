@@ -27,12 +27,14 @@ def _db(tmp_path: Path) -> Database:
 
 def test_record_study_idempotent_duplicate_does_not_accumulate(tmp_path: Path):
     db = _db(tmp_path)
-    first = record_study(db, 30, "classroom", run_id="run_1", dedupe_key="client-a:1")
-    second = record_study(db, 30, "classroom", run_id="run_1", dedupe_key="client-a:1")
+    started = "2026-12-19T11:00:00"
+    first = record_study(db, 30, "classroom", run_id="run_1", started_at=started, dedupe_key="client-a:1")
+    second = record_study(db, 30, "classroom", run_id="run_1", started_at=started, dedupe_key="client-a:1")
     assert first["duplicate"] is False
     assert second["duplicate"] is True
     assert second["accepted_seconds"] == first["accepted_seconds"] == 30.0
-    stats = get_study_stats(db)
+    # Fixed clock keeps this test independent of the wall-clock date.
+    stats = get_study_stats(db, now=datetime(2026, 12, 19, 12, 0, 0))
     assert abs(stats["today_minutes"] - 30.0 / 60.0) < 1e-9
     assert stats["breakdown"]["by_source"]["classroom"] == pytest.approx(30.0 / 60.0)
 
@@ -53,10 +55,13 @@ def test_record_study_clamps_and_rejects_bad_inputs(tmp_path: Path):
 
 def test_study_stats_manual_auto_breakdown_by_source(tmp_path: Path):
     db = _db(tmp_path)
-    record_study(db, 60, "manual")
-    record_study(db, 60, "focus")
-    record_study(db, 120, "auto")
-    record_study(db, 120, "classroom")
+    # Pass an explicit start time: relying on "today" made this test fail from
+    # midnight onward whenever the fixed ``now`` below was yesterday.
+    started = "2026-12-19T11:00:00"
+    record_study(db, 60, "manual", started_at=started)
+    record_study(db, 60, "focus", started_at=started)
+    record_study(db, 120, "auto", started_at=started)
+    record_study(db, 120, "classroom", started_at=started)
     now = datetime(2026, 12, 19, 12, 0, 0)
     stats = get_study_stats(db, now=now)
     breakdown = stats["breakdown"]
@@ -96,12 +101,24 @@ def test_focus_sessions_merge_into_study_stats(tmp_path: Path):
             "VALUES (?,?,?,?,?,?)",
             ("f1", "2026-12-19T09:00:00", "2026-12-19T09:25:00", 25.0, "focus", "test"),
         )
-    record_study(db, 120, "auto")
+    record_study(db, 120, "auto", started_at="2026-12-19T11:30:00")
     stats = get_study_stats(db, now=datetime(2026, 12, 19, 12, 0, 0))
     # 25 manual focus minutes + 2 auto minutes.
     assert stats["today_minutes"] == pytest.approx(27.0)
     assert stats["breakdown"]["manual_minutes"] == pytest.approx(25.0)
     assert stats["breakdown"]["auto_minutes"] == pytest.approx(2.0)
+
+
+def test_record_study_without_started_at_uses_real_today_but_fixed_now_ignores_it(tmp_path: Path):
+    """Anti-regression: omission of started_at writes the real date, so tests
+    that assert a historical ``now`` must pass started_at explicitly."""
+    db = _db(tmp_path)
+    record = record_study(db, 60, "auto")
+    assert record["date"] == datetime.now().date().isoformat()
+    # A fixed historical stats query must not accidentally count today's row.
+    legacy_day = datetime(2000, 1, 2, 12, 0, 0)
+    stats = get_study_stats(db, now=legacy_day)
+    assert stats["today_minutes"] == 0.0
 
 
 def test_migration_v6_to_v7_keeps_old_rows_and_adds_columns(tmp_path: Path):

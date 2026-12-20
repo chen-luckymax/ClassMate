@@ -92,6 +92,12 @@ def create_app(
             if worker is not None:
                 stopped = worker.stop(timeout=5.0)
                 application.state.worker = None if stopped else worker
+            try:
+                from ..llm import close_shared_clients
+
+                close_shared_clients()
+            except Exception:  # pragma: no cover - shutdown must not raise
+                LOGGER.debug("closing shared LLM clients failed", exc_info=True)
 
     app = FastAPI(
         title="ClassMate Local API",

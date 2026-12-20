@@ -53,28 +53,45 @@ def default_output_guard(answer: str, anchors: list[dict[str, Any]]) -> bool:
     return not bool(UNSAFE_ANSWER_RE.search(str(answer or "")))
 
 
-def build_llm_generator(settings: Any) -> Callable[[str], str] | None:
-    """Return a one-prompt generator backed by the configured chat model."""
+def build_llm_generator(settings: Any, on_delta: Callable[[str], None] | None = None) -> Callable[[str], str] | None:
+    """Return a one-prompt generator backed by the configured chat model.
+
+    When ``on_delta`` is given the underlying call uses SSE streaming and
+    forwards each text piece as it arrives; the generator still returns the
+    complete answer so the tutor can apply its guards/persistence unchanged.
+    """
     if settings is None or not getattr(settings, "llm_configured", False):
         return None
 
     def generate(prompt: str) -> str:
-        from ..llm import OpenAICompatibleClient
+        from ..llm import get_shared_client
 
-        client = OpenAICompatibleClient(settings)
-        try:
-            return client.chat(
-                [{"role": "user", "content": prompt}],
+        client = get_shared_client(settings)
+        messages = [{"role": "user", "content": prompt}]
+        if on_delta is not None and hasattr(client, "chat_stream"):
+            pieces: list[str] = []
+            for piece in client.chat_stream(
+                messages,
                 max_tokens=1200,
                 temperature=0.2,
                 timeout=45.0,
-                retries=0,
-            )
-        finally:
-            try:
-                client.close()
-            except Exception:
-                pass
+                retries=1,
+            ):
+                if not piece:
+                    continue
+                pieces.append(piece)
+                try:
+                    on_delta(piece)
+                except Exception:
+                    pass
+            return "".join(pieces)
+        return client.chat(
+            messages,
+            max_tokens=1200,
+            temperature=0.2,
+            timeout=45.0,
+            retries=1,
+        )
 
     return generate
 

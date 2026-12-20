@@ -330,6 +330,16 @@ class FocusCaptureOut(BaseModel):
     error: str = ""
 
 
+class ScreenShotOut(BaseModel):
+    """Local full-screen capture result: JPEG data URL or a readable failure."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ok: bool
+    image: str = ""
+    error: str = ""
+
+
 class ExplanationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -345,6 +355,7 @@ class ExplanationRequest(BaseModel):
     strategy: str = Field(default="", pattern="^(what|why|plain|example)?$")
     source_kind: str = Field(default="", pattern="^(video|code|text|screen)?$")
     history: list[ExplanationHistoryTurn] | None = Field(default=None, max_length=8)
+    image: str = Field(default="", max_length=12_000_000, description="网页圈选裁剪图的 data URL 或 base64；直接交给视觉模型，不做 OCR")
 
 
 class ExplanationEffectiveOut(BaseModel):
@@ -439,6 +450,8 @@ class WeakConceptOut(BaseModel):
     status: str = ""
     last_at: str = ""
     open_misconceptions: int = 0
+    # 证据来源：review 复盘答错过 / quiz 小测练习作答过 / marked 标记过没懂 / seen 见过一次。
+    evidence: list[str] = Field(default_factory=list)
     source_href: str = ""
 
 

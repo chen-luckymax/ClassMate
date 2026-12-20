@@ -21,7 +21,7 @@ interface CompanionFocusProps {
   onPickText: (text: string) => void;
   onSaveFocus: (text: string) => void;
   onCloseCapture: () => void;
-  onConfirmCapture: (text: string) => void;
+  onSendCapture: (image: string, question: string) => void;
 }
 
 /** Focus source row, multi-select pick mode and the screen-capture modal it opens. */
@@ -39,7 +39,7 @@ export function CompanionFocus({
   onPickText,
   onSaveFocus,
   onCloseCapture,
-  onConfirmCapture,
+  onSendCapture,
 }: CompanionFocusProps) {
   const [picking, setPicking] = useState(false);
   const cleanupRef = useRef<(() => void) | null>(null);
@@ -72,8 +72,8 @@ export function CompanionFocus({
 
   useEffect(() => () => cleanupRef.current?.(), []);
 
-  const handleConfirm = (text: string) => {
-    onConfirmCapture(text);
+  const handleSend = (image: string, question: string) => {
+    onSendCapture(image, question);
     requestAnimationFrame(() => inputRef.current?.focus());
   };
 
@@ -103,9 +103,8 @@ export function CompanionFocus({
       <FocusCapturePanel
         open={captureOpen}
         disabled={disabled}
-        initialText={focusText}
         onClose={onCloseCapture}
-        onConfirm={handleConfirm}
+        onSend={handleSend}
       />
     </>
   );

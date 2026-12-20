@@ -170,6 +170,74 @@ def test_attempt_mastered_reopen_and_focus_weak_stats(tmp_path: Path):
     assert service.overview(now=now)["stats"]["pending_count"] == 1
 
 
+def test_weak_concepts_only_include_evidence_backed(tmp_path: Path):
+    _, db, settings = _app_ctx(tmp_path)
+    db.initialize()
+    now = datetime.now().isoformat(timespec="seconds")
+    with db.transaction() as conn:
+        # 从未接触、没有任何作答 / 误解记录的概念，不应被列为薄弱点。
+        conn.execute(
+            "INSERT INTO concepts (name, status, strength, seen_count, first_at, last_at, mastery, confidence) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            ("路人甲概念", "learning", 0.5, 0, now, now, 0.2, 0.2),
+        )
+        # 小测 / 练习作答过（mastery_evidence），即使 seen_count=0 也算有证据。
+        conn.execute(
+            "INSERT INTO concepts (name, status, strength, seen_count, first_at, last_at, mastery, confidence) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            ("练习过概念", "confused", 0.3, 0, now, now, 0.3, 0.3),
+        )
+        conn.execute(
+            "INSERT INTO mastery_evidence (concept, signal, score, weight, source_ref, media_id, detail_json, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            ("练习过概念", "wrong", 0.3, 1.0, "quiz:x", "", "{}", now),
+        )
+        # 有未解误解，即使 seen_count=0 也算有证据。
+        conn.execute(
+            "INSERT INTO concepts (name, status, strength, seen_count, first_at, last_at, mastery, confidence) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            ("误解概念", "confused", 0.3, 0, now, now, 0.35, 0.3),
+        )
+        conn.execute(
+            "INSERT INTO misconceptions (id, concept, text, trigger_example, status, source_ref, media_id, created_at, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            ("mis_w", "误解概念", "还没搞懂这个", "", "open", "api", "", now, now),
+        )
+        # 已经练熟（掌握度 >= 0.7）且没有未解误解的概念，不应再出现在薄弱点里。
+        conn.execute(
+            "INSERT INTO concepts (name, status, strength, seen_count, first_at, last_at, mastery, confidence) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            ("已掌握概念", "mastered", 0.9, 3, now, now, 1.0, 0.9),
+        )
+        conn.execute(
+            "INSERT INTO mastery_evidence (concept, signal, score, weight, source_ref, media_id, detail_json, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            ("已掌握概念", "correct", 1.0, 1.0, "quiz:y", "", "{}", now),
+        )
+        # 仅复盘答错、没有 mastery_evidence 的概念：review 证据分支。
+        conn.execute(
+            "INSERT INTO concepts (name, status, strength, seen_count, first_at, last_at, mastery, confidence) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            ("复盘概念", "learning", 0.4, 1, now, now, 0.4, 0.4),
+        )
+        conn.execute(
+            "INSERT INTO review_items (id, item_key, question, answer, concept, due_at, interval_days, ease, "
+            "last_result, source_ref, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("rv_w", "rv_w", "q", "a", "复盘概念", now, 1.0, 2.5, "wrong", "run", now, now),
+        )
+
+    service = ReviewService(db, settings)
+    overview = service.overview()
+    by_name = {item["name"]: item for item in overview["weak_concepts"]}
+    assert "路人甲概念" not in by_name
+    assert "已掌握概念" not in by_name
+    assert "练习过概念" in by_name
+    assert "误解概念" in by_name
+    assert set(by_name["练习过概念"]["evidence"]) == {"quiz"}
+    assert set(by_name["误解概念"]["evidence"]) == {"marked"}
+    assert "review" in by_name["复盘概念"]["evidence"]
+
+
 def test_focus_stats_empty_and_review_api_flow(tmp_path: Path):
     app, db, settings = _app_ctx(tmp_path)
     with TestClient(app) as client:

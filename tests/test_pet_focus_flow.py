@@ -293,7 +293,7 @@ def test_chat_replies_with_general_source(qapp, tmp_path, monkeypatch):
     last = controller.current_chat()[-1]
     assert last["source"] == "通用"
     assert "和课程无关" not in last["content"]
-    assert last["content"] == "你好呀，今天听课顺不顺？"
+    assert last["content"] == "我在呢，怎么啦？"
 
 
 def test_study_goes_to_tutor(qapp, tmp_path, monkeypatch):

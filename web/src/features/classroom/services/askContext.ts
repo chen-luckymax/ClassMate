@@ -37,9 +37,17 @@ export function resolveAskContext(anchor: ChatMessage | null, input: AskInput): 
       excerpts: anchor.excerpts ?? [],
     };
   }
-  const excerpts = input.excerpts.map((item) => item.text);
+  // The manual focus line and every circled/screenshot item are kept as
+  // separate labeled blocks; neither source overwrites the other when they
+  // are merged into the request ``focus_text``.
+  const manual = input.focusText.trim();
+  const mergedItems = [
+    ...(manual ? [{ id: "manual", text: manual, source: "manual" as const }] : []),
+    ...input.excerpts,
+  ];
+  const excerpts = mergedItems.map((item) => item.text);
   return {
-    focusText: excerpts.length ? mergeFocusText(input.excerpts) : input.focusText,
+    focusText: mergeFocusText(mergedItems),
     focusContext: sectionContext(input.activeSection),
     playhead: input.playhead,
     concept: input.concept.trim(),

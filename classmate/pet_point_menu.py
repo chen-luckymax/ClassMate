@@ -1,4 +1,4 @@
-"""Custom-drawn popup for the "指哪问" entry menu (P6.3 A1).
+"""Custom-drawn popup for the "指哪问" entry menu (P6.3 A1 / P0-1).
 
 Replaces the native ``QMenu`` with a warm rounded card that matches the ask-card
 style. Every row shows an icon, a bold title and a one-line gray subtitle;
@@ -7,15 +7,29 @@ without touching a real mouse or injecting real keyboard input.
 
 The popup re-emits the three existing card signals:
 ``autoFocusRequested`` / ``pointRequested`` / ``areaFocusRequested``.
+
+P0-1 notes
+----------
+- The popup is owned by ``AskCard`` as a single reused instance: repeated
+  clicks toggle it instead of stacking a second top-level window.
+- The background is an opaque solid fill. The old combination of
+  ``WA_TranslucentBackground`` plus a ``QGraphicsDropShadowEffect`` does not
+  composite reliably on Windows (corners/edges render semi-transparent), so
+  the shadow effect and the translucent attribute are gone; the card and its
+  rounded border are painted directly in ``paintEvent``.
+- Geometry is clamped to the available screen geometry of the screen holding
+  the anchor; near the bottom edge the popup flips above the button.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, Qt, Signal
-from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent
+from typing import Any
+
+from PySide6.QtCore import QPoint, QRect, Qt, Signal
+from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QPainter, QPaintEvent, QPalette
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
-    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QVBoxLayout,
@@ -24,10 +38,14 @@ from PySide6.QtWidgets import (
 
 # Row descriptors: (icon, title, subtitle, signal key).
 POINT_MENU_ITEMS: tuple[tuple[str, str, str, str], ...] = (
-    ("🔍", "自动识别当前内容", "读字幕和当前笔记，不用框选", "auto"),
-    ("🖼️", "截图/框选屏幕", "圈出屏幕上想看的区域", "point"),
-    ("✍️", "划字读取文字", "在文字上划一下读取内容", "area"),
+    ("⏱️", "识别当前播放位置", "按课堂播放进度定位字幕/笔记，不读桌面", "auto"),
+    ("🖼️", "框选屏幕提问", "框出任意区域，把截图原图发给小页看图分析", "point"),
+    ("✍️", "划字读取文字", "拖选屏幕上的文字区域，识别成可问的文字", "area"),
 )
+
+MENU_BG = "#FFFBF4"
+MENU_BORDER = "#E8DAC8"
+MENU_RADIUS = 16
 
 
 class _PointRow(QFrame):
@@ -132,15 +150,16 @@ class PointMenuPopup(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowFlags(Qt.Popup | Qt.FramelessWindowHint | Qt.Tool)
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        # Opaque native window: no WA_TranslucentBackground, no drop shadow
+        # effect (that combo renders semi-transparent on Windows).
         self.setObjectName("pointMenu")
         self.setFocusPolicy(Qt.StrongFocus)
-
-        shadow = QGraphicsDropShadowEffect(self)
-        shadow.setBlurRadius(22)
-        shadow.setOffset(0, 6)
-        shadow.setColor(QColor(55, 34, 18, 52))
-        self.setGraphicsEffect(shadow)
+        self.setAutoFillBackground(True)
+        palette = self.palette()
+        palette.setColor(QPalette.Window, QColor(MENU_BG))
+        palette.setColor(QPalette.WindowText, QColor("#33271F"))
+        self.setPalette(palette)
+        self.setAttribute(Qt.WA_OpaquePaintEvent, True)
 
         self._current = 0
         self._rows: list[_PointRow] = []
@@ -175,13 +194,52 @@ class PointMenuPopup(QFrame):
     def set_current_index(self, index: int) -> None:
         self._highlight(index)
 
-    def show_at(self, global_pos: QPoint) -> None:
-        """Size to content, anchor at ``global_pos`` and take keyboard focus."""
+    def show_at(
+        self,
+        anchor: QPoint,
+        *,
+        above_anchor: QPoint | None = None,
+        area: QRect | None = None,
+    ) -> None:
+        """Size to content, anchor at ``anchor`` and take keyboard focus.
+
+        The popup is clamped to ``area`` (the available screen geometry).
+        When it does not fit below the anchor and ``above_anchor`` is given,
+        it flips above the button.
+        """
         self.adjustSize()
-        self.move(global_pos)
+        width, height = self.width(), self.height()
+        if area is None:
+            screen = QApplication.screenAt(anchor) or QApplication.primaryScreen()
+            area = screen.availableGeometry() if screen is not None else None
+
+        x, y = int(anchor.x()), int(anchor.y())
+        if area is not None:
+            if x + width > area.right():
+                x = area.right() - width
+            if x < area.left():
+                x = area.left()
+            if y + height > area.bottom() and above_anchor is not None:
+                y = int(above_anchor.y()) - height - 2
+            if y + height > area.bottom():
+                y = area.bottom() - height
+            if y < area.top():
+                y = area.top()
+
+        self.move(x, y)
         self.show()
         self.setFocus()
         self._highlight(0)
+
+    # -- painting --------------------------------------------------------
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setPen(QColor(MENU_BORDER))
+        painter.setBrush(QColor(MENU_BG))
+        painter.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), MENU_RADIUS, MENU_RADIUS)
+        painter.end()
 
     # -- keyboard --------------------------------------------------------
 

@@ -18,20 +18,27 @@ from typing import Any
 # Short keyword rules kept as a deterministic fallback. The old rule reply
 # led with a meta explanation ("这句和课程无关…"); that preamble is gone now.
 _CHAT_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
-    (("你好", "嗨", "在吗"), "你好呀，今天听课顺不顺？"),
+    (("你好", "嗨", "在吗"), "我在呢，怎么啦？"),
     (("谢谢", "感谢"), "不客气，有不懂的随时问我～"),
     (("晚安",), "晚安，好好休息～"),
     (("再见", "拜拜"), "再见啦，下次听课见～"),
     (("你是谁",), "我是陪你上课的小页，帮你盯字幕、讲难点。"),
     (("加油",), "加油，坚持听完这一段就赢啦～"),
-    (("我累了", "累了"), "累了就歇两分钟，看看远处，再继续～"),
+    (("我累了", "累了", "有点累", "好累", "好困", "困了"), "累了就歇两分钟，看看远处，再继续～"),
+    (("别讲笔记", "别背笔记", "别老讲", "别只顾着", "不用讲笔记", "没让你讲", "谁让你讲", "别念了", "别讲了"), "好，先不讲笔记。你想聊什么，或者想让我做什么，直接说。"),
+    (("停一下", "先停"), "好，先停。需要我做什么你直接说。"),
+    (("我只是", "我刚才", "并没有", "没干什么", "没干嘛", "不是那个意思", "误会", "想多了"), "原来是这样，我刚才想多了 😅 你说，我听着。"),
+    (("没听懂", "听不懂", "没看懂", "看不懂", "有点懵", "好懵"), "哪里没懂？把那句或那一小段圈出来，我换个更直白的说法。"),
+    (("在干嘛", "在干什么", "干嘛呢", "干什么呢", "干啥呢"), "我在陪你上课呀，顺便等你随时叫我。怎么啦？"),
+    (("好饿", "饿了"), "饿了就先垫两口，别硬撑～"),
+    (("好无聊", "无聊", "好烦", "烦死", "崩溃了", "服了", "无语"), "怎么啦？想吐槽就吐槽，我听着。"),
 )
 
 # Summons with no keyword match, e.g. "小夜 小夜".
 _FALLBACK_REPLY = "我在呢，怎么啦？"
 
 # Bounds for the lightweight model call.
-CHAT_MAX_TOKENS = 180
+CHAT_MAX_TOKENS = 120
 CHAT_TEMPERATURE = 0.6
 CHAT_TIMEOUT = 9.0
 
@@ -64,7 +71,8 @@ def build_chat_messages(question: str, *, course_title: str = "") -> list[dict[s
     title_line = f"当前课程：《{title}》。" if title else ""
     system = (
         "你是陪用户上课的一对一学习小助手，叫小页。"
-        "课间闲聊时回复 1–2 句，简短自然、口语化，别长篇大论；"
+        "当前是课间闲聊或普通对话：回复 1–2 句，最多 45 个字，简短自然、口语化；"
+        "不要主动讲课程、不要背笔记、不要长篇大论；除非对方明确问课程内容，才谈课程。"
         "不要一上来解释这句话和课程无关，直接回应对方。" + title_line
     )
     return [
@@ -74,10 +82,10 @@ def build_chat_messages(question: str, *, course_title: str = "") -> list[dict[s
 
 
 def _default_client(settings: Any) -> Any:
-    """Build the shared OpenAI-compatible client. Split out for monkeypatch."""
-    from .llm import OpenAICompatibleClient
+    """Return the shared OpenAI-compatible client. Split out for monkeypatch."""
+    from .llm import get_shared_client
 
-    return OpenAICompatibleClient(settings)
+    return get_shared_client(settings)
 
 
 def _trim_model_reply(text: str) -> str:
@@ -95,37 +103,50 @@ def chat_reply(
     *,
     client: Any = None,
     course_title: str = "",
+    on_delta: Any = None,
 ) -> ChatReply:
     """Produce a chat reply, falling back to rules on any failure.
 
     Never raises: timeouts, model errors and empty answers all degrade to the
     rule reply. When the model is not configured, no client is constructed.
+    ``on_delta`` receives streamed text pieces so the card can render as the
+    model speaks; the returned reply is still the trimmed final text.
     """
     if not bool(getattr(settings, "llm_configured", False)):
         return ChatReply(fallback_chat_reply(question), "通用", False)
 
     messages = build_chat_messages(question, course_title=course_title)
-    own_client: Any = None
     try:
         if client is None:
-            own_client = _default_client(settings)
-            client = own_client
-        text = client.chat(
-            messages,
-            max_tokens=CHAT_MAX_TOKENS,
-            temperature=CHAT_TEMPERATURE,
-            timeout=CHAT_TIMEOUT,
-            retries=0,
-        )
+            client = _default_client(settings)
+        if on_delta is not None and hasattr(client, "chat_stream"):
+            pieces: list[str] = []
+            for piece in client.chat_stream(
+                messages,
+                max_tokens=CHAT_MAX_TOKENS,
+                temperature=CHAT_TEMPERATURE,
+                timeout=CHAT_TIMEOUT,
+                retries=0,
+            ):
+                if not piece:
+                    continue
+                pieces.append(piece)
+                try:
+                    on_delta(piece)
+                except Exception:
+                    pass
+            text = "".join(pieces)
+        else:
+            text = client.chat(
+                messages,
+                max_tokens=CHAT_MAX_TOKENS,
+                temperature=CHAT_TEMPERATURE,
+                timeout=CHAT_TIMEOUT,
+                retries=0,
+            )
         reply = _trim_model_reply(text)
         if not reply:
             return ChatReply(fallback_chat_reply(question), "通用", False)
         return ChatReply(reply, "通用", True)
     except Exception:
         return ChatReply(fallback_chat_reply(question), "通用", False)
-    finally:
-        if own_client is not None:
-            try:
-                own_client.close()
-            except Exception:
-                pass

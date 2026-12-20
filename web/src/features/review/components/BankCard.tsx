@@ -1,8 +1,8 @@
-import { useMemo, useState } from "react";
-import { AlertCircle, Search, Star } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import type { BankReviewItem } from "../reviewTypes";
 import { isDue, isMastered, sourceTitle } from "../reviewFormat";
 import { BankRow } from "./BankRow";
+import { BankFilterRow } from "./BankFilterRow";
 
 type TabKey = "due" | "later" | "mastered" | "all";
 const PAGE_SIZE = 8;
@@ -11,18 +11,33 @@ interface BankCardProps {
   items: BankReviewItem[];
   activeKey: string;
   busy: boolean;
+  /** 外部指定的概念筛选（薄弱点卡片「去练这个概念」联动）。 */
+  initialConcept?: string;
   onSelect: (item: BankReviewItem) => void;
   onReopen: (item: BankReviewItem) => void;
+  onClearConceptFilter?: () => void;
 }
 
-export function BankCard({ items, activeKey, busy, onSelect, onReopen }: BankCardProps) {
+export function BankCard({
+  items,
+  activeKey,
+  busy,
+  initialConcept = "",
+  onSelect,
+  onReopen,
+  onClearConceptFilter,
+}: BankCardProps) {
   const [tab, setTab] = useState<TabKey>("due");
   const [query, setQuery] = useState("");
   const [course, setCourse] = useState("");
-  const [concept, setConcept] = useState("");
+  const [concept, setConcept] = useState(initialConcept);
   const [starredOnly, setStarredOnly] = useState(false);
   const [needsWorkOnly, setNeedsWorkOnly] = useState(false);
   const [expanded, setExpanded] = useState(false);
+
+  useEffect(() => {
+    setConcept(initialConcept);
+  }, [initialConcept]);
 
   const groups = useMemo(() => {
     const due: BankReviewItem[] = [];
@@ -37,7 +52,10 @@ export function BankCard({ items, activeKey, busy, onSelect, onReopen }: BankCar
   }, [items]);
 
   const courses = useMemo(() => Array.from(new Set(items.map(sourceTitle).filter(Boolean))), [items]);
-  const concepts = useMemo(() => Array.from(new Set(items.map((i) => i.concept?.trim()).filter(Boolean) as string[])), [items]);
+  const concepts = useMemo(
+    () => Array.from(new Set(items.map((i) => i.concept?.trim()).filter(Boolean) as string[])),
+    [items],
+  );
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -66,7 +84,7 @@ export function BankCard({ items, activeKey, busy, onSelect, onReopen }: BankCar
   };
 
   return (
-    <article className="bank-card" aria-label="待复习队列">
+    <article id="review-bank" className="bank-card" aria-label="待复习队列">
       <div className="bank-head">
         <div>
           <h2 className="font-serif text-[19px] font-bold text-ink">题库</h2>
@@ -90,42 +108,24 @@ export function BankCard({ items, activeKey, busy, onSelect, onReopen }: BankCar
         ))}
       </div>
 
-      <div className="bank-filters">
-        <label className="bank-search">
-          <Search size={14} aria-hidden="true" />
-          <input
-            type="search"
-            value={query}
-            placeholder="搜题目、概念或来源"
-            onChange={(event) => { setQuery(event.target.value); setExpanded(false); }}
-            aria-label="搜索题库"
-          />
-        </label>
-        <select
-          className="bank-select"
-          value={course}
-          onChange={(event) => { setCourse(event.target.value); setExpanded(false); }}
-          aria-label="按课程筛选"
-        >
-          <option value="">全部课程</option>
-          {courses.map((name) => <option key={name} value={name}>{name}</option>)}
-        </select>
-        <select
-          className="bank-select"
-          value={concept}
-          onChange={(event) => { setConcept(event.target.value); setExpanded(false); }}
-          aria-label="按概念筛选"
-        >
-          <option value="">全部概念</option>
-          {concepts.map((name) => <option key={name} value={name}>{name}</option>)}
-        </select>
-        <button type="button" className={`bank-chip${starredOnly ? " on" : ""}`} aria-pressed={starredOnly} onClick={() => setStarredOnly((v) => !v)}>
-          <Star size={13} aria-hidden="true" /> 只看重点
-        </button>
-        <button type="button" className={`bank-chip${needsWorkOnly ? " on" : ""}`} aria-pressed={needsWorkOnly} onClick={() => setNeedsWorkOnly((v) => !v)}>
-          <AlertCircle size={13} aria-hidden="true" /> 只看没懂
-        </button>
-      </div>
+      <BankFilterRow
+        query={query}
+        courses={courses}
+        concepts={concepts}
+        course={course}
+        concept={concept}
+        starredOnly={starredOnly}
+        needsWorkOnly={needsWorkOnly}
+        onQueryChange={(value) => { setQuery(value); setExpanded(false); }}
+        onCourseChange={(value) => { setCourse(value); setExpanded(false); }}
+        onConceptChange={(value) => {
+          setConcept(value);
+          setExpanded(false);
+          if (!value) onClearConceptFilter?.();
+        }}
+        onToggleStar={() => setStarredOnly((v) => !v)}
+        onToggleNeedsWork={() => setNeedsWorkOnly((v) => !v)}
+      />
 
       {visible.length === 0 ? (
         <p className="bank-empty">这一组暂时没有题目；调整筛选，或去课堂做一道随堂题。</p>

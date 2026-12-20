@@ -209,6 +209,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/vision/screenshot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Vision Screenshot
+         * @description Grab the full screen on the local machine; no ``getDisplayMedia`` picker.
+         *
+         *     A failed grab returns ``ok=False`` with a readable reason instead of a
+         *     500, so the frontend can keep the upload-image fallback on screen.
+         */
+        post: operations["vision_screenshot_api_v1_vision_screenshot_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/presence": {
         parameters: {
             query?: never;
@@ -1623,6 +1646,24 @@ export interface components {
              */
             needs_work: number;
         };
+        /**
+         * ScreenShotOut
+         * @description Local full-screen capture result: JPEG data URL or a readable failure.
+         */
+        ScreenShotOut: {
+            /** Ok */
+            ok: boolean;
+            /**
+             * Image
+             * @default
+             */
+            image: string;
+            /**
+             * Error
+             * @default
+             */
+            error: string;
+        };
         /** SourceDescriptorOut */
         SourceDescriptorOut: {
             /** Source Key */
@@ -1917,6 +1958,8 @@ export interface components {
              * @default 0
              */
             open_misconceptions: number;
+            /** Evidence */
+            evidence?: string[];
             /**
              * Source Href
              * @default
@@ -2621,6 +2664,62 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FocusCaptureOut"];
+                };
+            };
+            /** @description 缺少或无效的访问令牌 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description 来源不被允许 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description 请求参数不合法 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description 服务器内部错误 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    vision_screenshot_api_v1_vision_screenshot_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScreenShotOut"];
                 };
             };
             /** @description 缺少或无效的访问令牌 */

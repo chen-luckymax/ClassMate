@@ -58,6 +58,15 @@ MAX_JOBS_KEPT = 32
 MAX_SHORT_AUDIO_BYTES = 3 * 1024 * 1024
 SHORT_BODY_CAP = 5 * 1024 * 1024
 DEFAULT_SHORT_TIMEOUT = 30.0
+# Polling backoff ladders: short desktop questions are answered in well under a
+# second when warm, so probe fast first and slow down to avoid waking the
+# worker HTTP thread on a long video decode.
+SHORT_POLL_LADDER = (0.03, 0.05, 0.10, 0.20)
+LONG_POLL_LADDER = (0.10, 0.20, 0.50)
+
+
+def _poll_delay(ladder: tuple[float, ...], attempt: int) -> float:
+    return ladder[min(max(0, attempt), len(ladder) - 1)]
 
 
 def token_path(settings: Settings) -> Path:
@@ -342,7 +351,15 @@ class ASRWorker:
         self, job_id: str, payload: dict[str, Any], abort: threading.Event | None = None
     ) -> None:
         started = time.time()
-        self._set_job(job_id, status="running", message="加载转写模型", progress=0.02)
+        existing = self._job(job_id) or {}
+        queued_s = round(time.time() - float(existing.get("created_ts") or started), 3)
+        self._set_job(
+            job_id,
+            status="running",
+            message="加载转写模型",
+            progress=0.02,
+            queued_s=queued_s,
+        )
         self._touch()
         try:
             import numpy as np
@@ -756,10 +773,12 @@ def transcribe_via_worker(
     job_id = str(started["job_id"])
     deadline = time.time() + max(30.0, float(timeout))
     last_progress = -1.0
+    attempt = 0
     while time.time() < deadline:
         job = _json_request(settings, "GET", f"/jobs/{job_id}", timeout=5.0)
         if not job:
-            time.sleep(0.5)
+            time.sleep(_poll_delay(LONG_POLL_LADDER, attempt))
+            attempt += 1
             continue
         value = float(job.get("progress") or 0.0)
         if progress and value >= last_progress + 0.02:
@@ -778,7 +797,8 @@ def transcribe_via_worker(
         if job.get("status") == "error":
             print(f"[asr-worker] {job.get('error') or '转写失败'}", file=sys.stderr, flush=True)
             return None
-        time.sleep(0.5)
+        time.sleep(_poll_delay(LONG_POLL_LADDER, attempt))
+        attempt += 1
     print("[asr-worker] 等待转写超时，回退到当前进程转写", file=sys.stderr, flush=True)
     return None
 
@@ -825,10 +845,12 @@ def transcribe_short_via_worker(
         return None
     job_id = str(started["job_id"])
     deadline = time.time() + max(5.0, float(timeout))
+    attempt = 0
     while time.time() < deadline:
         job = _json_request(settings, "GET", f"/jobs/{job_id}", timeout=5.0)
         if not job:
-            time.sleep(0.2)
+            time.sleep(_poll_delay(SHORT_POLL_LADDER, attempt))
+            attempt += 1
             continue
         if job.get("status") == "done":
             return str(job.get("text") or "")
@@ -837,7 +859,8 @@ def transcribe_short_via_worker(
         if job.get("status") == "error":
             print(f"[asr-worker] 短音频转写失败：{job.get('error') or '未知错误'}", file=sys.stderr, flush=True)
             return None
-        time.sleep(0.2)
+        time.sleep(_poll_delay(SHORT_POLL_LADDER, attempt))
+        attempt += 1
     print("[asr-worker] 短音频转写超时，回退到当前进程转写", file=sys.stderr, flush=True)
     return None
 
@@ -855,20 +878,35 @@ def warmup_worker(settings: Settings, *, model: str = "", timeout: float = 60.0)
 
 _LAST_SPAWN = 0.0
 _SPAWN_FAILED_AT = 0.0
+# One in-process caller spawns/waits for the worker; concurrent callers queue
+# here and then reuse the healthy worker instead of hitting the old 8s guard,
+# returning "" and forcing a slow in-process Whisper reload on the first clip.
+_ENSURE_LOCK = threading.Lock()
 
 
 def ensure_worker(settings: Settings) -> str:
     """Start the worker if needed and return its base URL, or an empty string."""
+    with _ENSURE_LOCK:
+        return _ensure_worker_locked(settings)
+
+
+def _ensure_worker_locked(settings: Settings) -> str:
     global _LAST_SPAWN, _SPAWN_FAILED_AT
     if health(settings) is not None:
         return worker_url(settings)
     now = time.time()
     if now - _SPAWN_FAILED_AT < 30.0:
         return ""
-    # Do not stampede: one CLI process may spawn while another is starting.
     if now - _LAST_SPAWN < 8.0:
-        return ""
-    _LAST_SPAWN = now
+        # A previous spawn from this process has not answered /health yet (or
+        # its process is still coming up). Wait briefly for it instead of
+        # returning "" and triggering the in-process fallback.
+        deadline = _LAST_SPAWN + 8.0
+        while time.time() < deadline:
+            if health(settings, timeout=1.0) is not None:
+                return worker_url(settings)
+            time.sleep(0.3)
+    _LAST_SPAWN = time.time()
     load_token(settings)
     log_path = settings.data_dir / "logs" / "asr_worker.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)

@@ -46,6 +46,50 @@ _IMAGE_LINE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
 
 
 class PetFocusMixin:
+    def _find_stream_message(self, run_id: str) -> dict[str, Any] | None:
+        for message in reversed(self._chat(run_id)):
+            if message.get("streaming"):
+                return message
+        return None
+
+    def _replace_stream_message(
+        self,
+        run_id: str,
+        content: str,
+        *,
+        source: str = "",
+        error: bool = False,
+        append_if_missing: bool = True,
+    ) -> None:
+        message = self._find_stream_message(run_id)
+        if message is not None:
+            message["content"] = content
+            message["source"] = source
+            message.pop("streaming", None)
+            if error:
+                message["error"] = True
+            else:
+                message.pop("error", None)
+            return
+        if not append_if_missing:
+            return
+        payload: dict[str, Any] = {"role": "assistant", "content": content, "source": source}
+        if error:
+            payload["error"] = True
+        self._append_chat(run_id, payload)
+
+    def _on_answer_delta(self, run_id: str, text: str) -> None:
+        message = self._find_stream_message(run_id)
+        if message is None:
+            message = {"role": "assistant", "content": text, "source": "", "streaming": True}
+            self._append_chat(run_id, message)
+        else:
+            message["content"] = text
+        if self.run and self.run.get("run_id") == run_id:
+            self.conversationChanged.emit()
+
+    def _on_chat_delta(self, run_id: str, text: str) -> None:
+        self._on_answer_delta(run_id, text)
     """Shared focus-ladder / intent-handler behaviour for the pet controller."""
 
     # -- focus ladder / action confirm ---------------------------------
@@ -178,20 +222,43 @@ class PetFocusMixin:
         except OSError:
             LOGGER.debug("release preview failed: %s", preview, exc_info=True)
 
+    def _detach_pending_preview(self) -> str:
+        """Take ownership of the pending preview path without deleting the file."""
+        pending = self.pending_focus
+        if not isinstance(pending, dict):
+            return ""
+        preview = str(pending.get("preview_path") or "")
+        if preview:
+            pending["preview_path"] = ""
+        return preview
+
     def begin_focus_loading(self, kind: str) -> int:
         """Enter the loading state for a focus request; return its generation token."""
         self._focus_generation += 1
         self._release_pending_preview()
         token = self._focus_generation
+        loading_text = (
+            "划选要读的文字区域，松开后只识别文字…"
+            if str(kind or "") == "text"
+            else "框选画面，松手直接发图给小页看图（不识字）…"
+        )
+        mode = str(kind or "")
+        source_label = (
+            "来自：划字 · 只识别文字（不发送截图）"
+            if mode == "text"
+            else "来自：截图提问 · 直接发图（自动发送）"
+        )
         self.pending_focus = {
             "run_id": str(self.run["run_id"] or "") if self.run else "",
             "status": "loading",
-            "source_kind": str(kind or ""),
+            "source_kind": mode,
             "focus_error": "",
-            "loading_text": "正在识别… 请稍等",
+            "loading_text": loading_text,
             "context": {},
-            "source_label": "",
+            "source_label": source_label if mode in {"text", "region"} else "",
             "preview_path": "",
+            "image_paths": [],
+            "image_only": False,
         }
         self.focusUiChanged.emit()
         return token
@@ -215,33 +282,208 @@ class PetFocusMixin:
         snippet = " ".join(str(text or "").split())
         if error or len(snippet) < 2:
             message = str(error or "").strip() or "没看清框里的字，框紧一点再试一次"
-            self._pending_focus_error(message)
+            self._pending_focus_error(message, source_kind=self._pending_source_kind())
             return
+        preview_path = self._detach_pending_preview()
         source_kind = self._pending_source_kind()
-        self.present_focus(text, source_kind=source_kind)
+        if source_kind == "area_text":
+            source_label = "来自：划字 · 拖选区域识别（只出文字）"
+        elif source_kind == "screen":
+            source_label = "来自：截图 · 识别到的文字"
+        else:
+            source_label = ""
+        # Text mode must look like text, not a screenshot: no thumbnail is
+        # kept for an OCR crop, and any legacy preview is discarded here.
+        if preview_path:
+            try:
+                Path(preview_path).unlink(missing_ok=True)
+            except OSError:
+                pass
+        self.present_focus(
+            text,
+            source_kind=source_kind,
+            source_label=source_label,
+            preview_path="",
+        )
 
     def _pending_source_kind(self) -> str:
         """Map the picker mode recorded in pending_focus to a stored source_kind."""
         raw = str((self.pending_focus or {}).get("source_kind") or "")
         return {"text": "area_text", "region": "screen"}.get(raw, raw or "screen")
 
-    def auto_focus_current(self) -> bool:
-        """Present the current content as a ready focus, no OCR call.
+    def _resolve_ask_images(
+        self,
+        images: list[str] | None,
+        focus_context: dict[str, Any] | None,
+        source_kind: str,
+    ) -> tuple[list[str], dict[str, Any] | None, str]:
+        """Resolve image paths for an ask; a pending screenshot answers follow-ups."""
+        image_paths = [str(item) for item in (images or []) if str(item).strip()]
+        pending = self.pending_focus if isinstance(self.pending_focus, dict) else None
+        if (
+            not image_paths
+            and pending
+            and pending.get("image_only")
+            and pending.get("status") == "ready"
+            and not focus_context
+        ):
+            image_paths = [
+                str(item)
+                for item in (pending.get("image_paths") or [pending.get("preview_path")])
+                if str(item).strip()
+            ]
+        if image_paths and not focus_context:
+            if pending and pending.get("image_only"):
+                existing = pending.get("context")
+                focus_context = dict(existing) if isinstance(existing, dict) else {}
+                source_kind = source_kind or str(pending.get("source_kind") or "screen_image")
+            else:
+                focus_context = {
+                    "kind": "screen",
+                    "content": "",
+                    "timecode": format_timestamp(self.t),
+                    "section": "",
+                    "before_after": {"before": [], "after": []},
+                }
+                source_kind = source_kind or "screen_image"
+        return image_paths, focus_context, source_kind
 
-        Prefer the AI note for the section under the playhead; only fall back to
-        the subtitle window when there is no section or no usable note sentence.
-        A final fallback reads the first usable note paragraph. If nothing usable
-        exists, an error state with a plain-language hint is recorded and False
-        is returned.
+    def _ask_image_strategy(self, strategy: str) -> bool:
+        """Strategy button on an image-only pending focus: keep the image attached."""
+        from .tutor import focus_flow
+
+        pending = self.pending_focus if isinstance(self.pending_focus, dict) else None
+        if not pending:
+            return False
+        ctx = dict(pending.get("context") or {})
+        try:
+            question = focus_flow.build_strategy_question(strategy, "screen")
+        except ValueError:
+            self._set_status("这个讲法现在用不了，换一个试试。")
+            return False
+        options = focus_flow.strategy_options("screen")
+        label = next((item["label"] for item in options if item["key"] == strategy), strategy)
+        image_paths = [str(item) for item in (pending.get("image_paths") or []) if str(item).strip()]
+        if not image_paths:
+            self._set_status("截图文件不见了，点「重圈」再框一次。")
+            return False
+        return self.ask(
+            question,
+            focus_text="",
+            display_text=f"【截图追问】{label}",
+            focus_context=ctx,
+            source_kind=str(pending.get("source_kind") or "screen_image"),
+            images=image_paths,
+        )
+
+    def present_focus_image(self, image_path: str, *, token: object = None) -> bool:
+        """Attach a picked screenshot as an image-only focus (no OCR).
+
+        The PNG stays in ``pending_focus`` so the card previews it, the first
+        question sends the image itself to the vision model, and follow-ups keep
+        seeing it until the learner re-picks or cancels.
         """
+        if token is not None and token != self._focus_generation:
+            return False
+        if not self.run:
+            self._pending_focus_error("先点「打开网页」导入或生成一节课，再框选屏幕提问。")
+            return False
+        path = str(image_path or "").strip()
+        if not path or not Path(path).is_file():
+            self._pending_focus_error("截图没保存好，重新框一次试试。")
+            return False
+        from .tutor import focus_flow
+
+        try:
+            ctx = focus_flow.normalize_focus_context(
+                kind="screen",
+                content="",
+                timecode=format_timestamp(self.t),
+                section="",
+                before_after=None,
+            )
+        except Exception as exc:
+            self._pending_focus_error(f"这张截图没准备好：{desktop_theme.brief(str(exc), 80)}")
+            return False
         self._focus_generation += 1
+        self._release_pending_preview()
+        self.pending_focus = {
+            "run_id": str(self.run["run_id"] or ""),
+            "context": ctx,
+            "strategy": "",
+            "source_kind": "screen_image",
+            "status": "ready",
+            "focus_error": "",
+            "source_label": "来自：框选截图 · 原图直接交给小页看图（不做文字识别）",
+            "preview_path": path,
+            "image_paths": [path],
+            "image_only": True,
+        }
+        self.pending_action = None
+        self.focusUiChanged.emit()
+        return True
+
+    def ask_image_default(self, image_path: str) -> bool:
+        """Send the screenshot straight away and clear the pending panel.
+
+        One-shot by design: once the image is dispatched the preview panel is
+        removed immediately (no persistent thumbnail squeezing the chat), and
+        the temporary crop is deleted after the answer worker finishes.
+        """
+        pending = self.pending_focus if isinstance(self.pending_focus, dict) else None
+        if not pending or not pending.get("image_only"):
+            return False
+        ctx = pending.get("context") if isinstance(pending.get("context"), dict) else {}
+        from .tutor import DEFAULT_IMAGE_ASK
+
+        started = self.ask(
+            DEFAULT_IMAGE_ASK,
+            focus_text="",
+            display_text="【截图已发送】请小页看看这张图在讲什么、有没有问题",
+            focus_context=ctx,
+            source_kind="screen_image",
+            images=[str(image_path)],
+            ephemeral_images=True,
+        )
+        if not started:
+            return False
+        # Transfer ownership of the temp image to the worker; drop the panel.
+        self._detach_pending_preview()
+        self.pending_focus = None
+        self.focusUiChanged.emit()
+        return True
+
+    def auto_focus_current(self) -> bool:
+        """Present what the lecture is at the *fresh* playhead, no OCR call.
+
+        This entry reads the course playback position (browser presence beacon),
+        not the desktop window. If no fresh playhead was reported we refuse to
+        guess from the first note paragraph: the error says what is known (last
+        known time) and points to screenshot questioning instead.
+        """
+        from .desktop_runs import read_ui_t
+
+        self._focus_generation += 1
+        if not self.run:
+            self._pending_focus_error("先点「打开网页」导入或生成一节课，再识别当前播放位置。")
+            return False
+        self._refresh_playhead()
+        ui = read_ui_t(self.settings, self.run["run_id"])
+        if not bool(ui.get("fresh")):
+            last = format_timestamp(self.t)
+            self._pending_focus_error(
+                f"现在没收到正在播放的位置（浏览器跟播没有上报），小页只知道上次记到 {last}，"
+                "不能假装知道你看到哪；请改用「框选屏幕提问」问这一屏，或装好跟播扩展再试。"
+            )
+            return False
         snippet = self._current_note_section_snippet()
         if snippet is None:
             snippet = self._current_subtitle_snippet()
         if snippet is None:
-            snippet = self._note_paragraph_snippet()
-        if snippet is None:
-            self._pending_focus_error("当前还没有可识别的字幕或笔记内容，先点开一节课再试。")
+            self._pending_focus_error(
+                f"播放位置 {format_timestamp(self.t)} 附近没有可用的笔记或字幕，"
+                "小页不会拿别的段落冒充；请改用「框选屏幕提问」问这一屏。"
+            )
             return False
         ok = self.present_focus(
             snippet["text"],
@@ -313,7 +555,11 @@ class PetFocusMixin:
             match = re.search(r"(\d+)", str(section.get("id") or ""))
             index = int(match.group(1)) if match else 0
         index_label = f"第 {index} 节" if index > 0 else "本节"
-        source_label = f"来自：{index_label} · {title}（{format_timestamp(start)}–{format_timestamp(end)}）"
+        playhead_label = format_timestamp(self.t)
+        source_label = (
+            f"来自：当前播放位置 {playhead_label} · {index_label} · {title}"
+            f"（{format_timestamp(start)}–{format_timestamp(end)}）"
+        )
         return {
             "text": sentence,
             "kind": "note",
@@ -411,7 +657,9 @@ class PetFocusMixin:
             "timecode": timecode,
             "section": str(window.get("title") or ""),
             "before_after": {"before": before, "after": after},
-            "source_label": f"来自：字幕 {timecode} 附近",
+            "source_label": (
+                f"来自：当前播放位置 {format_timestamp(self.t)} · 字幕 {timecode} 附近"
+            ),
         }
 
     def _note_paragraph_snippet(self) -> dict[str, Any] | None:
@@ -443,9 +691,10 @@ class PetFocusMixin:
             ctx = self.pending_focus.get("context") or {}
             from .tutor import focus_flow
 
+            image_only = bool(self.pending_focus.get("image_only"))
             pending = {
                 "content": str(ctx.get("content") or ""),
-                "kind": str(ctx.get("kind") or ""),
+                "kind": "screen" if image_only else str(ctx.get("kind") or ""),
                 "section": str(ctx.get("section") or ""),
                 "timecode": str(ctx.get("timecode") or ""),
                 "status": str(self.pending_focus.get("status") or "ready"),
@@ -454,7 +703,11 @@ class PetFocusMixin:
                 "source_kind": str(self.pending_focus.get("source_kind") or ""),
                 "source_label": str(self.pending_focus.get("source_label") or ""),
                 "preview_path": str(self.pending_focus.get("preview_path") or ""),
-                "options": focus_flow.strategy_options(str(ctx.get("kind") or "text")),
+                "image_only": image_only,
+                "image_path": str(self.pending_focus.get("preview_path") or "") if image_only else "",
+                "options": focus_flow.strategy_options(
+                    "screen" if image_only else str(ctx.get("kind") or "text")
+                ),
             }
         flow: dict[str, Any] | None = None
         if self.focus_flow:
@@ -598,6 +851,7 @@ class PetFocusMixin:
         run_id = str(run["run_id"] or "") if run else ""
         t = float(self.t)
         shown = str(display_text or "").strip() or question
+        self._release_pending_preview()
         self.pending_focus = None
         self.focusUiChanged.emit()
         self._append_chat(run_id, {"role": "user", "content": shown, "t": t})
@@ -624,6 +878,7 @@ class PetFocusMixin:
         run_id = str(run["run_id"] or "") if run else ""
         t = float(self.t)
         shown = str(display_text or "").strip() or question
+        self._release_pending_preview()
         self.pending_focus = None
         self.focusUiChanged.emit()
         action = intent.describe_action(question)
@@ -673,6 +928,7 @@ class PetFocusMixin:
         run_id = str(run["run_id"] or "") if run else ""
         t = float(self.t)
         shown = str(display_text or "").strip() or question
+        self._release_pending_preview()
         self.pending_focus = None
         self.focusUiChanged.emit()
         self._append_chat(run_id, {"role": "user", "content": shown, "t": t})
@@ -682,8 +938,10 @@ class PetFocusMixin:
                 run_id, chat_reply.fallback_chat_reply(question), intent.source_label("chat"), False
             )
             return True
-        # Configured model: answer on a daemon thread and publish back on the
-        # controller thread. Do not set busy or touch voice/recording here.
+        # Publish the user's bubble immediately; the model reply arrives on a
+        # daemon thread. Never set busy or touch voice/recording here.
+        self._set_status("小页正在回你…")
+        self.conversationChanged.emit()
         threading.Thread(
             target=self._chat_reply_worker,
             args=(run_id, question, course_title),
@@ -693,14 +951,25 @@ class PetFocusMixin:
         return True
 
     def _chat_reply_worker(self, run_id: str, question: str, course_title: str) -> None:
-        result = chat_reply.chat_reply(self.settings, question, course_title=course_title)
+        streamed = {"text": "", "at": 0.0}
+
+        def on_delta(piece: str) -> None:
+            streamed["text"] += piece
+            now = time.monotonic()
+            if now - streamed["at"] >= 0.06 or piece.endswith(("\n", "。", "！", "？", "，", ";", "；")):
+                streamed["at"] = now
+                self._chatDeltaArrived.emit(run_id, streamed["text"])
+
+        result = chat_reply.chat_reply(
+            self.settings, question, course_title=course_title, on_delta=on_delta
+        )
         self._chatArrived.emit(run_id, result.reply, result.source, result.from_model)
 
     def _on_chat_answer(self, run_id: str, reply: str, source: str, from_model: bool) -> None:
         self._finish_chat_reply(run_id, reply, source, from_model)
 
     def _finish_chat_reply(self, run_id: str, reply: str, source: str, from_model: bool) -> None:
-        self._append_chat(run_id, {"role": "assistant", "content": reply, "source": source})
+        self._replace_stream_message(run_id, reply, source=source)
         self.last_feedback = None
         self.feedback_recorded = ""
         self._apply_event(["success"], hold_ms=1200)

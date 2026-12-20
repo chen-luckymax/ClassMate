@@ -107,11 +107,14 @@ def test_point_menu_lists_three_entries_with_titles_and_subtitles(qapp, tmp_path
 
     items = menu.items()
     assert [item["title"] for item in items] == [
-        "自动识别当前内容",
-        "截图/框选屏幕",
+        "识别当前播放位置",
+        "框选屏幕提问",
         "划字读取文字",
     ]
     assert all(item["subtitle"].strip() for item in items)
+    assert "不读桌面" in items[0]["subtitle"]
+    assert "原图" in items[1]["subtitle"]
+    assert "拖选" in items[2]["subtitle"]
     assert menu.current_index() == 0
 
 
@@ -260,3 +263,20 @@ def test_auto_focus_chip_hidden_when_inactive(qapp, tmp_path, monkeypatch):
     card = AskCard(controller)
     card.refresh_focus_ui()
     assert card.auto_focus_chip.isHidden()
+
+
+def test_screenshot_focus_card_hides_editor_and_explains_direct_image(qapp, tmp_path, monkeypatch):
+    controller = _controller(tmp_path, monkeypatch)
+    image = tmp_path / "shot.png"
+    _write_preview_png(image)
+    assert controller.present_focus_image(str(image)) is True
+    card = AskCard(controller)
+    card.refresh_focus_ui()
+
+    assert card.focus_title.text() == "你指的是这张截图"
+    assert card.focus_editor.isHidden()
+    assert card.focus_source_block.preview_caption.text().find("原图直接发给小页") >= 0
+    assert "不做文字识别" in card.focus_source_block.preview_caption.text()
+    assert card.focus_source_block.bottom_note.text() == "已截图发给小页看图"
+    labels = [btn.text() for btn in card._strategy_btns]  # noqa: SLF001
+    assert "这张图在讲什么" in labels and "哪里有问题" in labels

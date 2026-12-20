@@ -35,6 +35,8 @@ export interface ChatMessage {
   degraded?: boolean; explanationId?: string; pending?: boolean; error?: boolean;
   concept?: string; level?: string; strategy?: string; sourceKind?: string;
   greeting?: boolean; feedback?: SignalName; feedbackBusy?: boolean;
+  /** Exact cropped screenshot the learner chose to send (data URL). */
+  image?: string;
   /** Anchor context kept on the original question so a follow-up keeps it. */
   focusText?: string; focusContext?: FocusContext | null; playhead?: number | null;
   excerpts?: string[]; term?: string;
@@ -201,16 +203,16 @@ export const DEFAULT_FOLLOW_ACTIONS: LevelAction[] = [
 export interface PendingExchangeInput {
   userId: number; petId: number; question: string; userMeta: string; concept: string;
   focusText: string; focusContext: FocusContext | null; playhead: number | null;
-  excerpts: string[]; term: string; bubbleLabel?: string;
+  excerpts: string[]; term: string; bubbleLabel?: string; image?: string;
 }
 
 export function appendPendingExchange(prev: ChatMessage[], input: PendingExchangeInput): ChatMessage[] {
-  const { userId, petId, question, userMeta, concept, focusText, focusContext, playhead, excerpts, term, bubbleLabel } = input;
+  const { userId, petId, question, userMeta, concept, focusText, focusContext, playhead, excerpts, term, bubbleLabel, image } = input;
   return [
     ...prev,
-    { id: userId, role: "user", text: question, meta: userMeta, focusText, focusContext, playhead, excerpts, term, bubbleLabel },
+    { id: userId, role: "user", text: question, meta: userMeta, focusText, focusContext, playhead, excerpts, term, bubbleLabel, image },
     {
-      id: petId, role: "pet", text: "", meta: "小页 · 正在整理这一节", pending: true, anchors: [],
+      id: petId, role: "pet", text: "", meta: image ? "小页 · 正在看截图" : "小页 · 正在想…", pending: true, anchors: [],
       concept, focusText, focusContext, playhead, excerpts, term,
     },
   ];
@@ -225,7 +227,7 @@ export function applyStatus(
   petId: number,
   status: ExplanationStreamStatus,
 ): ChatMessage[] {
-  const meta = status.model ? "小页 · 正在查这一节、等模型讲解" : "小页 · 正在整理这一节";
+  const meta = status.model ? "小页 · 正在想…" : "小页 · 正在整理这一节";
   return messages.map((message) =>
     message.id === petId && message.pending ? { ...message, meta } : message,
   );
@@ -240,7 +242,11 @@ export function applyStart(
     ? "小页 · 模型不可用，已用支架讲解"
     : start.mode === "model"
       ? "小页 · 正在讲"
-      : "小页 · 支架讲解";
+      : start.mode === "vision"
+        ? "小页 · 看图回答"
+        : start.mode === "chat"
+          ? "小页 · 正在回你"
+          : "小页 · 支架讲解";
   return patchMessage(messages, petId, {
     meta,
     degraded: start.degraded,
@@ -273,9 +279,13 @@ export function applyResult(messages: ChatMessage[], petId: number, result: Expl
     ? "小页 · 模型不可用，已用支架讲解"
     : result.mode === "model"
       ? "小页 · 结合这一节讲解"
-      : result.grounded
-        ? "小页 · 支架讲解"
-        : "小页 · 没找到直接证据";
+      : result.mode === "vision"
+        ? "小页 · 看图回答"
+        : result.mode === "chat"
+          ? "小页 · 随便聊聊"
+          : result.grounded
+            ? "小页 · 支架讲解"
+            : "小页 · 没找到直接证据";
   return patchMessage(messages, petId, {
     text: result.answer,
     anchors: result.anchors,

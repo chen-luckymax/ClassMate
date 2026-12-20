@@ -106,7 +106,7 @@ def _controller(
         monkeypatch.setattr(
             intent,
             "classify_intent",
-            lambda text, *, has_run=True, settings=None: "chat",
+            lambda text, *, has_run=True, settings=None, **kwargs: "chat",
         )
     fake_client = FakeChatClient()
     monkeypatch.setattr(chat_reply, "_default_client", lambda settings: fake_client)

@@ -8,6 +8,8 @@ running local profile service; file de-duplication is the behaviour under test.
 from __future__ import annotations
 
 import sqlite3
+import threading
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -391,7 +393,8 @@ def test_service_submit_exercise_judges_once_with_capped_tokens(tmp_path, monkey
     from classmate.service import TaskService
 
     settings = Settings(data_dir=tmp_path, llm_base_url="http://127.0.0.1:9", llm_api_key="k")
-    instances: list[object] = []
+    instances: list[FakeClient] = []
+    close_calls: list[int] = [0]
 
     class FakeClient:
         def __init__(self, _settings: Settings) -> None:
@@ -408,7 +411,7 @@ def test_service_submit_exercise_judges_once_with_capped_tokens(tmp_path, monkey
             return '{"verdict":"correct","feedback":"改对了。","error_kind":"","cause":""}'
 
         def close(self) -> None:
-            pass
+            close_calls[0] += 1
 
     monkeypatch.setattr(llm_module, "OpenAICompatibleClient", FakeClient)
 
@@ -423,10 +426,194 @@ def test_service_submit_exercise_judges_once_with_capped_tokens(tmp_path, monkey
     assert len(instances) == 1
     assert instances[0].chat_calls == 1
     kwargs = instances[0].kwargs
-    assert kwargs["max_tokens"] <= 400
+    assert kwargs["max_tokens"] <= 220
     assert kwargs["timeout"] <= 30
     assert kwargs["retries"] == 0
     assert stages == ["running", "grading"]
+    # Stage breakdown is recorded for slow-path diagnosis.
+    assert set(result["timings"]) >= {"run", "judge", "formatting", "total"}
+    # The pooled client must stay open after one submission.
+    assert close_calls[0] == 0
+
+
+def test_service_reuses_pooled_client_and_judge_cache_across_submissions(tmp_path, monkeypatch):
+    from classmate import llm as llm_module
+    from classmate.service import TaskService
+
+    settings = Settings(data_dir=tmp_path, llm_base_url="http://127.0.0.1:9", llm_api_key="k")
+    instances: list[FakeClient] = []
+    close_calls: list[int] = [0]
+
+    class FakeClient:
+        def __init__(self, _settings: Settings) -> None:
+            self.chat_calls = 0
+            instances.append(self)
+
+        def available(self) -> bool:
+            return True
+
+        def chat(self, messages: list[dict[str, Any]], **kwargs: Any) -> str:
+            self.chat_calls += 1
+            return '{"verdict":"correct","feedback":"改对了。","error_kind":"","cause":""}'
+
+        def close(self) -> None:
+            close_calls[0] += 1
+
+    monkeypatch.setattr(llm_module, "OpenAICompatibleClient", FakeClient)
+
+    service = TaskService(settings)
+    first = service.submit_exercise(
+        {"code": CODE, "question": QUESTION, "language": "go", "run_id": "r1"},
+    )
+    second = service.submit_exercise(
+        {"code": CODE, "question": QUESTION, "language": "go", "run_id": "r1"},
+    )
+
+    # One pooled client reused; the second submission hits the shared judge cache.
+    assert len(instances) == 1
+    assert instances[0].chat_calls == 1
+    assert close_calls[0] == 0
+    assert "judge_cache_hit" in second["warnings"]
+    assert first["verdict"] == "correct"
+    assert second["verdict"] == "correct"
+
+
+def test_shared_client_rebuilds_when_settings_change(tmp_path, monkeypatch):
+    from classmate import llm as llm_module
+    from classmate.llm import get_shared_client
+
+    instances: list[object] = []
+
+    class FakeClient:
+        def __init__(self, settings: Settings) -> None:
+            instances.append(self)
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(llm_module, "OpenAICompatibleClient", FakeClient)
+
+    s1 = Settings(data_dir=tmp_path, llm_base_url="http://127.0.0.1:9", llm_api_key="k")
+    s2 = Settings(data_dir=tmp_path, llm_base_url="http://127.0.0.1:8", llm_api_key="k")
+    c1 = get_shared_client(s1)
+    c2 = get_shared_client(s1)
+    c3 = get_shared_client(s2)
+
+    assert c1 is c2
+    assert c2 is not c3
+    assert len(instances) == 2
+
+
+# -- shared judge cache behaviour --------------------------------------------
+
+
+def test_repeat_submission_across_graders_hits_shared_cache():
+    teacher = FakeTeacher('{"verdict":"correct","feedback":"改对了。","error_kind":"","cause":""}')
+    g1 = PracticeGrader(profile=FakeProfile(), teacher=teacher, executor=make_run("ok", stdout="1\n"))
+    g2 = PracticeGrader(profile=FakeProfile(), teacher=teacher, executor=make_run("ok", stdout="1\n"))
+
+    first = g1.submit(code=CODE, question=QUESTION)
+    second = g2.submit(code=CODE, question=QUESTION)
+
+    assert teacher.calls == 1
+    assert "judge_cache_hit" in second["warnings"]
+    assert first["verdict"] == second["verdict"] == "correct"
+
+
+def test_judge_cache_expires_after_ttl(monkeypatch):
+    from classmate import judge_cache as judge_cache_module
+
+    monkeypatch.setattr(judge_cache_module, "_JUDGE_CACHE_TTL_S", 0.05)
+    teacher = FakeTeacher('{"verdict":"correct","feedback":"改对了。","error_kind":"","cause":""}')
+    grader = PracticeGrader(teacher=teacher, executor=make_run("ok", stdout="1\n"))
+
+    grader.submit(code=CODE, question=QUESTION)
+    time.sleep(0.08)
+    grader.submit(code=CODE, question=QUESTION)
+    assert teacher.calls == 2
+
+
+def test_judge_cache_bounded_size():
+    from classmate import judge_cache as judge_cache_module
+
+    for i in range(judge_cache_module._JUDGE_CACHE_MAX + 5):
+        judge_cache_module.store_judge(f"k{i}", {"verdict": "correct"})
+    assert judge_cache_module.judge_cache_size() <= judge_cache_module._JUDGE_CACHE_MAX
+
+
+def test_judge_cache_concurrent_submissions_are_safe():
+    teacher = FakeTeacher('{"verdict":"correct","feedback":"改对了。","error_kind":"","cause":""}')
+    grader = PracticeGrader(teacher=teacher, executor=make_run("ok", stdout="1\n"))
+    barrier = threading.Barrier(8)
+    results: list[dict[str, Any]] = []
+
+    def _worker() -> None:
+        barrier.wait()
+        results.append(grader.submit(code=CODE, question=QUESTION))
+
+    threads = [threading.Thread(target=_worker) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    # Single-flight: one owner calls the judge, the other seven wait on the
+    # in-flight event and read the stored verdict once it is released.
+    assert teacher.calls == 1
+    assert len(results) == 8
+    assert all(r["verdict"] == "correct" for r in results)
+
+
+def test_failed_judge_is_not_cached_as_a_verdict():
+    class _FlakyTeacher:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def grade_exercise(self, **_kwargs: Any) -> str:
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("temporary timeout")
+            return '{"verdict":"correct","feedback":"改对了。","error_kind":"","cause":""}'
+
+    teacher = _FlakyTeacher()
+    grader = PracticeGrader(teacher=teacher, executor=make_run("ok", stdout="1\n"))
+
+    first = grader.submit(code=CODE, question=QUESTION)
+    second = grader.submit(code=CODE, question=QUESTION)
+
+    assert first["verdict"] == "uncertain"
+    assert any(w.startswith("judge_failed") for w in first["warnings"])
+    # A transient failure must not poison the cache for the next 10 minutes.
+    assert second["verdict"] == "correct"
+    assert teacher.calls == 2
+
+
+def test_judge_cache_does_not_cross_configurations():
+    class _FakeSettings:
+        def __init__(self, model: str) -> None:
+            self.text_model = model
+            self.llm_base_url = "http://127.0.0.1:9"
+            self.vision_base_url = "http://127.0.0.1:9"
+
+    class _FakeTeacher:
+        def __init__(self, settings: _FakeSettings) -> None:
+            self.settings = settings
+            self.calls = 0
+
+        def grade_exercise(self, **_kwargs: Any) -> str:
+            self.calls += 1
+            return '{"verdict":"correct","feedback":"改对了。","error_kind":"","cause":""}'
+
+    t1 = _FakeTeacher(_FakeSettings("model-a"))
+    t2 = _FakeTeacher(_FakeSettings("model-b"))
+    g1 = PracticeGrader(teacher=t1, executor=make_run("ok", stdout="1\n"))
+    g2 = PracticeGrader(teacher=t2, executor=make_run("ok", stdout="1\n"))
+
+    g1.submit(code=CODE, question=QUESTION)
+    g2.submit(code=CODE, question=QUESTION)
+
+    assert t1.calls == 1
+    assert t2.calls == 1
 
 
 def test_empty_code_is_rejected():

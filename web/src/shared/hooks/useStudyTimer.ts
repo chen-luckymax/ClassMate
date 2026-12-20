@@ -4,8 +4,8 @@ import { postStudyHeartbeat } from "../api/client";
 export type StudySource = "classroom" | "review" | "quiz" | "other";
 
 /**
- * 小测进行中由 QuizCard 覆盖上报来源；其余页面按 App 传入的 baseSource。
- * 模块级可变注册是为了避免 ReviewPage 与 QuizCard 各挂一个计时器造成重复计时。
+ * 小测进行中由 QuizPage 覆盖上报来源；其余页面按 App 传入的 baseSource。
+ * 模块级可变注册是为了避免 ReviewPage 与 QuizPage 各挂一个计时器造成重复计时。
  */
 export const studySourceOverride: { current: StudySource | null } = { current: null };
 

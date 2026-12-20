@@ -840,6 +840,65 @@
         }
       }
     },
+    "/api/v1/vision/screenshot": {
+      "post": {
+        "summary": "Vision Screenshot",
+        "description": "Grab the full screen on the local machine; no ``getDisplayMedia`` picker.\n\nA failed grab returns ``ok=False`` with a readable reason instead of a\n500, so the frontend can keep the upload-image fallback on screen.",
+        "operationId": "vision_screenshot_api_v1_vision_screenshot_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScreenShotOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "缺少或无效的访问令牌",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "来源不被允许",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "请求参数不合法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "服务器内部错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/presence": {
       "post": {
         "summary": "Presence",
@@ -2476,6 +2535,13 @@
               }
             ],
             "title": "History"
+          },
+          "image": {
+            "type": "string",
+            "maxLength": 12000000,
+            "title": "Image",
+            "description": "网页圈选裁剪图的 data URL 或 base64；直接交给视觉模型，不做 OCR",
+            "default": ""
           }
         },
         "additionalProperties": false,
@@ -3998,6 +4064,31 @@
         "type": "object",
         "title": "ReviewStatsOut"
       },
+      "ScreenShotOut": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "image": {
+            "type": "string",
+            "title": "Image",
+            "default": ""
+          },
+          "error": {
+            "type": "string",
+            "title": "Error",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "title": "ScreenShotOut",
+        "description": "Local full-screen capture result: JPEG data URL or a readable failure."
+      },
       "SourceDescriptorOut": {
         "properties": {
           "source_key": {
@@ -4525,6 +4616,13 @@
             "type": "integer",
             "title": "Open Misconceptions",
             "default": 0
+          },
+          "evidence": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Evidence"
           },
           "source_href": {
             "type": "string",

@@ -275,6 +275,22 @@ def _weak_concepts(conn: sqlite3.Connection, runs: dict[str, dict[str, str]]) ->
         "SELECT concept, media_id FROM mastery_evidence WHERE media_id <> '' ORDER BY id DESC LIMIT 500"
     ).fetchall():
         media_by_concept.setdefault(str(row["concept"]), str(row["media_id"] or ""))
+
+    # 已练证据：小测 / 练习 / 复盘作答写入过 mastery_evidence 或 review_items。
+    practiced = {
+        str(row["concept"])
+        for row in conn.execute(
+            "SELECT DISTINCT concept FROM mastery_evidence WHERE concept <> ''"
+        ).fetchall()
+    }
+    reviewed = {
+        str(row["concept"])
+        for row in conn.execute(
+            "SELECT DISTINCT concept FROM review_items "
+            "WHERE concept <> '' AND (last_result <> 'mastered' OR needs_work = 1)"
+        ).fetchall()
+    }
+
     concepts = conn.execute(
         "SELECT name, status, mastery, confidence, seen_count, last_at FROM concepts "
         "ORDER BY COALESCE(mastery, 0) ASC, last_at DESC LIMIT 50"
@@ -282,19 +298,41 @@ def _weak_concepts(conn: sqlite3.Connection, runs: dict[str, dict[str, str]]) ->
     out: list[dict[str, Any]] = []
     for row in concepts:
         name = str(row["name"] or "")
-        mastery = finite_float(row["mastery"], 0.0)
-        open_count = open_counts.get(name, 0)
-        if mastery >= 0.7 and not open_count:
+        if not name:
             continue
+        mastery = finite_float(row["mastery"], 0.0)
+        seen = int(row["seen_count"] or 0)
+        open_count = open_counts.get(name, 0)
+
+        # 证据来源：复盘答错过 / 小测练习作答过 / 标记过没懂 / 至少见过一次。
+        evidence: list[str] = []
+        if name in reviewed:
+            evidence.append("review")
+        if name in practiced:
+            evidence.append("quiz")
+        if open_count > 0:
+            evidence.append("marked")
+        if seen > 0:
+            evidence.append("seen")
+
+        # 从未接触、也没有任何作答 / 误解记录的概念不算薄弱点。
+        if not evidence:
+            continue
+        # 掌握度已经较高且没有未解误解的，不再列为薄弱——哪怕练过/复盘过，
+        # 已经掌握 70% 以上还挂着「还没掌握牢」会让用户困惑。
+        if mastery >= 0.7 and open_count == 0:
+            continue
+
         out.append(
             {
                 "name": name,
                 "mastery": round(mastery, 4),
                 "confidence": round(finite_float(row["confidence"], 0.0), 4),
-                "seen_count": int(row["seen_count"] or 0),
+                "seen_count": seen,
                 "status": str(row["status"] or ""),
                 "last_at": str(row["last_at"] or ""),
                 "open_misconceptions": open_count,
+                "evidence": evidence,
                 "source_href": _media_href(media_by_concept.get(name, ""), runs),
             }
         )
