@@ -11,8 +11,10 @@ import html
 
 import streamlit as st
 
-from classmate import desktop, maintenance, pet_prefs, runner
+from classmate import desktop_runs, maintenance, pet_prefs, runner
 from classmate.archive import Archive
+from classmate.core import ClassMateError
+from classmate.library import patch_preferences
 
 from .context import profile_health, service, settings
 from .theme import badge
@@ -122,12 +124,13 @@ def _desktop_flag_toggle(
     if st.button(disable_label if enabled else enable_label, key=key, use_container_width=True):
         new_state = not enabled
         try:
-            pet_prefs.update_pet_ui(cfg, **{field: new_state})
-        except TimeoutError:
-            st.error("桌面偏好文件正忙，请稍等一秒再点一次。")
+            # Single preference write path: DB + pet_ui.json + live desktop
+            # command all go through the same library service as the new API.
+            patch_preferences(settings(), None, {field: new_state})
+        except (TimeoutError, ClassMateError):
+            st.error("偏好暂时没写进去，请稍等一秒再点一次。")
             return
         if alive:
-            desktop.write_desktop_command(cfg, action, **{field: new_state})
             notice = f"已同步给桌面课伴：{name}已{'开启' if new_state else '关闭'}"
         else:
             notice = "已保存：下次启动桌面课伴时生效"
@@ -200,7 +203,7 @@ def desktop_assistant_panel() -> None:
         c1, c2 = st.columns(2)
         with c1:
             if st.button("立即打开课伴", use_container_width=True, type="primary", key="desktop_show"):
-                desktop.write_desktop_command(settings(), "show")
+                desktop_runs.write_desktop_command(settings(), "show")
                 st.caption("已经让桌面上的课伴打开；你也可以直接点悬浮球。")
         with c2:
             if st.button("停止桌面课伴", use_container_width=True, key="desktop_stop"):
@@ -217,7 +220,7 @@ def desktop_assistant_panel() -> None:
         else:
             st.rerun()
     _desktop_prefs_controls(False)
-    st.caption("如果启动后立刻退出，看 `data/logs/desktop.log`；常见原因是当前 Python 没有 Tkinter。")
+    st.caption("如果启动后立刻退出，看 `data/logs/desktop.log`；常见原因是 PySide6-Essentials 未安装或加载失败。")
 
 
 def start_run(

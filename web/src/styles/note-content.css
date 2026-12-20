@@ -1,0 +1,321 @@
+/* ---------- Classroom note content: code, figures, quotes, tables ---------- */
+.note-markdown a {
+  color: var(--accent-deep);
+  text-decoration: underline;
+  text-decoration-color: rgba(191, 78, 43, 0.35);
+  text-underline-offset: 3px;
+}
+
+.note-code-wrap {
+  margin: 0 0 18px;
+  border: 1px solid #24352e;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #18231f;
+  box-shadow: 0 10px 26px rgba(24, 35, 31, 0.16);
+}
+
+.note-code-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  background: #202f29;
+  color: #b9cac1;
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.note-code-dots {
+  display: inline-flex;
+  gap: 5px;
+}
+
+.note-code-dots i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #e27352;
+}
+
+.note-code-dots i:nth-child(2) {
+  background: #e5b45c;
+}
+
+.note-code-dots i:nth-child(3) {
+  background: #61b69c;
+}
+
+.note-code {
+  margin: 0;
+  padding: 16px 18px;
+  background: transparent;
+  color: #f2efe6;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.7;
+  overflow-x: auto;
+  tab-size: 4;
+}
+
+.note-code code {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+}
+
+.note-code-line {
+  display: block;
+  min-height: 1.7em;
+}
+
+.tok-keyword {
+  color: #ff8f6b;
+  font-weight: 600;
+}
+
+.tok-string {
+  color: #ffd27d;
+}
+
+.tok-comment {
+  color: #7f9d91;
+  font-style: italic;
+}
+
+.tok-number {
+  color: #7ed6c3;
+}
+
+.tok-type {
+  color: #8fc7ff;
+}
+
+.tok-func {
+  color: #d2b4ff;
+}
+
+.note-result-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 18px 0 8px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-deep);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.note-result-label::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.note-figure {
+  margin: 14px 0 20px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: linear-gradient(180deg, #fffdf8, var(--surface-2));
+  box-shadow: 0 8px 24px rgba(28, 36, 32, 0.08);
+}
+
+.note-figure-link {
+  display: block;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #fff;
+}
+
+.note-figure img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 10px;
+}
+
+.note-figure figcaption {
+  padding: 8px 6px 2px;
+  color: var(--ink-3);
+  font-size: 12.5px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.note-figure-missing {
+  margin: 14px 0;
+  padding: 14px 16px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 12px;
+  background: var(--surface-2);
+  color: var(--ink-3);
+  font-size: 13px;
+}
+
+.note-markdown blockquote {
+  margin: 16px 0;
+  padding: 12px 16px;
+  border-left: 4px solid var(--accent);
+  border-radius: 0 12px 12px 0;
+  background: linear-gradient(90deg, var(--accent-soft), rgba(250, 233, 225, 0.2));
+  color: var(--ink-2);
+}
+
+.note-markdown blockquote p {
+  margin: 0 0 6px;
+}
+
+.note-markdown blockquote p:last-child {
+  margin-bottom: 0;
+}
+
+.note-table-wrap {
+  margin: 16px 0;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.note-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+
+.note-markdown th,
+.note-markdown td {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.note-markdown th {
+  background: var(--surface-2);
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.note-markdown tr:last-child td {
+  border-bottom: 0;
+}
+
+.note-markdown hr {
+  margin: 22px 0;
+  border: 0;
+  border-top: 1px dashed var(--line-strong);
+}
+
+/* ---------- P6.2 concept chips / glossary terms ---------- */
+.concept-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 2px 2px 0;
+}
+
+.concept-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-2);
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+
+.concept-name {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font-size: inherit;
+  cursor: pointer;
+}
+
+.concept-help {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink-3);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.concept-help:hover {
+  border-color: var(--accent);
+  color: var(--accent-deep);
+}
+
+.concept-chip.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-deep);
+}
+
+/* Shared portal popover: fixed positioning is computed by TermHelpPopover. */
+.term-help-popover {
+  position: fixed;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: max-content;
+  min-width: 180px;
+  max-width: 280px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: var(--shadow-2);
+  font-size: 12px;
+  color: var(--ink-2);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.term-help-popover b {
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.glossary-term {
+  white-space: nowrap;
+}
+
+.glossary-help {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  margin-left: 3px;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  color: var(--ink-3);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.glossary-help:hover {
+  border-color: var(--accent);
+  color: var(--accent-deep);
+}

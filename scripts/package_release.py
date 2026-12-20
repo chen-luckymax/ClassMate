@@ -39,7 +39,7 @@ EXCLUDED_NAMES = {
     "learner.json.lock",
 }
 EXCLUDED_SUFFIXES = {".a", ".dll", ".exe", ".log", ".o", ".pdb", ".pyc", ".pyo", ".so", ".tmp"}
-EXCLUDED_RELATIVE_PREFIXES = {Path("docs/source")}
+EXCLUDED_RELATIVE_PREFIXES = {Path("过程记录/source")}
 SECRET_PATTERNS = {
     "OpenAI-style key": re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"),
     "GitHub token": re.compile(r"\b(?:ghp|github_pat)_[A-Za-z0-9_]{20,}\b"),

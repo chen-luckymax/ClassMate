@@ -230,6 +230,28 @@ def test_structured_quiz_html_escapes_html():
     assert "<img" not in html_out and "&lt;img" in html_out
 
 
+def test_structured_quiz_html_order_and_long_answer_truncation():
+    q = StructuredQuestion(
+        key="k",
+        kind="cloze",
+        title="t",
+        prompt="p",
+        options=("a", "b", "c", "d"),
+        answer_index=0,
+        answer_text="x" * 60,
+        explanation="解析：先检查 err 再调用 Marshal。",
+        source_anchor="结构体 · 第 1 段",
+        certainty="confirmed",
+    )
+    html_out = quiz_result_html(q, {"verdict": "correct", "title": "答对啦！", "answer_index": 0,
+                                     "answer_text": q.answer_text, "explanation": q.explanation,
+                                     "source_anchor": q.source_anchor})
+    assert html_out.index("答对啦") < html_out.index("正确答案")
+    assert html_out.index("正确答案") < html_out.index("解析")
+    assert html_out.index("解析") < html_out.index("来源")
+    assert "…" in html_out  # over-long answer text is truncated
+
+
 # -- P3: wrong-answer review queue --------------------------------------
 
 
@@ -343,17 +365,28 @@ def test_focus_journal_summarizes_today_week_and_streak(tmp_path):
 
 
 def test_card_quiz_tab_loads_note_grades_and_emits(pa, monkeypatch):
+    note = """# 笔记
+
+切片：`slice` 是引用底层数组的视图。
+映射：`map` 用键查找值，`key` 对应索引位置。
+循环：`range` 生成连续整数序列。
+"""
+    (pa.settings.data_dir / "videos" / "demo" / "note.md").write_text(note, encoding="utf-8")
     actions: list[str] = []
     monkeypatch.setattr(pa.pet, "play_action", lambda key, **kwargs: actions.append(key) or True)
     pa.show_quiz()
     QApplication.processEvents()
     page = pa.card.quiz_page
     assert pa.card._tab_index == 2 and pa.card.stack.currentIndex() == 2
-    assert page.pick.count() >= 1 and len(page._questions) >= 1
+    assert not hasattr(page, "pick")
+    assert len(page._questions) >= 1
+    total = len(page._questions)
+    assert page.count.text() == f"第 1 题 / 共 {total} 题"
     assert "____" in page.statement.toPlainText()
     visible = [b for b in page.option_btns if not b.isHidden()]
     assert len(visible) == 4
     q = page._questions[0]
+    assert page.prev_btn.isEnabled() is False
     page.option_btns[q.answer_index].setChecked(True)
     results: list[dict] = []
     pa.card.quizFinished.connect(results.append)
@@ -362,12 +395,124 @@ def test_card_quiz_tab_loads_note_grades_and_emits(pa, monkeypatch):
     assert len(results) == 1 and results[0]["verdict"] == "correct"
     assert actions and actions[-1] == "happy"
     assert "来源：" in page.result.toPlainText() or "来源：" in page.result.toHtml()
-    if len(page._questions) > 1:
+    assert page._state.answered_indexes() == {0}
+    if total > 1:
         before = page._index
         QTest.mouseClick(page.next_btn, Qt.LeftButton)
         QApplication.processEvents()
-        assert page._index == (before + 1) % len(page._questions)
+        assert page._index == before + 1
+        assert page.count.text() == f"第 {before + 2} 题 / 共 {total} 题"
+        assert page.prev_btn.isEnabled() is True
+        assert page.next_btn.isEnabled() is False
+        QTest.mouseClick(page.prev_btn, Qt.LeftButton)
+        QApplication.processEvents()
+        assert page._index == before
     assert pa.card.status_label.geometry().bottom() <= pa.card.height()
+
+
+def test_card_controls_show_pressed_feedback(pa):
+    """Buttons/radios inside the pet card must visibly react while pressed."""
+    from PySide6.QtGui import QImage
+
+    pa.show_card()
+    QApplication.processEvents()
+
+    def pixels(widget) -> bytes:
+        image = widget.grab().toImage().convertToFormat(QImage.Format_RGBA8888)
+        return bytes(image.constBits())
+
+    controls = [
+        pa.card.quick_btns[0],
+        pa.card.send_btn,
+        pa.card.voice_btn,
+        pa.card.switch_btn,
+        pa.card.ask_tab_btn,
+        pa.card.practice_tab_btn,
+    ]
+    for control in controls:
+        assert control.isEnabled() and control.width() > 0 and control.height() > 0
+        normal = pixels(control)
+        control.setDown(True)
+        QApplication.processEvents()
+        pressed = pixels(control)
+        control.setDown(False)
+        QApplication.processEvents()
+        assert pressed != normal, f"{control.text()} has no visible pressed feedback"
+
+    pa.card.switch_tab("quiz")
+    QApplication.processEvents()
+    radio = pa.card.quiz_page.option_btns[0]
+    assert not radio.isHidden()
+    normal = pixels(radio)
+    radio.setDown(True)
+    QApplication.processEvents()
+    pressed = pixels(radio)
+    radio.setDown(False)
+    QApplication.processEvents()
+    assert pressed != normal, "quiz option has no visible pressed feedback"
+    # Re-pressing an already selected option still needs visible feedback.
+    radio.setChecked(True)
+    QApplication.processEvents()
+    checked_normal = pixels(radio)
+    radio.setDown(True)
+    QApplication.processEvents()
+    checked_pressed = pixels(radio)
+    radio.setDown(False)
+    QApplication.processEvents()
+    assert checked_pressed != checked_normal, "checked quiz option has no pressed feedback"
+    # Recording state keeps the same border width, and a busy/disabled voice
+    # button must look disabled even if the recording flag is still set.
+    voice = pa.card.voice_btn
+    width_before = voice.width()
+    voice.setProperty("recording", True)
+    voice.style().unpolish(voice)
+    voice.style().polish(voice)
+    QApplication.processEvents()
+    assert voice.width() == width_before
+    recording_enabled = pixels(voice)
+    voice.setEnabled(False)
+    QApplication.processEvents()
+    recording_disabled = pixels(voice)
+    assert recording_disabled != recording_enabled, "recording voice button looks active while disabled"
+    voice.setEnabled(True)
+    voice.setProperty("recording", False)
+    voice.style().unpolish(voice)
+    voice.style().polish(voice)
+    QApplication.processEvents()
+
+
+def test_pet_feedback_records_learner_signal(pa, settings):
+    """The pet card's got-it / not-yet buttons must write learner evidence."""
+    from classmate.core import Database
+
+    db = Database.from_settings(settings)
+    assert db.initialize() == Database.supported_version()
+    pa.show_card()
+    pa.controller.last_feedback = {
+        "concept": "结构体",
+        "explanation_id": "expl_demo",
+        "media_id": "demo",
+    }
+    pa.controller.feedback_recorded = ""
+    pa.card._sync_feedback_bar()
+    QApplication.processEvents()
+    assert not pa.card.feedback_bar.isHidden()
+    assert pa.card.feedback_yes.isEnabled() and pa.card.feedback_no.isEnabled()
+
+    assert pa.controller.record_feedback("just_right") is True
+    QApplication.processEvents()
+    assert pa.controller.feedback_state()["recorded"] == "just_right"
+    assert "懂了" in pa.card.feedback_label.text()
+    assert not pa.card.feedback_yes.isEnabled() and not pa.card.feedback_no.isEnabled()
+    assert pa.controller.record_feedback("not_understood") is False, "feedback must be recorded once per answer"
+    with db.read() as conn:
+        row = conn.execute(
+            "SELECT concept, signal, source_ref, media_id, detail_json FROM mastery_evidence ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    assert row["concept"] == "结构体" and row["signal"] == "just_right"
+    assert row["source_ref"] == "pet:ask" and row["media_id"] == "demo"
+    assert "expl_demo" in row["detail_json"]
+    assert pa.controller.record_feedback("unknown") is False
 
 
 def test_blink_crossfade_keeps_body_opaque_and_changes_only_eyes(qapp):
@@ -559,6 +704,32 @@ def test_action_keyframes_add_distinct_frames_for_main_actions():
         middle = (first.start + first.end) / 2.0
         assert compute_pose(key, middle).pose == alt
         assert compute_pose(key, 0.0).pose == base
+    # Every action: base pose holds at t=0 and each declared keyframe wins at
+    # its own midpoint. Pure function of explicit time, no wall clock involved.
+    for key, spec in ACTIONS.items():
+        assert compute_pose(key, 0.0).pose == spec.pose, key
+        for kf in spec.keyframes:
+            middle = (kf.start + kf.end) / 2.0
+            assert kf.start < middle < kf.end
+            assert compute_pose(key, middle).pose == kf.pose, (key, kf)
+
+
+def test_window_samples_pose_keyframes_at_explicit_instants(pa):
+    """Pose lookups on the live window are pinned to action offsets, not wall time."""
+    pa.pet.show()
+    pa.pet._director.defer(time.monotonic(), 999.0)
+    for key in ("bounce", "wave", "eat", "jump", "happy", "sleep"):
+        assert pa.pet.play_action(key, announce=False) is True, key
+        spec = ACTIONS[key]
+        start = pa.pet._active_start
+        assert pa.pet.current_frame(start + 0.01).pose == spec.pose, key
+        assert pa.pet.current_frame(start + spec.duration - 0.01).pose == spec.pose, key
+        for kf in spec.keyframes:
+            middle = (kf.start + kf.end) / 2.0
+            assert pa.pet.current_frame(start + middle).pose == kf.pose, (key, kf)
+    pa.pet._active_key = None
+    pa.pet.set_state("idle")
+    pa.pet._director.defer(time.monotonic(), 999.0)
 
 
 def test_window_manual_action_preempts_active_idle_action(pa):
@@ -750,6 +921,31 @@ def test_reduced_motion_command_round_trip_and_bool_guard(pa):
     QApplication.processEvents()
     assert pa.pet.sound_enabled is False
     assert not cmd_path.exists()
+
+
+def test_apply_prefs_command_updates_batch(pa):
+    from classmate.desktop_runs import write_desktop_command
+
+    time.sleep(0.02)
+    write_desktop_command(
+        pa.settings,
+        "apply_prefs",
+        prefs={"dnd": True, "sound": False, "reduced_motion": True, "bubble": False, "pinned": False, "size": 112},
+    )
+    pa._check_command()
+    QApplication.processEvents()
+    assert pa.controller.dnd is True and pa.pet.quiet is True
+    assert pa.pet.sound_enabled is False
+    assert pa.pet.reduced_motion is True
+    assert pa.pet.bubble_enabled is False
+    assert pa.pet.is_pinned() is False
+    assert pa.pet.sprite_size() == 112
+    # 非布尔/非法大小不生效，也不抛出。
+    write_desktop_command(pa.settings, "apply_prefs", prefs={"dnd": "true", "size": 999, "sound": 1})
+    pa._check_command()
+    QApplication.processEvents()
+    assert pa.controller.dnd is True
+    assert pa.pet.sprite_size() == 112
 
 
 def test_web_ui_links_dnd_toggle_and_voice_gate(tmp_path):

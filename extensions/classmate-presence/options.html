@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ClassMate 跟播上报设置</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <main class="panel">
+      <h1>ClassMate 跟播上报</h1>
+      <p class="hint">
+        配置本机 ClassMate 服务地址和访问令牌。扩展只在 B 站 / YouTube 视频页读取
+        <code>&lt;video&gt;</code> 的播放位置，并上报到下面填写的本地服务。
+      </p>
+
+      <label for="baseUrl">本地服务地址（baseUrl）</label>
+      <input
+        id="baseUrl"
+        type="text"
+        placeholder="http://127.0.0.1:8765"
+        autocomplete="off"
+        spellcheck="false"
+      />
+
+      <label for="token">访问令牌（token）</label>
+      <input
+        id="token"
+        type="password"
+        placeholder="粘贴 data/api.token 里的令牌"
+        autocomplete="off"
+        spellcheck="false"
+      />
+
+      <div class="actions">
+        <button id="save" type="button">保存</button>
+        <span id="status" role="status"></span>
+      </div>
+
+      <p class="note">
+        令牌保存在浏览器本地存储（<code>chrome.storage.local</code>），不会发到其他站点。
+        找不到令牌时，见仓库 README 或 <code>data/api.token</code> 文件。
+      </p>
+    </main>
+    <script src="options.js"></script>
+  </body>
+</html>

@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ClassMate · 今日学习台（视觉样张）</title>
+  <link rel="stylesheet" href="prototype.css">
+</head>
+<body>
+<div class="page">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="today.html" aria-label="ClassMate 首页">
+        <img class="brand-mark" src="../../assets/classmate.png" alt="">
+        <span class="brand-copy">
+          <span class="brand-name">ClassMate</span>
+          <span class="brand-sub">纸上课堂</span>
+        </span>
+      </a>
+      <nav class="nav" aria-label="主导航">
+        <a href="today.html" class="active">今日</a>
+        <a href="classroom.html">课堂</a>
+        <a href="#review" data-toast="复盘空间将在 Phase 3 接入真实错题与小测数据">复盘</a>
+        <a href="#settings" data-toast="课伴与设置将在 Phase 3 接入真实偏好">设置</a>
+      </nav>
+      <div class="topbar-spacer"></div>
+      <button class="search-trigger" id="openPalette" aria-label="打开搜索与快捷指令">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.4-3.4"/></svg>
+        <span class="grow">搜索课程、笔记、错题…</span>
+        <kbd>Ctrl K</kbd>
+      </button>
+      <button class="pet-chip" id="petChip" aria-label="小页在线">
+        <img src="../../assets/pet/xiaoye_idle.png" alt="">
+        <span>小页在线</span>
+        <i></i>
+      </button>
+    </div>
+  </header>
+
+  <main class="shell today-main">
+    <section class="today-hero">
+      <div>
+        <div class="eyebrow">Thursday · 12 月 17 日 · 你的学习案头</div>
+        <h1>上午好，今天把这一节<br>学明白。</h1>
+        <p>第 17 讲快听完了。先听完，再做 5 道题，今天就算收工。</p>
+      </div>
+      <div class="hero-date" aria-hidden="true">
+        <div class="day">12 / 17</div>
+        <div class="week mono">DEC · THU</div>
+      </div>
+    </section>
+
+    <div class="today-grid">
+      <section aria-label="今日学习">
+        <article class="continue-card">
+          <div class="continue-top">
+            <span class="stamp">继续学习</span>
+            <span class="meta">上次听到 <span class="mono">24:18</span> · 第 17 讲</span>
+          </div>
+          <h2>唯物辩证法：联系与发展的基本环节</h2>
+          <p class="continue-sub">考研政治 · 马原强化班</p>
+
+          <div class="progress-row">
+            <div class="progress-track" aria-label="课程进度 62%">
+              <div class="progress-fill"></div>
+            </div>
+            <span class="progress-num">62%</span>
+          </div>
+
+          <div class="continue-bottom">
+            <div class="left">已学 <strong>26 分钟</strong> · 还剩约 <strong>18 分钟</strong></div>
+            <a class="btn btn-primary" href="classroom.html">
+              继续学习
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg>
+            </a>
+          </div>
+        </article>
+
+        <div class="shelf-head">
+          <h2>课程书架</h2>
+          <a href="#all" data-toast="课程库将在 Phase 1 接入真实运行列表">全部课程 →</a>
+        </div>
+
+        <div class="shelf-grid">
+          <a class="course-card" href="classroom.html">
+            <div class="course-cover cover-ink" data-no="01">
+              <span class="cover-ribbon" aria-hidden="true"></span>
+              <div>
+                <div class="cover-kicker">COURSE 01 · 考研政治</div>
+                <div class="cover-title">马原强化班</div>
+              </div>
+              <div class="cover-meta"><span>第 17 讲 · 联系与发展</span><span class="mono">62%</span></div>
+            </div>
+            <div class="course-info"><span>正在学 · 还剩 18 分钟</span><b>17 / 28</b></div>
+          </a>
+
+          <a class="course-card" href="#english" data-toast="英语阅读精讲 · 真实课程接入后从这里进入">
+            <div class="course-cover cover-clay" data-no="02">
+              <div>
+                <div class="cover-kicker">COURSE 02 · 考研英语二</div>
+                <div class="cover-title">阅读精讲</div>
+              </div>
+              <div class="cover-meta"><span>Text 3 · 长难句</span><span class="mono">24%</span></div>
+            </div>
+            <div class="course-info"><span>待继续 · 3 篇未读</span><b>03 / 12</b></div>
+          </a>
+
+          <a class="course-card" href="#math" data-toast="396 数学基础 · 真实课程接入后从这里进入">
+            <div class="course-cover cover-ochre" data-no="03">
+              <div>
+                <div class="cover-kicker">COURSE 03 · 396 经综</div>
+                <div class="cover-title">数学基础</div>
+              </div>
+              <div class="cover-meta"><span>高数 · 极限与连续</span><span class="mono">08%</span></div>
+            </div>
+            <div class="course-info"><span>刚导入 · 2 节待看</span><b>01 / 14</b></div>
+          </a>
+        </div>
+      </section>
+
+      <aside class="desk-card" aria-label="小页今日学习签">
+        <div class="desk-head">
+          <span class="stamp">今日学习签</span>
+          <span class="mono">12.17 · 第 3 天</span>
+        </div>
+
+        <div class="pet-stage">
+          <div class="speech">还有 18 分钟就把第 17 讲听完啦。今天先听课，再练 5 道题，好不好？</div>
+          <img src="../../assets/pet/xiaoye_wave.png" alt="小页朝你挥手">
+        </div>
+
+        <div class="stat-strip">
+          <div><strong>25</strong><span>今日专注 / 分钟</span></div>
+          <div><strong>3</strong><span>连续学习 / 天</span></div>
+          <div><strong>3</strong><span>待复盘错题</span></div>
+        </div>
+
+        <div class="plan-title">
+          <span>今天的三步</span>
+          <span>1 / 3 完成</span>
+        </div>
+        <ol class="plan-list">
+          <li class="now">
+            <span class="plan-index">01</span>
+            <div class="plan-body"><b>听完第 17 讲</b><small>还剩 18 分钟 · 马原强化班</small></div>
+            <span class="plan-tag now">进行中</span>
+          </li>
+          <li>
+            <span class="plan-index">02</span>
+            <div class="plan-body"><b>做 5 道随堂题</b><small>检验“联系与发展”的 3 个考点</small></div>
+            <span class="plan-tag todo">待开始</span>
+          </li>
+          <li>
+            <span class="plan-index">03</span>
+            <div class="plan-body"><b>复盘 3 道错题</b><small>昨天积累的错题队列</small></div>
+            <span class="plan-tag todo">待开始</span>
+          </li>
+        </ol>
+      </aside>
+    </div>
+  </main>
+</div>
+
+<div class="palette-backdrop" id="palette" role="dialog" aria-modal="true" aria-label="快捷指令">
+  <div class="palette">
+    <input class="palette-input" id="paletteInput" placeholder="输入课程、笔记或操作…" autocomplete="off">
+    <div class="palette-list">
+      <div class="palette-item hl" role="button" tabindex="0" data-go="classroom.html"><span>继续学习 · 第 17 讲</span><small>Enter</small></div>
+      <div class="palette-item" role="button" tabindex="0" data-go="#notes"><span>搜索今天的笔记</span><small>Notes</small></div>
+      <div class="palette-item" role="button" tabindex="0" data-go="#import"><span>导入新视频</span><small>⌘ N</small></div>
+      <div class="palette-item" role="button" tabindex="0" data-go="#review"><span>打开复盘：3 道错题</span><small>Review</small></div>
+      <div class="palette-item" role="button" tabindex="0" data-go="#settings"><span>课伴与设置</span><small>Settings</small></div>
+    </div>
+    <div class="palette-foot"><span>↑↓ 选择</span><span>Enter 打开</span><span>Esc 关闭</span><span style="margin-left:auto">Phase 0 静态样张</span></div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="prototype.js"></script>
+</body>
+</html>

@@ -82,3 +82,51 @@ def test_history_label_translates_verdict_and_error_kind():
     label = history_label({"created_at": "2026-12-16T11:39:00", "verdict": "incorrect", "error_kind": "wrong_output"})
     assert "还不对" in label and "输出和题目要求不一致" in label
     assert "未判定" in history_label({"verdict": "uncertain"})
+
+
+def test_result_view_dedups_repeated_output_lines():
+    view = result_view(
+        {
+            "ok": True,
+            "verdict": "incorrect",
+            "correct": False,
+            "stdout": "hello\nhello",
+            "stderr": "panic: x\npanic: x",
+            "feedback": "还差一处。",
+        }
+    )
+    blocks = {b["kind"]: b for b in view["blocks"]}
+    assert blocks["output"]["text"] == "hello"
+    assert blocks["error"]["text"] == "panic: x"
+
+
+def test_result_view_drops_stdout_when_stderr_echoes_it():
+    view = result_view(
+        {
+            "ok": True,
+            "verdict": "incorrect",
+            "correct": False,
+            "stdout": "ok",
+            "stderr": "ok\n./main.go:2:1: syntax error",
+            "feedback": "还差一处。",
+        }
+    )
+    kinds = [b["kind"] for b in view["blocks"]]
+    assert "output" not in kinds
+    error = next(b for b in view["blocks"] if b["kind"] == "error")
+    assert "ok" in error["text"] and "syntax error" in error["text"]
+
+
+def test_result_view_blocks_carry_section_layers():
+    view = result_view(
+        {
+            "ok": True,
+            "verdict": "incorrect",
+            "correct": False,
+            "stdout": "hello",
+            "stderr": "./main.go:2:1: syntax error",
+            "feedback": "还差一处。",
+        }
+    )
+    sections = {b["kind"]: b["section"] for b in view["blocks"]}
+    assert sections == {"output": "output", "error": "error", "hint": "insight", "feedback": "action"}

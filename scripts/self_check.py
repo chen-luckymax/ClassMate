@@ -3,7 +3,7 @@ r"""课伴交付前自检：把「用户上次踩过的坑」变成每次都跑�
 默认跑完四层：
 1. 全量 pytest
 2. 笔记数据不变量（重复结果/代码截图是否已去重、规范化是否幂等）
-3. 真实网页 E2E（Chrome CDP）：页首回顶、皇冠 favicon、块指示居中、切块不跳底、设置页无 JSON 编辑器
+3. 真实新端网页 E2E（Chrome CDP，内置临时 API）：今日页、导入抽屉、设置页与本地服务状态
 4. 真实桌面课伴（Windows）：进程/DPI、桌宠小页逐像素透明置顶窗口、真动画、真鼠标点击能开关问答卡、问答卡不挡小页且不出屏、全局热键能开关、截图留证
 
 用法：
@@ -11,7 +11,7 @@ r"""课伴交付前自检：把「用户上次踩过的坑」变成每次都跑�
 
 可选参数：
     --skip-pytest     只跑快速 UI/桌面实测（改版式时用）
-    --no-desktop      没有桌面会话（CI/远程）时跳过桌面实测
+    --no-desktop      没有桌面会话（CI/远程）时跳过桌面进程实测（卡片真实窗口自检仍会跑）
     --no-web          跳过 Chrome 网页实测
 """
 from __future__ import annotations
@@ -41,9 +41,6 @@ if str(ROOT) not in sys.path:
 if TYPE_CHECKING:
     from classmate.config import Settings
 
-BASE_URL = "http://127.0.0.1:8501"
-HEALTH_URL = f"{BASE_URL}/_stcore/health"
-PROFILE_HEALTH_URL = "http://127.0.0.1:8090/health"
 OUT_DIR = ROOT / "artifacts" / "self-check" / "latest"
 CHROME_CANDIDATES = (
     os.environ.get("CHROME_PATH", ""),
@@ -88,9 +85,20 @@ class Report:
 def check_pytest(rep: Report) -> None:
     started = time.time()
     try:
+        env = dict(os.environ)
+        # Unit tests run headless; otherwise Qt tests instantiate real Windows
+        # windows while the desktop pet may be running and occasionally crash
+        # the interpreter on teardown. Desktop checks below explicitly pop this
+        # variable and use the real platform.
+        env["QT_QPA_PLATFORM"] = "offscreen"
+        env.setdefault("PYTHONDONTWRITEBYTECODE", "1")
+        go_bin = Path.home() / "Programs" / "go" / "bin"
+        if go_bin.exists() and str(go_bin) not in env.get("PATH", ""):
+            env["PATH"] = str(go_bin) + os.pathsep + env.get("PATH", "")
         proc = subprocess.run(
             [sys.executable, "-m", "pytest", "-q"],
             cwd=ROOT,
+            env=env,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -102,6 +110,15 @@ def check_pytest(rep: Report) -> None:
         return
     lines = [ln.strip() for ln in (proc.stdout + "\n" + proc.stderr).splitlines() if ln.strip()]
     tail = " | ".join(lines[-3:])[:400]
+    if proc.returncode != 0:
+        # Keep the full subprocess output so a transient Qt crash can be
+        # diagnosed instead of only showing the last three frames.
+        try:
+            (ROOT / "artifacts" / "self-check" / "latest" / "self-check-pytest-failure.log").write_text(
+                proc.stdout + "\n" + proc.stderr, encoding="utf-8"
+            )
+        except OSError:
+            pass
     rep.add("全量测试 pytest", proc.returncode == 0, f"{time.time() - started:.1f}s · {tail}")
 
 
@@ -225,8 +242,15 @@ def check_pet_companion(rep: Report) -> None:
         assert "def hideEvent" in window_src and "self._timer.stop()" in window_src, "隐藏桌宠没有停表"
         assert "def set_quiet" in window_src and "def set_reduced_motion" in window_src, "缺少勿扰/减少动态实现"
         card_src = (ROOT / "classmate" / "pet_card.py").read_text(encoding="utf-8")
+        mixture_src = ""
+        mixin_path = ROOT / "classmate" / "pet_practice_mixin.py"
+        if mixin_path.exists():
+            mixture_src = mixin_path.read_text(encoding="utf-8")
+        # Practice-page behaviour lives in PetPracticeMixin since P6.2; search
+        # the card plus its mixin so either layout satisfies the contract.
+        practice_src = card_src + "\n" + mixture_src
         for marker in ("def switch_tab", "def refresh_practice", "def _submit_practice", "practiceFinished", "quizFinished", "quiz_tab_btn", "def show_focus_summary"):
-            assert marker in card_src, f"问答卡缺少 {marker}"
+            assert marker in practice_src, f"问答卡缺少 {marker}"
         app_src = (ROOT / "classmate" / "pet_app.py").read_text(encoding="utf-8")
         for marker in ("📝 做一题", "🧠 小测一题", "💗 互动小页", "⏱️ 专注陪伴", "🤫 勿扰模式", "🔔 短音效", "🌀 减少动态", "def show_practice", "def show_quiz", "def quick_interact", "def _maybe_review_reminder", "def _set_sound_enabled", 'elif action == "set_dnd"', 'elif action == "set_reduced_motion"', 'elif action == "set_sound"'):
             assert marker in app_src, f"桌宠菜单入口缺少 {marker}"
@@ -558,8 +582,8 @@ class CDP:
             try:
                 last = self.js_obj(
                     "(() => ({ready: document.readyState, url: location.href, text: (document.body.innerText||'').slice(0,500), "
-                    "skeleton: !!document.querySelector('[data-testid=\"stSkeleton\"]'), "
-                    "hasApp: !!document.querySelector('[data-testid=\"stAppViewContainer\"]')}))()"
+                    "skeleton: !!document.querySelector('[aria-label=\"正在加载今日学习台\"]'), "
+                    "hasApp: !!document.querySelector('.page')}))()"
                 )
                 last_err = ""
             except Exception as exc:
@@ -596,192 +620,346 @@ class CDP:
                 pass
 
 
-WEB_SNAPSHOT_JS = r"""
+def _start_embedded_api() -> tuple[subprocess.Popen[bytes], str]:
+    """用临时端口拉起新端 API（同一份数据与前端构建），自检结束即关闭。"""
+    port = _free_port()
+    env = os.environ.copy()
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "classmate.api_fast", "--port", str(port)],
+        cwd=str(ROOT),
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    return proc, f"http://127.0.0.1:{port}"
+
+
+HOME_SNAPSHOT_JS = r"""
 (() => {
-  const main = document.getElementById('stMain');
-  const note = document.querySelector('.st-key-note');
-  const ind = document.querySelector('.block-indicator');
-  const nr = note ? note.getBoundingClientRect() : null;
-  const ir = ind ? ind.getBoundingClientRect() : null;
   const text = document.body.innerText || '';
-  const exc = document.querySelectorAll('[data-testid="stException"], .stException').length;
+  const img = document.querySelector('.brand-mark');
+  return JSON.stringify({
+    scrollY: Math.round(window.scrollY),
+    text,
+    nav: [...document.querySelectorAll('nav.nav button')].map(b => (b.innerText || '').trim()),
+    brandWidth: img ? img.naturalWidth : 0,
+    hasToday: !!document.querySelector('.today-main'),
+    hasErrorPanel: !!document.querySelector('.error-panel'),
+    hasSearch: !!document.querySelector('.search-trigger'),
+    staleImport: text.includes('导入向导将在 B3 接入'),
+  });
+})()
+"""
+
+IMPORT_SNAPSHOT_JS = r"""
+(() => {
+  const d = document.querySelector('.import-drawer');
+  return JSON.stringify({
+    open: !!d,
+    hasInput: !!(d && d.querySelector('input')),
+    modeCount: d ? d.querySelectorAll('.import-modes button').length : 0,
+    hasSubmit: !!(d && [...d.querySelectorAll('button')].some(b => (b.innerText || '').includes('开始导入'))),
+    text: d ? d.innerText : '',
+  });
+})()
+"""
+
+SETTINGS_SNAPSHOT_JS = r"""
+(() => {
+  const root = document.querySelector('.settings-main');
+  const text = root ? root.innerText : '';
+  const pill = document.querySelector('.service-card .status-pill');
+  return JSON.stringify({
+    hasMain: !!root,
+    text,
+    switches: document.querySelectorAll('.settings-main [role=switch]').length,
+    sizes: document.querySelectorAll('.settings-main .size-pills button').length,
+    policies: document.querySelectorAll('.settings-main .policy-option').length,
+    textareas: document.querySelectorAll('.settings-main textarea').length,
+    error: !!document.querySelector('.settings-main .settings-state.error'),
+    inlineError: document.querySelector('.settings-inline-error') ? document.querySelector('.settings-inline-error').innerText : '',
+    serviceOk: pill ? (pill.innerText || '').trim() : '',
+  });
+})()
+"""
+
+REVIEW_SNAPSHOT_JS = r"""
+(() => {
+  const text = document.body.innerText || '';
   const buttons = [...document.querySelectorAll('button')].map(b => (b.innerText || '').trim());
   return JSON.stringify({
-    scrollTop: main ? Math.round(main.scrollTop) : null,
-    scrollHeight: main ? main.scrollHeight : null,
-    fav: [...document.querySelectorAll('link[rel*=icon]')].map(l => l.href.slice(0, 32)),
-    brandNaturalWidth: document.querySelector('.brand-mark') ? document.querySelector('.brand-mark').naturalWidth : 0,
-    indicator: ind ? (ind.innerText || '').trim() : null,
-    noteCenter: nr ? Math.round((nr.left + nr.right) / 2) : null,
-    indCenter: ir ? Math.round((ir.left + ir.right) / 2) : null,
-    exc,
-    hasNext: buttons.some(t => t.includes('下一块')),
-    prevCount: buttons.filter(t => t.includes('上一块')).length,
-    nextCount: buttons.filter(t => t.includes('下一块')).length,
     text,
+    stages: document.querySelectorAll('section[aria-label="复盘三步"] > div').length,
+    hasPractice: !!document.querySelector('article[aria-label="正在练"]'),
+    hasQueue: !!document.querySelector('article[aria-label="待复习队列"]'),
+    hasFocus: !!document.querySelector('article[aria-label="专注统计"]'),
+    hasWeak: !!document.querySelector('article[aria-label="薄弱点与误解"]'),
+    hasQuiz: !!document.querySelector('article[aria-label="知识小测"]'),
+    hasAlert: !!document.querySelector('main [role=alert]'),
+    hasReveal: buttons.includes('看解析'),
+    hasStartQuiz: buttons.includes('开始小测'),
+    hasBack: buttons.includes('回到今日'),
   });
 })()
 """
 
 
-def _pick_web_run() -> str:
-    preferred = ROOT / "data" / "videos" / "speed_p17_2" / "note.md"
-    if preferred.exists():
-        return "speed_p17_2"
-    candidates = []
-    for note in sorted((ROOT / "data" / "videos").glob("*/note.md")):
-        text = note.read_text(encoding="utf-8")
-        if "figures/run_" in text or "figures/change_run_" in text:
-            candidates.append(note.parent.name)
-    if not candidates:
-        raise RuntimeError("找不到带运行结果图的课程 run")
-    return candidates[0]
-
-
 def check_web(rep: Report) -> None:
     import requests
 
-    # 服务健康
-    try:
-        h1 = requests.get(HEALTH_URL, timeout=3)
-        assert h1.status_code == 200, f"Streamlit health={h1.status_code}"
-        try:
-            h2 = requests.get(PROFILE_HEALTH_URL, timeout=3)
-            profile_detail = f"profile={h2.status_code}"
-            profile_ok = h2.status_code == 200
-        except Exception as exc:
-            profile_detail = f"profile 未响应: {exc}"
-            profile_ok = False
-        rep.add("本地服务健康", profile_ok, f"8501={h1.status_code} · {profile_detail}")
-    except Exception as exc:
-        rep.add("本地服务健康", False, f"8501 未就绪：{exc}")
-        return
-
-    try:
-        run_id = _pick_web_run()
-    except Exception as exc:
-        rep.add("网页实测", False, str(exc))
-        return
-    port = _free_port()
+    api_proc: subprocess.Popen[bytes] | None = None
     profile = tempfile.mkdtemp(prefix="cm_selfcheck_chrome_")
     cdp: CDP | None = None
     try:
-        cdp = CDP(port, profile)
-        url = f"{BASE_URL}/?run={run_id}&t=126"
-        cdp.navigate(url)
-        time.sleep(2.0)
-        snap = cdp.js_obj(WEB_SNAPSHOT_JS)
-        text = snap.get("text", "")
-        problems: list[str] = []
-
-        # 1) 打开页面停在最上面
-        if snap["scrollTop"] is None:
-            problems.append("找不到滚动容器 stMain")
-        elif snap["scrollTop"] > 2:
-            problems.append(f"打开页面停在 scrollTop={snap['scrollTop']}，没有回到页首")
-        # 2) 皇冠 favicon / 品牌 logo
-        if not any(f.startswith("data:image/png;base64,") for f in snap["fav"]):
-            problems.append(f"favicon 不是内置皇冠 data URL：{snap['fav']}")
-        if int(snap.get("brandNaturalWidth") or 0) < 256:
-            problems.append(f"品牌皇冠 logo 没加载好：naturalWidth={snap.get('brandNaturalWidth')}")
-        # 3) 第 1 / N 块居中、按钮不重复
-        ind = snap.get("indicator") or ""
-        if not ind.startswith("第 1 /"):
-            problems.append(f"初始块指示不对：{ind!r}")
-        if snap.get("indCenter") is None or snap.get("noteCenter") is None:
-            problems.append("找不到块指示或笔记面板")
-        elif abs(snap["indCenter"] - snap["noteCenter"]) > 2:
-            problems.append(f"块指示没居中：块中心 {snap['indCenter']} vs 笔记中心 {snap['noteCenter']}")
-        if snap.get("exc"):
-            problems.append(f"页面出现 {snap['exc']} 个报错组件")
-        if snap.get("nextCount") != 1 or snap.get("prevCount") != 1:
-            problems.append(f"块导航按钮数量不对：上一块={snap.get('prevCount')} 下一块={snap.get('nextCount')}")
-        if "removeChild" in text:
-            problems.append("页面出现 removeChild 报错文本")
-        # 4) 重复的运行结果文本（p17 的已知回归点）
-        if run_id == "speed_p17_2":
-            for marker in ('{"Age":24}', '{"Name":"fengfeng","Age":24}'):
-                if marker in text:
-                    problems.append(f"页面仍出现重复输出文本 {marker}")
-        cdp.screenshot(OUT_DIR / "web-block1.png")
-        rep.add("网页打开状态（回顶/皇冠/居中/无重复结果）", not problems, "；".join(problems)[:500] if problems else f"run={run_id} · scrollTop=0 · 第1块居中 · favicon 与 512 logo 正常 · 无重复输出")
-
-        if problems and snap.get("scrollTop") is None:
-            return
-        if not snap.get("hasNext"):
-            rep.add("网页切到下一块", False, "找不到「下一块」按钮")
-            return
-
-        # 先滚到底，再点下一块：必须回到页首，且块指示居中、无报错
-        cdp.js("(() => { const m=document.getElementById('stMain'); if (m) m.scrollTo(0, m.scrollHeight); return true; })()")
-        time.sleep(0.5)
-        before_tap = cdp.js_obj(WEB_SNAPSHOT_JS)
-        cdp.js(
-            "(() => { const b=[...document.querySelectorAll('button')].find(e=>(e.innerText||'').includes('下一块')); "
-            "if (!b) return false; b.click(); return true; })()"
-        )
-        deadline = time.time() + 10
-        snap2 = None
+        api_proc, api_base = _start_embedded_api()
+        health: dict | None = None
+        deadline = time.time() + 25
         while time.time() < deadline:
-            time.sleep(0.5)
-            snap2 = cdp.js_obj(WEB_SNAPSHOT_JS)
-            if (snap2.get("indicator") or "").startswith("第 2 /"):
+            if api_proc.poll() is not None:
                 break
-        time.sleep(1.5)
-        snap2 = cdp.js_obj(WEB_SNAPSHOT_JS)
-        text2 = snap2.get("text", "")
-        p2: list[str] = []
-        if not (snap2.get("indicator") or "").startswith("第 2 /"):
-            p2.append(f"点下一块没有切到第 2 块：{snap2.get('indicator')}")
-        if snap2.get("scrollTop") is None or snap2["scrollTop"] > 2:
-            p2.append(f"切块后停在 scrollTop={snap2.get('scrollTop')}（切块前滚到 {before_tap.get('scrollTop')}）")
-        if snap2.get("indCenter") is not None and snap2.get("noteCenter") is not None and abs(snap2["indCenter"] - snap2["noteCenter"]) > 2:
-            p2.append(f"第 2 块指示没居中：{snap2['indCenter']} vs {snap2['noteCenter']}")
-        if snap2.get("exc"):
-            p2.append(f"页面出现 {snap2['exc']} 个报错组件")
-        if "removeChild" in text2 or "KeyError" in text2 or "Traceback" in text2:
-            p2.append("切块后页面出现报错/乱码文本")
-        cdp.screenshot(OUT_DIR / "web-block2.png")
-        rep.add("网页切到下一块（滚到底也能回顶）", not p2, "；".join(p2)[:500] if p2 else f"切块前 scrollTop={before_tap.get('scrollTop')} → 第2块 scrollTop={snap2.get('scrollTop')} · 居中 · 无乱码")
+            try:
+                resp = requests.get(f"{api_base}/api/v1/health", timeout=1.5)
+                if resp.status_code == 200:
+                    health = resp.json()
+                    break
+            except Exception:
+                pass
+            time.sleep(0.4)
+        if not health:
+            rep.add("本地服务健康", False, "新端 API（8788 同款）未能在 25 秒内启动")
+            return
+        db = health.get("db") or {}
+        api_ok = health.get("status") == "ok" and bool(db.get("ok"))
+        rep.add(
+            "本地服务健康",
+            api_ok,
+            f"api v{health.get('api_version')} · db schema v{db.get('schema_version')} · {'ok' if api_ok else '异常'}",
+        )
+        if not api_ok:
+            return
 
-        # 设置页：不能再有让用户写 JSON 的画像编辑器
-        cdp.js(
-            "(() => { const t=[...document.querySelectorAll('[role=tab]')].find(e=>(e.innerText||'').includes('设置')); "
-            "if (!t) return false; t.click(); return true; })()"
+        # B4：新端 API 契约快照可访问 + 事件 SSE 握手可用（鉴权头、retry 注释）。
+        api_errors: list[str] = []
+        token = ""
+        try:
+            from classmate.api import load_api_token
+            from classmate.config import Settings
+
+            token = load_api_token(Settings.from_env())
+            headers = {"X-ClassMate-Token": token}
+            spec_resp = requests.get(f"{api_base}/api/v1/openapi.json", headers=headers, timeout=5)
+            if spec_resp.status_code != 200:
+                api_errors.append(f"OpenAPI 返回 {spec_resp.status_code}")
+            else:
+                paths = (spec_resp.json() or {}).get("paths") or {}
+                for path in ("/api/v1/health", "/api/v1/events", "/api/v1/today", "/api/v1/learner/me", "/api/v1/review"):
+                    if path not in paths:
+                        api_errors.append(f"OpenAPI 缺少 {path}")
+            with requests.get(
+                f"{api_base}/api/v1/events?after=0",
+                headers={**headers, "Accept": "text/event-stream"},
+                stream=True,
+                timeout=(3, 3),
+            ) as sse_resp:
+                if sse_resp.status_code != 200:
+                    api_errors.append(f"SSE 返回 {sse_resp.status_code}")
+                else:
+                    chunk = next(sse_resp.iter_content(chunk_size=64), b"")
+                    if b"retry:" not in (chunk or b""):
+                        api_errors.append("SSE 首包缺少 retry 握手")
+        except Exception as exc:
+            api_errors.append(f"{type(exc).__name__}: {exc}")
+        rep.add(
+            "新端 API 契约/SSE",
+            not api_errors,
+            "；".join(api_errors)[:400] if api_errors else "OpenAPI 核心路径齐全 · SSE 事件流握手正常",
         )
-        time.sleep(3.0)
-        settings = cdp.js_obj(
-            "(() => { const tas=[...document.querySelectorAll('textarea')]; "
-            "const visible=tas.filter(t => !!(t.offsetWidth || t.offsetHeight || t.getClientRects().length)); "
-            "const jsonish=tas.filter(t => /学习者画像|JSON|\"goal\"|\"style\"|^\\s*\\{/.test((t.getAttribute('aria-label')||'') + ' ' + (t.getAttribute('placeholder')||'') + ' ' + (t.value||''))); "
-            "return JSON.stringify({text: document.body.innerText || '', visibleTextareas: visible.length, jsonishTextareas: jsonish.length, "
-            "labels: visible.map(t => t.getAttribute('aria-label') || '').slice(0, 5)}); })()"
+
+        cdp = CDP(_free_port(), profile)
+        cdp.navigate(f"{api_base}/")
+        time.sleep(2.5)
+        snap = cdp.js_obj(HOME_SNAPSHOT_JS)
+        text = snap.get("text", "")
+        p1: list[str] = []
+        if snap.get("scrollY", 0) > 2:
+            p1.append(f"打开页面没有回到页首：scrollY={snap.get('scrollY')}")
+        if int(snap.get("brandWidth") or 0) <= 0:
+            p1.append("品牌 logo 没加载好")
+        if not snap.get("hasToday") or snap.get("hasErrorPanel"):
+            p1.append("今日页没有正常渲染或出现错误面板")
+        if "ClassMate" not in text or "小页与设置" not in text or "纸上课堂" not in text:
+            p1.append("品牌/小页状态文案缺失")
+        nav = snap.get("nav") or []
+        for label in ("今日", "课堂", "复盘", "设置"):
+            if label not in nav:
+                p1.append(f"顶部导航缺少「{label}」")
+        if snap.get("staleImport"):
+            p1.append("今日页仍出现 B3 占位导入提示")
+        cdp.screenshot(OUT_DIR / "web-home.png")
+        rep.add(
+            "新端今日页（回顶/品牌/导航）",
+            not p1,
+            "；".join(p1)[:400] if p1 else "今日页正常渲染 · 导航齐全 · 无错误面板",
         )
-        stext = settings.get("text", "")
+
+        # 导入抽屉：命令面板 -> 导入新视频 -> 打开抽屉，不提交真实任务
+        p2: list[str] = []
+        if snap.get("hasSearch"):
+            cdp.js("(() => { const b=document.querySelector('.search-trigger'); if (!b) return false; b.click(); return true; })()")
+            time.sleep(0.4)
+            cdp.js(
+                "(() => { const b=[...document.querySelectorAll('.palette button')]"
+                ".find(e => (e.innerText || '').includes('导入新视频')); if (!b) return false; b.click(); return true; })()"
+            )
+            time.sleep(0.6)
+            drawer = cdp.js_obj(IMPORT_SNAPSHOT_JS)
+            if not drawer.get("open"):
+                p2.append("命令面板的「导入新视频」没有打开导入抽屉")
+            else:
+                if not drawer.get("hasInput"):
+                    p2.append("导入抽屉缺少来源输入框")
+                if drawer.get("modeCount") != 2:
+                    p2.append(f"导入模式按钮数量不对：{drawer.get('modeCount')}")
+                if not drawer.get("hasSubmit"):
+                    p2.append("导入抽屉缺少「开始导入」按钮")
+                if "视频链接或本地路径" not in (drawer.get("text") or ""):
+                    p2.append("导入抽屉文案不完整")
+                cdp.screenshot(OUT_DIR / "web-import.png")
+                cdp.js("window.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true})); true")
+                time.sleep(0.4)
+            if cdp.js_obj(IMPORT_SNAPSHOT_JS).get("open"):
+                p2.append("按 Esc 没有关闭导入抽屉")
+        else:
+            p2.append("找不到搜索/快捷指令入口")
+        rep.add(
+            "新端导入抽屉（入口/字段/Esc 关闭）",
+            not p2,
+            "；".join(p2)[:400] if p2 else "命令面板可打开导入抽屉 · 链接/本地路径与两种模式齐全 · Esc 可关",
+        )
+
+        # 设置页：小页开关、大小、自动接入策略与本地服务状态
         p3: list[str] = []
-        if "桌面课伴" not in stext:
-            p3.append("设置页没有加载出「桌面课伴」区块")
-        for toggle_pair in (
-            ("开启勿扰模式", "关闭勿扰模式"),
-            ("开启短音效", "关闭短音效"),
-            ("开启减少动态", "关闭减少动态"),
-        ):
-            if not any(label in stext for label in toggle_pair):
-                p3.append(f"设置页缺少桌面开关：{'/'.join(toggle_pair)}")
-        if settings.get("visibleTextareas", 0) > 0:
-            p3.append(f"设置页有 {settings['visibleTextareas']} 个可见多行输入框：{settings.get('labels')}")
-        if settings.get("jsonishTextareas", 0) > 0:
-            p3.append(f"设置页有 {settings['jsonishTextareas']} 个疑似 JSON 画像输入框")
+        cdp.js(
+            "(() => { const b=[...document.querySelectorAll('nav.nav button')]"
+            ".find(e => (e.innerText || '').trim() === '设置'); if (!b) return false; b.click(); return true; })()"
+        )
+        deadline = time.time() + 8
+        settings: dict = {}
+        while time.time() < deadline:
+            time.sleep(0.4)
+            settings = cdp.js_obj(SETTINGS_SNAPSHOT_JS)
+            if settings.get("hasMain") and "小页怎么陪你" in (settings.get("text") or ""):
+                break
+        stext = settings.get("text", "")
+        if not settings.get("hasMain"):
+            p3.append("设置页没有打开")
+        if settings.get("error"):
+            p3.append("设置页加载失败")
+        if settings.get("inlineError"):
+            p3.append(f"设置页同步错误：{settings.get('inlineError')}")
+        for marker in ("课伴与设置", "小页怎么陪你", "自动接入与隐私", "本地服务"):
+            if marker not in stext:
+                p3.append(f"设置页缺少区块：{marker}")
+        if settings.get("switches") != 5:
+            p3.append(f"小页开关数量不对：{settings.get('switches')}")
+        if settings.get("sizes") != 4:
+            p3.append(f"小页大小档位数量不对：{settings.get('sizes')}")
+        if settings.get("policies") != 3:
+            p3.append(f"自动接入策略数量不对：{settings.get('policies')}")
+        if settings.get("textareas", 0) > 0:
+            p3.append("设置页出现多行编辑框（疑似旧的 JSON 画像编辑器）")
         if "学习者画像" in stext or "JSON 编辑器" in stext:
-            p3.append("设置页又出现「学习者画像 / JSON 编辑器」字样")
+            p3.append("设置页再次出现「学习者画像 / JSON 编辑器」字样")
+        if settings.get("serviceOk") != "在线":
+            p3.append(f"本地服务状态不是在线：{settings.get('serviceOk')!r}")
         cdp.screenshot(OUT_DIR / "web-settings.png")
-        rep.add("设置页无 JSON 画像编辑器", not p3, "；".join(p3)[:400] if p3 else "无可见多行输入框/JSON 编辑器，勿扰/短音效/减少动态三项桌面开关正常显示")
+        cdp.js(
+            "(() => { const b=[...document.querySelectorAll('.settings-main button')]"
+            ".find(e => (e.innerText || '').trim() === '回到今日'); if (!b) return false; b.click(); return true; })()"
+        )
+        time.sleep(0.5)
+        back = cdp.js_obj(HOME_SNAPSHOT_JS)
+        if not back.get("hasToday"):
+            p3.append("设置页的「回到今日」没有回到今日页")
+        rep.add(
+            "新端设置页（小页开关/大小/自动接入/服务状态）",
+            not p3,
+            "；".join(p3)[:400] if p3 else "5 个开关 + 4 档大小 + 3 种接入策略 · 本地服务在线 · 无 JSON 画像编辑器",
+        )
+        _check_web_review(cdp, rep)
     except Exception as exc:
-        rep.add("网页实测", False, f"{type(exc).__name__}: {exc}")
+        rep.add("新端网页实测", False, f"{type(exc).__name__}: {exc}")
     finally:
         if cdp is not None:
             cdp.close()
+        if api_proc is not None:
+            try:
+                api_proc.terminate()
+                api_proc.wait(timeout=5)
+            except Exception:
+                try:
+                    api_proc.kill()
+                except Exception:
+                    pass
         shutil.rmtree(profile, ignore_errors=True)
+
+
+def _check_web_review(cdp: "CDP", rep: Report) -> None:
+    """复盘空间实测：三段式、队列、解析展开、小测入口和回到今日。"""
+    p: list[str] = []
+    cdp.js(
+        "(() => { const b=[...document.querySelectorAll('nav.nav button')]"
+        ".find(e => (e.innerText || '').trim() === '复盘'); if (!b) return false; b.click(); return true; })()"
+    )
+    deadline = time.time() + 8
+    snap: dict = {}
+    while time.time() < deadline:
+        time.sleep(0.4)
+        snap = cdp.js_obj(REVIEW_SNAPSHOT_JS)
+        if "把错题练成自己的" in (snap.get("text") or "") and snap.get("hasQueue"):
+            break
+    text = snap.get("text") or ""
+    if "把错题练成自己的" not in text:
+        p.append("复盘页没有打开")
+    if snap.get("stages") != 3:
+        p.append(f"三段式阶段卡数量不对：{snap.get('stages')}")
+    for key, label in (
+        ("hasPractice", "正在练卡片"), ("hasQueue", "待复习队列"), ("hasFocus", "专注统计"),
+        ("hasWeak", "薄弱点与误解"), ("hasQuiz", "知识小测"),
+    ):
+        if not snap.get(key):
+            p.append(f"复盘页缺少{label}")
+    if snap.get("hasAlert"):
+        p.append("复盘页出现错误提示")
+    for marker in ("复盘空间", "待复习", "正在练", "已掌握", "专注统计", "知识小测"):
+        if marker not in text:
+            p.append(f"复盘页缺少文案：{marker}")
+    if not snap.get("hasStartQuiz"):
+        p.append("知识小测缺少「开始小测」按钮")
+    if snap.get("hasReveal"):
+        cdp.js(
+            "(() => { const b=[...document.querySelectorAll('button')]"
+            ".find(e => (e.innerText || '').trim() === '看解析'); if (!b) return false; b.click(); return true; })()"
+        )
+        time.sleep(0.5)
+        revealed = cdp.js_obj(REVIEW_SNAPSHOT_JS)
+        if "解析 / 参考" not in (revealed.get("text") or ""):
+            p.append("点「看解析」后没有展开解析")
+    cdp.screenshot(OUT_DIR / "web-review.png")
+    cdp.js(
+        "(() => { const b=[...document.querySelectorAll('main button')]"
+        ".find(e => (e.innerText || '').trim() === '回到今日'); if (!b) return false; b.click(); return true; })()"
+    )
+    time.sleep(0.5)
+    if not cdp.js_obj(HOME_SNAPSHOT_JS).get("hasToday"):
+        p.append("复盘页「回到今日」没有回到今日页")
+    rep.add(
+        "新端复盘空间（三段式/错题/小测/专注/薄弱点）",
+        not p,
+        "；".join(p)[:400] if p else "三段式阶段卡 + 正在练/待复习/已掌握 + 专注统计 + 薄弱点 + 知识小测 齐全 · 看解析可展开 · 可回今日",
+    )
 
 
 def _free_port() -> int:
@@ -866,27 +1044,21 @@ def _dpi_awareness(pid: int) -> int:
 
 
 def _real_click(x: int, y: int) -> None:
-    user32 = ctypes.windll.user32
-    user32.SetCursorPos(int(x), int(y))
-    time.sleep(0.2)
-    user32.mouse_event(0x0002, 0, 0, 0, 0)
-    time.sleep(0.08)
-    user32.mouse_event(0x0004, 0, 0, 0, 0)
+    """Real left click; gated by ``CLASSMATE_ALLOW_REAL_MOUSE``.
+
+    Raises :class:`classmate.win_mouse.RealMouseDisabledError` when the gate is
+    closed, so callers can skip the real-input step instead of FAILing.
+    """
+    from classmate import win_mouse
+
+    win_mouse.real_click(int(x), int(y))
 
 
 def _tap_hotkey_ctrl_alt_c() -> None:
-    user32 = ctypes.windll.user32
-    user32.keybd_event(0x11, 0, 0, 0)
-    time.sleep(0.05)
-    user32.keybd_event(0x12, 0, 0, 0)
-    time.sleep(0.05)
-    user32.keybd_event(0x43, 0, 0, 0)
-    time.sleep(0.06)
-    user32.keybd_event(0x43, 0, 2, 0)
-    time.sleep(0.03)
-    user32.keybd_event(0x12, 0, 2, 0)
-    time.sleep(0.03)
-    user32.keybd_event(0x11, 0, 2, 0)
+    """Real Ctrl+Alt+C combo; gated by ``CLASSMATE_ALLOW_REAL_MOUSE``."""
+    from classmate import win_mouse
+
+    win_mouse.hotkey_combo(0x11, 0x12, 0x43)
 
 
 def _wait_state(state_path: Path, want: bool, timeout: float = 5.0) -> dict | None:
@@ -904,7 +1076,16 @@ def _wait_state(state_path: Path, want: bool, timeout: float = 5.0) -> dict | No
 
 
 def _click_pet_for_panel(state_path: Path, want: bool, x: int, y: int, attempts: int = 3, timeout: float = 3.0) -> dict | None:
-    """Real-click the orb and wait for panel_open; retry once on transient focus loss."""
+    """Real-click the orb and wait for panel_open; retry once on transient focus loss.
+
+    When real input is disabled (default), no click is injected: the latest
+    state file is returned so the caller can verify state without stealing the
+    user's cursor.
+    """
+    from classmate import win_mouse
+
+    if not win_mouse.real_mouse_enabled():
+        return _wait_state(state_path, want, timeout=timeout)
     last = None
     for attempt in range(max(1, attempts)):
         _real_click(x, y)
@@ -1017,22 +1198,119 @@ def check_desktop(rep: Report) -> None:
             f"桌宠跑到屏幕外了：{orb}"
         )
 
-        # 真鼠标点悬浮球：面板必须打开；再点能收起；最后回到初始状态
+        # 真实鼠标默认关闭：不抢用户光标，改用状态文件 + 窗口枚举验证。
+        # 只有显式设置 CLASSMATE_ALLOW_REAL_MOUSE=1 才注入真实点击/热键。
+        from classmate import win_mouse
+
+        real = win_mouse.real_mouse_enabled()
+        real_note = (
+            "真实鼠标开启：已注入真实点击/热键"
+            if real
+            else "真实鼠标关闭：使用状态文件/窗口枚举验证；如需真实点击/热键设置 CLASSMATE_ALLOW_REAL_MOUSE=1"
+        )
         initial_open = bool(state.get("panel_open"))
         orb_x = orb["left"] + orb["w"] // 2
         orb_y = orb["top"] + orb["h"] // 2
-        if initial_open:
-            state = _click_pet_for_panel(state_path, False, orb_x, orb_y)
-            assert state and not state.get("panel_open"), "面板初始打开，点击悬浮球没有收起"
-        state = _click_pet_for_panel(state_path, True, orb_x, orb_y)
-        assert state and state.get("panel_open"), "真实点击悬浮球后面板没有打开（panel_open 仍为 false）"
-        assert state.get("status"), "打开面板后状态栏为空"
-        # 切到别的窗口/没有匹配视频时，也必须自动接上最近课程，不能是灰色空壳。
-        assert state.get("run_id"), f"打开面板后没有接上任何课程：{state}"
-        assert state.get("match_source") in {"auto", "recent", "manual"}, f"match_source 异常：{state.get('match_source')}"
+
+        panel: dict | None = None
+        spread: float | None = None
+        hotkey_note = ""
+        if real:
+            # 真鼠标点悬浮球：面板必须打开；再点能收起；最后回到初始状态
+            if initial_open:
+                state = _click_pet_for_panel(state_path, False, orb_x, orb_y)
+                assert state and not state.get("panel_open"), "面板初始打开，点击悬浮球没有收起"
+            state = _click_pet_for_panel(state_path, True, orb_x, orb_y)
+            assert state and state.get("panel_open"), "真实点击悬浮球后面板没有打开（panel_open 仍为 false）"
+            assert state.get("status"), "打开面板后状态栏为空"
+            # 切到别的窗口/没有匹配视频时，也必须自动接上最近课程，不能是灰色空壳。
+            assert state.get("run_id"), f"打开面板后没有接上任何课程：{state}"
+            assert state.get("match_source") in {"auto", "recent", "manual"}, f"match_source 异常：{state.get('match_source')}"
+
+            panel, wins = _wait_panel_window(pid)
+            assert panel, f"panel_open=true 但找不到可见问答卡窗口：{wins}"
+            assert panel["w"] >= 500 and panel["h"] >= 700, f"问答卡物理尺寸偏小（可能未按 DPI 放大）：{panel['w']}x{panel['h']}"
+            assert panel["layered"] and panel["topmost"] and panel["toolwindow"], "问答卡不是逐像素透明/置顶工具窗"
+            assert panel["left"] >= 0 and panel["top"] >= 0 and panel["right"] <= screen.width and panel["bottom"] <= screen.height, (
+                f"问答卡跑出屏幕了：{panel}"
+            )
+            orb_cx = orb["left"] + orb["w"] // 2
+            orb_cy = orb["top"] + orb["h"] // 2
+            assert not (
+                panel["left"] <= orb_cx <= panel["right"] and panel["top"] <= orb_cy <= panel["bottom"]
+            ), "问答卡挡住了小页中心，用户会点不到桌宠"
+            assert panel["right"] <= orb["left"] or panel["left"] >= orb["right"] or panel["bottom"] <= orb["top"] or panel["top"] >= orb["bottom"], (
+                "问答卡和小页窗口重叠，拖拽或点击会互相遮挡"
+            )
+
+            shot = ImageGrab.grab()
+            shot.save(OUT_DIR / "desktop.png")
+            crop = shot.crop((max(0, panel["left"] - 8), max(0, panel["top"] - 8), min(shot.width, panel["right"] + 8), min(shot.height, panel["bottom"] + 8)))
+            crop.save(OUT_DIR / "desktop-panel.png")
+            gray = crop.convert("L")
+            sample = [gray.getpixel((x, y)) for x in range(0, gray.width, 6) for y in range(0, gray.height, 6)]
+            spread = statistics.pstdev(sample)
+            assert spread > 12, f"问答卡截图几乎一片纯色（std={spread:.1f}），可能没画出来"
+
+            # 验证点击可以收起
+            orb_now = next((w for w in wins if w["title"] == "课伴" and w["w"] < 300), orb)
+            state = _click_pet_for_panel(
+                state_path,
+                False,
+                orb_now["left"] + orb_now["w"] // 2,
+                orb_now["top"] + orb_now["h"] // 2,
+            )
+            assert state and not state.get("panel_open"), "再点桌宠问答卡没有收起"
+
+            # 全局热键（默认 Ctrl+Alt+C）必须真的能开能关；不是只显示在提示里。
+            if str(state.get("hotkey") or "").lower() == "ctrl+alt+c" and not state.get("hotkey_error"):
+                _tap_hotkey_ctrl_alt_c()
+                hot_state = _wait_state(state_path, True, timeout=3.0)
+                assert hot_state and hot_state.get("panel_open"), "按 Ctrl+Alt+C 没有打开问答卡（热键没生效）"
+                _tap_hotkey_ctrl_alt_c()
+                hot_state = _wait_state(state_path, False, timeout=3.0)
+                assert hot_state and not hot_state.get("panel_open"), "再按 Ctrl+Alt+C 没有收起问答卡"
+                hotkey_note = " · 热键能开能关"
+
+            # 恢复到自检开始前的状态
+            if initial_open:
+                with win_mouse.save_cursor_position():
+                    _real_click(orb_now["left"] + orb_now["w"] // 2, orb_now["top"] + orb_now["h"] // 2)
+                _wait_state(state_path, True)
+        else:
+            # 默认模式：不注入点击。面板若已由用户打开，核对其窗口几何/遮挡；
+            # 面板关闭时只核对状态一致性，不把"没点开"记为失败。
+            if state.get("status"):
+                assert state.get("run_id"), f"打开面板后没有接上任何课程：{state}"
+                assert state.get("match_source") in {"auto", "recent", "manual"}, f"match_source 异常：{state.get('match_source')}"
+            if state.get("panel_open"):
+                panel, wins = _wait_panel_window(pid)
+                assert panel, f"panel_open=true 但找不到可见问答卡窗口：{wins}"
+                assert panel["w"] >= 500 and panel["h"] >= 700, f"问答卡物理尺寸偏小（可能未按 DPI 放大）：{panel['w']}x{panel['h']}"
+                assert panel["layered"] and panel["topmost"] and panel["toolwindow"], "问答卡不是逐像素透明/置顶工具窗"
+                assert panel["left"] >= 0 and panel["top"] >= 0 and panel["right"] <= screen.width and panel["bottom"] <= screen.height, (
+                    f"问答卡跑出屏幕了：{panel}"
+                )
+                orb_cx = orb["left"] + orb["w"] // 2
+                orb_cy = orb["top"] + orb["h"] // 2
+                assert not (
+                    panel["left"] <= orb_cx <= panel["right"] and panel["top"] <= orb_cy <= panel["bottom"]
+                ), "问答卡挡住了小页中心，用户会点不到桌宠"
+                assert panel["right"] <= orb["left"] or panel["left"] >= orb["right"] or panel["bottom"] <= orb["top"] or panel["top"] >= orb["bottom"], (
+                    "问答卡和小页窗口重叠，拖拽或点击会互相遮挡"
+                )
+                shot = ImageGrab.grab()
+                shot.save(OUT_DIR / "desktop.png")
+                crop = shot.crop((max(0, panel["left"] - 8), max(0, panel["top"] - 8), min(shot.width, panel["right"] + 8), min(shot.height, panel["bottom"] + 8)))
+                crop.save(OUT_DIR / "desktop-panel.png")
+                gray = crop.convert("L")
+                sample = [gray.getpixel((x, y)) for x in range(0, gray.width, 6) for y in range(0, gray.height, 6)]
+                spread = statistics.pstdev(sample)
+                assert spread > 12, f"问答卡截图几乎一片纯色（std={spread:.1f}），可能没画出来"
 
         # 桌宠小页必须在真屏上显示且持续播放动画（截图两帧有可见像素变化）。
         from classmate.config import Settings
+
         orb_first, changed, restore_note = _measure_orb_animation(
             (orb["left"], orb["top"], orb["right"], orb["bottom"]),
             Settings(),
@@ -1041,68 +1319,82 @@ def check_desktop(rep: Report) -> None:
         assert changed > 25, f"桌宠小页没有在播放动画（变化像素仅 {changed}）"
         orb_first.save(OUT_DIR / "desktop-orb.png")
 
-        panel, wins = _wait_panel_window(pid)
-        assert panel, f"panel_open=true 但找不到可见问答卡窗口：{wins}"
-        assert panel["w"] >= 500 and panel["h"] >= 700, f"问答卡物理尺寸偏小（可能未按 DPI 放大）：{panel['w']}x{panel['h']}"
-        assert panel["layered"] and panel["topmost"] and panel["toolwindow"], "问答卡不是逐像素透明/置顶工具窗"
-        assert panel["left"] >= 0 and panel["top"] >= 0 and panel["right"] <= screen.width and panel["bottom"] <= screen.height, (
-            f"问答卡跑出屏幕了：{panel}"
+        panel_note = (
+            f"问答卡 {panel['w']}x{panel['h']} 不出屏不挡小页" if panel else "问答卡未打开（默认模式未注入点击）"
         )
-        orb_cx = orb["left"] + orb["w"] // 2
-        orb_cy = orb["top"] + orb["h"] // 2
-        assert not (
-            panel["left"] <= orb_cx <= panel["right"] and panel["top"] <= orb_cy <= panel["bottom"]
-        ), "问答卡挡住了小页中心，用户会点不到桌宠"
-        assert panel["right"] <= orb["left"] or panel["left"] >= orb["right"] or panel["bottom"] <= orb["top"] or panel["top"] >= orb["bottom"], (
-            "问答卡和小页窗口重叠，拖拽或点击会互相遮挡"
-        )
-
-        shot = ImageGrab.grab()
-        shot.save(OUT_DIR / "desktop.png")
-        crop = shot.crop((max(0, panel["left"] - 8), max(0, panel["top"] - 8), min(shot.width, panel["right"] + 8), min(shot.height, panel["bottom"] + 8)))
-        crop.save(OUT_DIR / "desktop-panel.png")
-        gray = crop.convert("L")
-        sample = [gray.getpixel((x, y)) for x in range(0, gray.width, 6) for y in range(0, gray.height, 6)]
-        spread = statistics.pstdev(sample)
-        assert spread > 12, f"问答卡截图几乎一片纯色（std={spread:.1f}），可能没画出来"
-
-        # 验证点击可以收起
-        orb_now = next((w for w in wins if w["title"] == "课伴" and w["w"] < 300), orb)
-        state = _click_pet_for_panel(
-            state_path,
-            False,
-            orb_now["left"] + orb_now["w"] // 2,
-            orb_now["top"] + orb_now["h"] // 2,
-        )
-        assert state and not state.get("panel_open"), "再点桌宠问答卡没有收起"
-
-        # 全局热键（默认 Ctrl+Alt+C）必须真的能开能关；不是只显示在提示里。
-        hotkey_note = " · 热键未测"
-        if str(state.get("hotkey") or "").lower() == "ctrl+alt+c" and not state.get("hotkey_error"):
-            _tap_hotkey_ctrl_alt_c()
-            hot_state = _wait_state(state_path, True, timeout=3.0)
-            assert hot_state and hot_state.get("panel_open"), "按 Ctrl+Alt+C 没有打开问答卡（热键没生效）"
-            _tap_hotkey_ctrl_alt_c()
-            hot_state = _wait_state(state_path, False, timeout=3.0)
-            assert hot_state and not hot_state.get("panel_open"), "再按 Ctrl+Alt+C 没有收起问答卡"
-            hotkey_note = " · 热键能开能关"
-
-        # 恢复到自检开始前的状态
-        if initial_open:
-            _real_click(orb_now["left"] + orb_now["w"] // 2, orb_now["top"] + orb_now["h"] // 2)
-            _wait_state(state_path, True)
-
+        shot_note = f"截图对比 std={spread:.1f}" if spread is not None else "未截问答卡（面板关闭）"
         rep.add(
             "桌面课伴实测（DPI/小页真透明动画/真点击/热键/清晰问答卡）",
             True,
             f"pid={pid} awareness=2 · 小页 {orb['w']}x{orb['h']} 逐像素透明+置顶+工具窗"
             f"（动画变化像素 {changed}）"
             f" · 已接课 {state.get('run_id')}（{state.get('match_source')}）"
-            f" · 问答卡 {panel['w']}x{panel['h']} 不出屏不挡小页 · 真点击能开能关{hotkey_note}"
-            f" · 截图对比 std={spread:.1f}{restore_note}",
+            f" · {panel_note}{hotkey_note} · {shot_note}{restore_note} · {real_note}",
         )
     except Exception as exc:
         rep.add("桌面课伴实测（DPI/小页真透明动画/真点击/热键/清晰问答卡）", False, f"{type(exc).__name__}: {exc}")
+
+
+def check_card_window(rep: Report) -> None:
+    """真实 Windows 窗口验收小页：两态/吸附/拖拽/做题/小测一屏布局。"""
+    name = "小页卡片布局/两态/贴边吸附/拖拽（真实 Windows 窗口）"
+    if platform.system() != "Windows":
+        rep.add(name, True, "非 Windows，跳过", skipped=True)
+        return
+    script = ROOT / "scripts" / "card_window_check.py"
+    env = dict(os.environ)
+    env.pop("QT_QPA_PLATFORM", None)  # 必须是真实平台，不能用 offscreen
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(script)],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=180,
+            env=env,
+        )
+    except subprocess.TimeoutExpired:
+        rep.add(name, False, "超过 180 秒未结束")
+        return
+    ev_path = OUT_DIR / "card-window.json"
+    try:
+        ev = json.loads(ev_path.read_text(encoding="utf-8"))
+    except Exception:
+        ev = {}
+    if proc.returncode != 0 or not ev.get("ok"):
+        lines = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip().splitlines()
+        tail = " | ".join(lines[-6:])[:600]
+        rep.add(name, False, f"exit={proc.returncode} · {tail}")
+        return
+    area = ev.get("screen") or {}
+    anchor = ev.get("anchor") or {}
+    drag = ev.get("drag") or {}
+    focus = ev.get("focus") or {}
+    wide = ev.get("wide") or {}
+    practice = ev.get("practice") or {}
+    quiz = ev.get("quiz") or {}
+    quiz_initial = quiz.get("initial") or {}
+    dock = ev.get("dock") or {}
+    dock_left = dock.get("left") or {}
+    dock_right = dock.get("right") or {}
+    rep.add(
+        name,
+        True,
+        f"platform={ev.get('platform')} · 屏幕可用区 {area.get('w')}x{area.get('h')}"
+        f" · 初始锚点 ({anchor.get('x')},{anchor.get('y')})"
+        f" · 问课伴聚焦 {focus.get('size')} 回答视口 {focus.get('chat_viewport_h')}px≈{focus.get('visible_lines')} 行、7 行典型回答滚动 {focus.get('chat_scroll_max')}px、反馈条不重复"
+        f" · 对照模式 {wide.get('wide')}（宽 {wide.get('wide_expected_w')}）→ 收起精确回 {wide.get('back_to_compact')}"
+        f" · 做题 {practice.get('size')} {practice.get('count_text')} 题干滚动 {practice.get('statement_scroll_max')} 代码框 {practice.get('code_h')}px 结果 {practice.get('result_h')}px"
+        f" · 小测 {quiz_initial.get('count_text')} 选项高 {quiz_initial.get('option_h')} 答后结果 {((quiz.get('answered') or {}).get('result_h'))}px 切题 {((quiz.get('after_next') or {}).get('count_text'))}"
+        f" · ask→practice→quiz→ask ×{len([r for r in ev.get('rounds', []) if r.get('tab') == 'ask'])} 轮回同坐标、切页无漂移"
+        f" · 头部拖拽 Δ{drag.get('delta')} → {drag.get('after')}（card_pos={drag.get('saved_card_pos')}）"
+        f" · 真实鼠标拖拽 Δ{(ev.get('native_drag') or {}).get('delta')} 锚点跟上；按钮按下不拖动"
+        f" · 贴边吸附 left={dock_left.get('rect')} right={dock_right.get('rect')}（展开对照仍贴边）"
+        f" · 截图 card-ask-focus.png / card-ask-wide.png / card-practice.png / card-quiz.png / card-quiz-answered.png",
+    )
 
 
 def main() -> int:
@@ -1134,6 +1426,9 @@ def main() -> int:
         check_web(rep)
     if not args.no_desktop:
         check_desktop(rep)
+    # 独立临时实例（临时数据目录、不碰正在运行的桌面进程）；即使 --no-desktop
+    # 也保留这项，因为它验证的是卡片几何/拖拽本身，不依赖桌面进程状态。
+    check_card_window(rep)
 
     data = {
         "ok": rep.ok,

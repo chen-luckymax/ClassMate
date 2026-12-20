@@ -18,6 +18,13 @@ from .prompts import (
 from .scenarios import NoteScenario, scenario_for
 from .utils import apply_term_fixes, format_timestamp, short_course_title
 
+# A grading answer is one short JSON object, not a lecture note. Cap the output
+# budget and give the call a short timeout with no retry: a judge that fails
+# once falls back to the deterministic execution signal instead of doubling
+# latency.
+GRADE_MAX_TOKENS_CAP = 300
+GRADE_TIMEOUT = 30.0
+
 
 class Teacher:
     def __init__(self, settings: Settings, llm: OpenAICompatibleClient | None, vision_llm: OpenAICompatibleClient | None = None):
@@ -55,7 +62,17 @@ class Teacher:
         )
         return vision_message_with_images(text, images), len(usable)
 
-    def _chat(self, system: str, user_message: dict[str, Any], *, used_images: int, max_tokens: int, temperature: float) -> str:
+    def _chat(
+        self,
+        system: str,
+        user_message: dict[str, Any],
+        *,
+        used_images: int,
+        max_tokens: int,
+        temperature: float,
+        timeout: float | None = None,
+        retries: int = 1,
+    ) -> str:
         assert self.llm is not None
         model = self.settings.vision_model if used_images else self.settings.text_model
         client = self.vision_llm if used_images and self.vision_llm is not None else self.llm
@@ -64,8 +81,8 @@ class Teacher:
             model=model,
             max_tokens=max_tokens,
             temperature=temperature,
-            timeout=max(self.settings.request_timeout, 180.0),
-            retries=1,
+            timeout=timeout if timeout is not None else max(self.settings.request_timeout, 180.0),
+            retries=retries,
         )
 
     def generate_compact(
@@ -250,12 +267,15 @@ class Teacher:
             stdout=stdout,
             stderr=stderr,
         )
+        max_tokens = min(GRADE_MAX_TOKENS_CAP, int(self.settings.teacher_max_tokens))
         return self._chat(
             EXERCISE_GRADE_SYSTEM,
             {"role": "user", "content": prompt},
             used_images=0,
-            max_tokens=int(self.settings.teacher_max_tokens),
+            max_tokens=max_tokens,
             temperature=0.1,
+            timeout=GRADE_TIMEOUT,
+            retries=0,
         )
 
 

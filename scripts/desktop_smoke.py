@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from classmate import desktop  # noqa: E402
+from classmate import desktop_runs as desktop  # noqa: E402
 from classmate.config import Settings  # noqa: E402
 from classmate.segment_help import segment_window  # noqa: E402
 

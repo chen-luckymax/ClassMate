@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
+import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QPoint, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QGuiApplication, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+from PySide6.QtGui import QColor, QCursor, QGuiApplication, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtWidgets import QApplication, QInputDialog, QMenu, QSystemTrayIcon
 
 from . import desktop_theme
 from .config import Settings
 from .desktop_hotkey import HotkeyListener
 from .desktop_runs import desktop_command_path, read_desktop_state
+from .pet_card import CARD_SIZES, clamp_card_position
 from .pet_animations import ACTIONS, MENU_GROUPS
 from .pet_controller import PetController
 from .pet_journal import record_focus_event, summarize_focus, summary_line
@@ -31,6 +33,10 @@ QUICK_INTERACTS: tuple[tuple[str, str, str], ...] = (
     ("icecream", "🍦 吃冰激凌", "冰激凌时间！草莓和香草我都要～"),
     ("sleep", "😴 哄睡", "好啦，我去梦里充电，有事叫我～"),
 )
+
+# Focus durations offered by the desktop menus; the controller accepts the same
+# 1–180 minute range for custom entries and spoken/chat actions.
+FOCUS_PRESET_MINUTES: tuple[int, ...] = (15, 25, 45, 60)
 
 
 def make_tray_icon() -> QIcon:
@@ -78,9 +84,14 @@ class PetApp:
         self.app.setQuitOnLastWindowClosed(False)
         self.ui_path = pet_ui_path(settings)
         self.ui_state = load_pet_ui(settings)
+        self._card_anchor: QPoint | None = self._saved_card_anchor()
+        self._card_anchor_manual = self._card_anchor is not None
         self.controller = PetController(settings, hotkey_spec=hotkey_spec)
         self.pet = PetWindow(self.controller, size=self._saved_size())
         self.card = AskCard(self.controller)
+        self._card_wide = bool(self.ui_state.get("card_wide", False))
+        saved_dock = self.ui_state.get("card_dock")
+        self._card_dock = saved_dock if saved_dock in ("left", "right") else None
         self.tray: QSystemTrayIcon | None = None
         self.tray_menu: QMenu | None = None
         self.hotkey: HotkeyListener | None = None
@@ -91,15 +102,21 @@ class PetApp:
         self._closed = False
         self._tray_dnd_action = None
         self._tray_sound_action = None
+        self._tray_auto_focus_action = None
         self._focus_started_mono = 0.0
         self._focus_planned = 0
         self._focus_kind = ""
+        self._screen_overlay = None
+        self._status_before_pick = ""
+        self._card_before_pick = False
         self.controller.geometry_provider = self._pet_geometry
         self.controller.card_geometry_provider = self._card_geometry
         self.controller.own_hwnds.update(
             {int(self.pet.winId()), int(self.card.winId()), int(self.pet.bubble.winId())}
         )
         self._connect()
+        self.card.set_wide(self._card_wide, emit=False)
+        self.card.set_dock(self._card_dock, emit=False)
         self.pet.set_bubble_enabled(self._saved_flag("bubble", True))
         self.pet.set_pinned(self._saved_flag("pinned", True))
         self.pet.set_reduced_motion(self._saved_flag("reduced_motion", False))
@@ -115,6 +132,7 @@ class PetApp:
         self._pulse_timer.timeout.connect(self._pulse)
         self._pulse_timer.start()
         self.controller.refresh()
+        self.controller.prewarm_voice()
         self.pet.show()
         self._restore_focus_summary()
         if not hidden and bool(read_desktop_state(settings).get("panel_open")):
@@ -172,28 +190,106 @@ class PetApp:
         y = min(max(pos.y(), area.top()), max(area.top(), area.bottom() - height + 1))
         return QPoint(x, y)
 
-    def _place_card(self) -> None:
+    def _saved_card_anchor(self) -> QPoint | None:
+        """Persisted card anchor (only stored after the user dragged the card)."""
+        pos = self.ui_state.get("card_pos") or {}
+        if isinstance(pos, dict) and pos.get("x") is not None and pos.get("y") is not None:
+            try:
+                return QPoint(int(pos["x"]), int(pos["y"]))
+            except (TypeError, ValueError):
+                pass
+        return None
+
+    def _default_card_anchor(self) -> QPoint | None:
+        """Placement next to the pet: left of it, flipping right when no room."""
         pet_geo = self.pet.frameGeometry()
         screen = QGuiApplication.screenAt(pet_geo.center()) or QGuiApplication.primaryScreen()
         if screen is None:
-            return
+            return None
         area = screen.availableGeometry()
-        cw, ch = self.card.width(), self.card.height()
+        cw, _ch = self.card.width(), self.card.height()
         gap = 10
         x = pet_geo.left() - cw - gap
         if x < area.left() + 6:
             x = pet_geo.right() + gap
-        if x + cw > area.right() - 6:
-            x = area.right() - cw - 8
-        y = pet_geo.center().y() - ch // 2
-        y = min(max(y, area.top() + 8), max(area.top() + 8, area.bottom() - ch - 8))
-        x = min(max(x, area.left() + 6), max(area.left() + 6, area.right() - cw - 6))
-        self.card.move(int(x), int(y))
+        y = pet_geo.center().y() - self.card.height() // 2
+        # The default anchor must be a position the card can actually sit at
+        # for its current size; otherwise the displayed (clamped) position and
+        # the anchor diverge and tab switches look like drift.
+        return clamp_card_position(QPoint(int(x), int(y)), self.card.width(), self.card.height(), area)
+
+    def _anchor_avoids_pet(self, anchor: QPoint) -> QPoint:
+        """Move a persisted anchor that would bury the pet's centre point.
+
+        A saved ``card_pos`` can end up on top of the pet after the pet is moved,
+        leaving no way to click the orb. Evaluate the anchor with the compact ask
+        footprint (the anchor-space size); lightly overlapping a card edge stays
+        untouched, and docked/wide edge placement is explicit and left alone.
+        """
+        if self.card.dock_side() is not None:
+            return anchor
+        pet = self.pet.frameGeometry()
+        width, height = CARD_SIZES["ask"]
+        center = pet.center()
+        if not (anchor.x() <= center.x() < anchor.x() + width and anchor.y() <= center.y() < anchor.y() + height):
+            return anchor
+        pet_center_rect = QRectF(anchor.x(), anchor.y(), width, height)
+        if not pet_center_rect.intersects(QRectF(pet)):
+            return anchor
+        screen = QGuiApplication.screenAt(pet.center()) or QGuiApplication.primaryScreen()
+        area = screen.availableGeometry() if screen is not None else None
+        gap = 10
+        candidates = [
+            QPoint(pet.left() - width - gap, anchor.y()),
+            QPoint(pet.right() + gap, anchor.y()),
+            QPoint(anchor.x(), pet.top() - height - gap),
+            QPoint(anchor.x(), pet.bottom() + gap),
+        ]
+        for cand in candidates:
+            if area is not None:
+                cand = clamp_card_position(cand, width, height, area)
+            if not (cand.x() <= center.x() < cand.x() + width and cand.y() <= center.y() < cand.y() + height):
+                return cand
+        fallback = self._default_card_anchor()
+        return fallback if fallback is not None else anchor
+
+    def _place_card(self) -> None:
+        """Apply the card anchor (defaulting to next to the pet on first show)."""
+        if self._card_anchor is None:
+            anchor = self._default_card_anchor()
+            if anchor is None:
+                return
+            self._card_anchor = anchor
+        self._card_anchor = self._anchor_avoids_pet(self._card_anchor)
+        self.card.set_anchor(self._card_anchor, manual=self._card_anchor_manual)
+
+    def _follow_pet_card(self) -> None:
+        """Auto-placed cards follow the pet; user-dragged cards keep their anchor."""
+        if not self.card.isVisible() or self._card_anchor_manual:
+            return
+        anchor = self._default_card_anchor()
+        if anchor is None:
+            return
+        self._card_anchor = anchor
+        if self.card.dock_side() is not None:
+            self.card.set_dock(None, emit=False)
+        self.card.set_anchor(anchor, manual=False)
 
     def _on_pet_moved(self, _pos: QPoint) -> None:
+        self._follow_pet_card()
         self._save_ui_state()
-        if self.card.isVisible():
-            self._place_card()
+
+    def _on_card_anchor_changed(self, pos: QPoint) -> None:
+        """The user dragged the card header: remember and persist the new anchor."""
+        self._card_anchor = QPoint(pos)
+        self._card_anchor_manual = True
+        self._save_ui_state()
+
+    def _on_card_placement_changed(self) -> None:
+        """Wide mode / dock edge changed: mirror the card state and persist it."""
+        self._card_wide = self.card.is_wide()
+        self._card_dock = self.card.dock_side()
+        self._save_ui_state()
 
     def _save_ui_state(self) -> None:
         payload = {
@@ -204,7 +300,12 @@ class PetApp:
             "reduced_motion": bool(self.pet.reduced_motion),
             "sound": bool(self.pet.sound_enabled),
             "dnd": bool(self.controller.dnd),
+            "card_wide": bool(self._card_wide),
         }
+        if self._card_dock in ("left", "right"):
+            payload["card_dock"] = self._card_dock
+        if self._card_anchor_manual and self._card_anchor is not None:
+            payload["card_pos"] = {"x": int(self._card_anchor.x()), "y": int(self._card_anchor.y())}
         self.ui_state = payload
         try:
             save_pet_ui(self.settings, payload)
@@ -231,16 +332,34 @@ class PetApp:
         self.card.sendRequested.connect(self.controller.ask)
         self.card.quickRequested.connect(self.controller.ask)
         self.card.voiceToggled.connect(self.controller.toggle_voice)
+        self.card.pointRequested.connect(lambda: self._start_screen_pick(mode="region"))
+        self.card.focusTextEdited.connect(self.controller.update_pending_focus_text)
+        self.card.focusRetryRequested.connect(lambda: self._start_screen_pick(mode="region"))
         self.card.openSiteRequested.connect(self.controller.open_site)
+        # New card signals may land with the desktop UI worker; wire defensively
+        # so a card that still lacks them does not raise at startup.
+        self._wire_optional(self.card, "autoFocusRequested", self.controller.auto_focus_current)
+        self._wire_optional(self.card, "areaFocusRequested", self.controller.focus_area_text)
+        self._wire_optional(self.card, "focusCancelRequested", self._cancel_screen_pick)
         self.card.hideRequested.connect(self.hide_card)
+        self.card.focusLost.connect(self._on_card_focus_lost)
         self.card.runMenuRequested.connect(self._show_switch_menu)
         self.card.timestampClicked.connect(self.controller.open_site)
         self.card.practiceFinished.connect(self._on_practice_finished)
         self.card.quizFinished.connect(self._on_quiz_finished)
+        self.card.feedbackRequested.connect(self.controller.record_feedback)
+        self.card.strategyRequested.connect(self.controller.ask_strategy)
+        self.card.levelActionRequested.connect(self.controller.focus_action)
+        self.card.actionConfirmRequested.connect(self.controller.confirm_action)
+        self.card.actionCancelRequested.connect(self.controller.cancel_action)
+        self.card.videoFocusRequested.connect(self.controller.start_video_focus)
+        self.card.anchorChanged.connect(self._on_card_anchor_changed)
+        self.card.placementChanged.connect(self._on_card_placement_changed)
         self.controller.answerReady.connect(self._on_answer_ready)
         self.controller.focusChanged.connect(self._sync_quiet)
         self.controller.dndChanged.connect(self._on_dnd_changed)
         self.controller.focusFinished.connect(self._on_focus_finished)
+        self.controller.voiceWarmupChanged.connect(self.card.apply_voice_state)
 
     def _build_tray(self) -> None:
         if not QSystemTrayIcon.isSystemTrayAvailable():
@@ -257,8 +376,8 @@ class PetApp:
         quiz_action.triggered.connect(self.show_quiz)
         interact_menu = menu.addMenu("💗 互动小页")
         self._populate_interact_menu(interact_menu)
-        focus_action = menu.addAction("⏱️ 专注 25 分钟")
-        focus_action.triggered.connect(lambda _checked=False: self._start_focus("focus"))
+        tray_focus_menu = menu.addMenu("⏱️ 专注陪伴")
+        self._populate_focus_menu(tray_focus_menu)
         random_action = menu.addAction("🎲 随机动作")
         random_action.triggered.connect(lambda _checked=False: self.pet.play_random_action())
         actions_menu = menu.addMenu("✨ 动作")
@@ -267,6 +386,10 @@ class PetApp:
         self._tray_dnd_action.setCheckable(True)
         self._tray_dnd_action.setChecked(bool(self.controller.dnd))
         self._tray_dnd_action.triggered.connect(self.controller.set_dnd)
+        self._tray_auto_focus_action = menu.addAction("👁 自动跟随专注")
+        self._tray_auto_focus_action.setCheckable(True)
+        self._tray_auto_focus_action.setChecked(bool(self.controller.auto_focus_enabled()))
+        self._tray_auto_focus_action.triggered.connect(self._toggle_auto_focus)
         self._tray_sound_action = menu.addAction("🔔 短音效")
         self._tray_sound_action.setCheckable(True)
         self._tray_sound_action.setChecked(bool(self.pet.sound_enabled))
@@ -344,16 +467,129 @@ class PetApp:
         else:
             self.show_card()
 
+    def _on_card_focus_lost(self) -> None:
+        """Close the popup when focus moves to another app/desktop window.
+
+        Clicks on the pet are left to PetWindow.clicked -> toggle_card, so a
+        click on the pet still means "close". Clicks inside a menu/combo popup
+        owned by this app must not dismiss the card either.
+        """
+        if not self.card.isVisible() or self.card.isActiveWindow():
+            return
+        if self.pet.isActiveWindow():
+            return
+        if self.pet.frameGeometry().contains(QCursor.pos()):
+            return
+        if QApplication.activePopupWidget() is not None:
+            return
+        self.hide_card()
+
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
             self.show_card()
 
-    def _on_answer_ready(self, _result: dict[str, Any]) -> None:
-        if not self.card.isVisible() and not self.controller.dnd:
+    def _on_answer_ready(self, result: dict[str, Any]) -> None:
+        if self.card.isVisible():
+            return
+        if isinstance(result, dict) and result.get("focus"):
+            self.show_card()
+            return
+        if not self.controller.dnd:
             self.pet.say("答好啦，点我看看～", 2400)
             self.pet.play_cue("notice")
             if self.tray is not None:
                 self.tray.showMessage("课伴", "小页回答好啦，点我看看。", QSystemTrayIcon.Information, 2500)
+
+    # -- point-at-screen question --------------------------------------
+
+    @staticmethod
+    def _wire_optional(card: Any, signal_name: str, slot: Any) -> None:
+        """Connect a card signal only when the card already exposes it."""
+        signal = getattr(card, signal_name, None)
+        if signal is not None:
+            signal.connect(slot)
+
+    def _start_screen_pick(self, mode: str = "region") -> None:
+        if self._screen_overlay is not None or self.controller.busy:
+            return
+        try:
+            from .pet_screen_pick import ScreenPickOverlay
+
+            self._card_before_pick = self.card.isVisible()
+            if self._card_before_pick:
+                self.hide_card()
+            token = self.controller.begin_focus_loading(mode)
+            overlay = ScreenPickOverlay(mode=mode)
+            overlay.picked.connect(lambda pixmap, tok=token: self._on_screen_picked(tok, pixmap))
+            overlay.cancelled.connect(self._on_screen_cancelled)
+            self._screen_overlay = overlay
+            self._status_before_pick = self.controller.status
+            if not overlay.start():
+                self._screen_overlay = None
+                self.controller.cancel_focus()
+                if self._card_before_pick:
+                    self.show_card()
+                self.controller._set_status("没拿到屏幕，暂时没法指哪问。")
+        except Exception as exc:
+            self._screen_overlay = None
+            self.controller.cancel_focus()
+            self.controller._set_status(f"指屏功能打不开：{type(exc).__name__}: {exc}")
+
+    def _cancel_screen_pick(self) -> None:
+        """Close the picker (if open) and drop the pending focus request."""
+        overlay = self._screen_overlay
+        if overlay is not None:
+            try:
+                overlay.close()
+            except Exception:
+                pass
+        self._on_screen_cancelled()
+
+    def _on_screen_cancelled(self) -> None:
+        self._screen_overlay = None
+        self.controller.cancel_focus()
+        if self._card_before_pick:
+            self.show_card()
+        if self._status_before_pick:
+            self.controller._set_status(self._status_before_pick)
+
+    def _on_screen_picked(self, token: int, pixmap: Any) -> None:
+        self._screen_overlay = None
+        from .screen_ocr import save_pixmap_temp
+
+        path, save_error = save_pixmap_temp(pixmap, self.settings.data_dir)
+        if path is None:
+            self.controller.finish_focus_ocr("", save_error, token=token)
+            return
+        # Keep the saved screenshot as the panel thumbnail. The OCR worker must
+        # not delete it; the controller releases the file on cancel / re-pick /
+        # submit.
+        pending = self.controller.pending_focus
+        if isinstance(pending, dict):
+            pending["preview_path"] = str(path)
+            self.controller.focusUiChanged.emit()
+        self.controller._set_status("正在看你圈出来的这一小段…")
+        self.show_card()
+        threading.Thread(
+            target=self._screen_ocr_worker,
+            args=(path, token),
+            name="classmate-pet-ocr",
+            daemon=True,
+        ).start()
+
+    def _screen_ocr_worker(self, path: Path, token: int) -> None:
+        text, error = "", ""
+        try:
+            from .screen_ocr import ocr_image_file
+
+            text, error = ocr_image_file(path)
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
+        # The preview PNG stays on disk until the pending focus is cancelled,
+        # re-picked or submitted; do not unlink here.
+        # A cancel / re-pick bumps the generation; a late OCR result with a
+        # stale token is dropped by the controller instead of repainting.
+        self.controller.finish_focus_ocr(text, error, token=token)
 
     def _on_practice_finished(self, result: dict[str, Any]) -> None:
         try:
@@ -365,6 +601,65 @@ class PetApp:
     def _on_quiz_finished(self, result: dict[str, Any]) -> None:
         verdict = str((result or {}).get("verdict") or "")
         self.pet.play_action("happy" if verdict == "correct" else "think", announce=False)
+        self._record_quiz_signal(result)
+
+    @staticmethod
+    def _clean_concept_name(value: Any) -> str:
+        """Clean a quiz concept via ``learner.concepts``; fall back offline-safe.
+
+        The concepts module may land with another worker; if it is missing or
+        rejects the value, keep a short stripped label instead of writing the
+        raw question stem / quiz title into the learner repository.
+        """
+        try:
+            from .learner.concepts import clean_concept_name
+
+            return clean_concept_name(value, limit=24)
+        except (ImportError, AttributeError, TypeError, ValueError):
+            text = str(value or "").strip()
+            return text[:24] if text else ""
+
+    def _record_quiz_signal(self, result: dict[str, Any]) -> None:
+        """回流小测对错到 learner 仓库，复用练习结果的记录方式。
+
+        答错进入错题/薄弱点，答对记录正向信号；信号写入失败只提示，
+        不打断卡片交互。概念名经过清洗，不把用户问题/题干原文直接入库。
+        """
+        quiz = result.get("quiz") if isinstance(result, dict) else None
+        if not isinstance(quiz, dict):
+            return
+        verdict = str(result.get("verdict") or "")
+        if verdict not in {"correct", "incorrect"}:
+            return
+        concept = (
+            self._clean_concept_name(quiz.get("title"))
+            or self._clean_concept_name(quiz.get("answer_text"))
+            or self._clean_concept_name(quiz.get("source_anchor"))
+            or "本节练习"
+        )
+        try:
+            from .core import Database
+            from .core.migrations import LATEST_VERSION
+            from .learner import LearnerRepository
+
+            db = Database.from_settings(self.settings)
+            if not db.path.is_file() or db.version() < LATEST_VERSION:
+                raise RuntimeError("学习数据库还没升级")
+            exercise_key = str(quiz.get("key") or concept)
+            LearnerRepository(db).record_signal(
+                concept,
+                "correct" if verdict == "correct" else "wrong",
+                source_ref="pet:quiz",
+                score=1.0 if verdict == "correct" else 0.0,
+                detail={
+                    "exercise_key": exercise_key,
+                    "question": str(quiz.get("prompt") or ""),
+                    "explanation": str(quiz.get("explanation") or ""),
+                    "source_anchor": str(quiz.get("source_anchor") or ""),
+                },
+            )
+        except Exception as exc:
+            self.controller._set_status(f"小测结果还没记上：{desktop_theme.brief(str(exc), 90)}")
 
     # -- menus ----------------------------------------------------------
 
@@ -518,17 +813,34 @@ class PetApp:
             stop_action = menu.addAction("⏹️ 结束计时")
             stop_action.triggered.connect(self._stop_focus)
             menu.addSeparator()
-        start_focus = menu.addAction("🍅 开始专注 25 分钟")
-        start_focus.triggered.connect(lambda _checked=False: self._start_focus("focus"))
+        for preset in FOCUS_PRESET_MINUTES:
+            action = menu.addAction(f"🍅 开始专注 {preset} 分钟")
+            action.triggered.connect(lambda _checked=False, value=preset: self._start_focus("focus", minutes=value))
+        custom = menu.addAction("✏️ 自定义专注时长…")
+        custom.triggered.connect(lambda _checked=False: self._prompt_custom_focus())
+        menu.addSeparator()
         start_break = menu.addAction("☕ 休息 5 分钟")
         start_break.triggered.connect(lambda _checked=False: self._start_focus("break"))
 
-    def _start_focus(self, kind: str) -> None:
+    def _prompt_custom_focus(self) -> None:
+        value, accepted = QInputDialog.getInt(
+            self.pet, "自定义专注时长", "专注多少分钟？（1–180）", 25, 1, 180, 1
+        )
+        if accepted:
+            self._start_focus("focus", minutes=int(value))
+
+    def _start_focus(self, kind: str, *, minutes: int | None = None) -> None:
         self._focus_kind = kind
-        self._focus_planned = self.controller.focus.duration_for(kind)
         self._focus_started_mono = time.monotonic()
         self.card.clear_focus_summary()
-        self.controller.start_focus(kind)
+        self.controller.start_focus(kind, minutes=minutes)
+        if not self.controller.focus.active():
+            # The controller refused an out-of-range duration; do not record it.
+            self._focus_kind = ""
+            self._focus_started_mono = 0.0
+            self._focus_planned = 0
+            return
+        self._focus_planned = self.controller.focus.duration
         minutes = max(1, self.controller.focus.duration // 60)
         self.pet.play_action("read" if kind == "focus" else "stretch", announce=False)
         if not self.controller.dnd:
@@ -563,6 +875,28 @@ class PetApp:
             completed=completed,
         )
         summary = summarize_focus(self._focus_log_path(), today=self._today())
+        if kind == "focus" and elapsed > 0:
+            # The web FocusCard merges shared study stats; write desktop manual
+            # focus blocks there too so "桌面专注模式也计入" is actually true.
+            try:
+                from . import study_stats
+                from .core import Database
+
+                ended = datetime.now()
+                started = ended - timedelta(seconds=max(1, int(elapsed)))
+                study_stats.record_study(
+                    Database.from_settings(self.settings),
+                    seconds=max(1, int(elapsed)),
+                    source="focus",
+                    run_id="desktop-focus",
+                    started_at=started.isoformat(timespec="seconds"),
+                    ended_at=ended.isoformat(timespec="seconds"),
+                    dedupe_key=f"desktop-focus:{started.isoformat()}:{int(planned)}",
+                )
+            except Exception:
+                # The local JSON log above remains the source of truth if the DB
+                # is unavailable; never break the timer UI for statistics.
+                pass
         self.card.show_focus_summary(summary_line(summary))
         return summary
 
@@ -622,8 +956,14 @@ class PetApp:
     def _sync_tray_state(self, *_args) -> None:
         if self._tray_dnd_action is not None:
             self._tray_dnd_action.setChecked(bool(self.controller.dnd))
+        if self._tray_auto_focus_action is not None:
+            self._tray_auto_focus_action.setChecked(bool(self.controller.auto_focus_enabled()))
         if self._tray_sound_action is not None:
             self._tray_sound_action.setChecked(bool(self.pet.sound_enabled))
+
+    def _toggle_auto_focus(self, enabled: bool) -> None:
+        self.controller.set_auto_focus_enabled(enabled)
+        self._sync_tray_state()
 
     def _set_sound_enabled(self, enabled: bool) -> None:
         self.pet.set_sound_enabled(enabled)
@@ -654,7 +994,7 @@ class PetApp:
         self.pet.move(clamped)
         self._save_ui_state()
         if self.card.isVisible():
-            self._place_card()
+            self._follow_pet_card()
 
     # -- timers / commands ---------------------------------------------
 
@@ -722,8 +1062,28 @@ class PetApp:
             value = cmd.get("sound")
             if isinstance(value, bool):
                 self._set_sound_enabled(value)
+        elif action == "apply_prefs":
+            prefs = cmd.get("prefs")
+            if isinstance(prefs, dict):
+                self._apply_prefs_command(prefs)
         elif action == "quit":
             self.quit()
+
+    def _apply_prefs_command(self, prefs: dict[str, Any]) -> None:
+        if isinstance(prefs.get("dnd"), bool):
+            self.controller.set_dnd(prefs["dnd"])
+        if isinstance(prefs.get("sound"), bool):
+            self._set_sound_enabled(prefs["sound"])
+        if isinstance(prefs.get("reduced_motion"), bool):
+            self._set_reduced_motion(prefs["reduced_motion"])
+        if isinstance(prefs.get("bubble"), bool):
+            self._set_bubble_enabled(prefs["bubble"])
+        if isinstance(prefs.get("pinned"), bool):
+            self._set_pinned(prefs["pinned"])
+        size = prefs.get("size")
+        allowed = {px for _, px in PET_SIZES}
+        if isinstance(size, int) and not isinstance(size, bool) and size in allowed:
+            self._set_pet_size(size)
 
     # -- lifecycle ------------------------------------------------------
 

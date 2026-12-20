@@ -1,0 +1,38 @@
+{
+  "manifest_version": 3,
+  "name": "ClassMate 跟播上报",
+  "version": "0.2.0",
+  "description": "把 B 站 / YouTube / 抖音 / 小红书页面里 <video> 的播放位置上报到本机 ClassMate 服务；未安装扩展时保持原有桌面回退行为。",
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*.bilibili.com/video/*",
+        "*://*.youtube.com/watch*",
+        "*://*.youtube.com/shorts/*",
+        "*://*.douyin.com/video/*",
+        "*://*.douyin.com/note/*",
+        "*://*.xiaohongshu.com/explore/*",
+        "*://*.xiaohongshu.com/discovery/item/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  }
+}

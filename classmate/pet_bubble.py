@@ -69,6 +69,7 @@ class SpeechBubble(QWidget):
             | Qt.WindowStaysOnTopHint
             | Qt.Tool
             | Qt.WindowTransparentForInput
+            | Qt.NoDropShadowWindowHint
         )
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WA_NoSystemBackground, True)

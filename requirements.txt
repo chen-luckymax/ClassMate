@@ -19,3 +19,7 @@ Pygments>=2.18,<3
 uiautomation>=2.0.18; sys_platform == "win32"
 # Desktop pet UI ("小页"): true per-pixel transparent overlay, tray, compact ask card.
 PySide6-Essentials>=6.7,<6.8
+# B1 local API thin layer (new web shell).
+fastapi>=0.115,<1
+pydantic>=2,<3
+uvicorn>=0.30,<1

@@ -12,20 +12,25 @@ It is deliberately small and local-only:
   in-process fallback;
 * a content-addressed transcript cache, so rerunning the same video does not
   re-decode audio;
+* a short-audio queue for desktop voice questions, decoded serially against the
+  same cached model;
 * a bearer token stored under ``data/asr_worker.token``, so a random web page
   cannot ask the worker to read an arbitrary local file;
 * a bounded idle timeout, so a spare Python process does not live forever.
 
-If the worker cannot start, ``transcribe_with_whisper`` falls back to the old
-in-process path. The worker is an optimization, not a new failure mode.
+If the worker cannot start, ``transcribe_with_whisper`` and the voice path fall
+back to the old in-process path. The worker is an optimization, not a new
+failure mode.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import os
+import queue
 import secrets
 import subprocess
 import sys
@@ -42,10 +47,17 @@ from urllib import request as urlrequest
 from .config import Settings
 from .models import SubtitleCue
 from .utils import atomic_write_json, atomic_write_text, read_json
+from .winproc import hidden_subprocess_kwargs
 
 
 DEFAULT_IDLE_SECONDS = 1800.0
 MAX_JOBS_KEPT = 32
+# Short desktop questions are at most a few seconds of 16 kHz mono audio. The
+# decoded PCM/WAV payload is capped so a malformed request cannot grow the
+# worker memory; the JSON body that carries base64 is capped a little higher.
+MAX_SHORT_AUDIO_BYTES = 3 * 1024 * 1024
+SHORT_BODY_CAP = 5 * 1024 * 1024
+DEFAULT_SHORT_TIMEOUT = 30.0
 
 
 def token_path(settings: Settings) -> Path:
@@ -182,6 +194,16 @@ class ASRWorker:
         self.jobs: dict[str, dict[str, Any]] = {}
         self.last_activity = time.time()
         self.started_at = datetime.now().isoformat(timespec="seconds")
+        # Short desktop questions share one model and are decoded serially:
+        # faster-whisper is not documented thread-safe, and a preview tick must
+        # never enter the model concurrently with the final transcription.
+        # PriorityQueue lets the final question jump ahead of queued previews;
+        # queued previews are cancelled as soon as a final request arrives.
+        self._short_queue: "queue.PriorityQueue[tuple[int, int, str, dict[str, Any], threading.Event]]" = queue.PriorityQueue()
+        self._short_decode_lock = threading.Lock()
+        self._short_seq = 0
+        self._short_aborts: dict[str, threading.Event] = {}
+        threading.Thread(target=self._short_dispatch, name="asr-short", daemon=True).start()
 
     def _touch(self) -> None:
         self.last_activity = time.time()
@@ -196,6 +218,240 @@ class ASRWorker:
             job = self.jobs.get(job_id)
             if job:
                 job.update(updates)
+
+    # -- short desktop questions -------------------------------------------
+
+    def _decode_short_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
+        raw = payload.get("audio")
+        if isinstance(raw, str):
+            try:
+                audio = base64.b64decode(raw.encode("ascii"), validate=True)
+            except (ValueError, UnicodeEncodeError) as exc:
+                raise ValueError(f"音频不是合法的 base64：{type(exc).__name__}") from exc
+        elif isinstance(raw, (bytes, bytearray)):
+            audio = bytes(raw)
+        else:
+            raise ValueError("缺少音频数据")
+        if not audio:
+            raise ValueError("音频为空")
+        if len(audio) > MAX_SHORT_AUDIO_BYTES:
+            raise ValueError(f"音频过长：{len(audio)} 字节")
+        audio_format = str(payload.get("audio_format") or "pcm_f32").strip().lower()
+        if audio_format not in {"pcm_f32", "wav"}:
+            raise ValueError(f"不支持的音频格式：{audio_format}")
+        try:
+            sample_rate = int(payload.get("sample_rate") or 16000)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("sample_rate 非法") from exc
+        if sample_rate <= 0:
+            raise ValueError("sample_rate 非法")
+        priority = str(payload.get("priority") or "final").strip().lower()
+        if priority not in {"final", "preview"}:
+            priority = "final"
+        return {
+            "audio": audio,
+            "audio_format": audio_format,
+            "sample_rate": sample_rate,
+            "language": str(payload.get("language") or self.settings.asr_language or "auto"),
+            "hotwords": str(payload.get("hotwords") if "hotwords" in payload else self.settings.whisper_hotwords or ""),
+            "model": str(payload.get("model") or ""),
+            "priority": priority,
+        }
+
+    def start_short_job(self, payload: dict[str, Any]) -> dict[str, Any]:
+        short = self._decode_short_payload(payload)
+        priority = short["priority"]
+        job_id = uuid.uuid4().hex
+        abort = threading.Event()
+        with self.lock:
+            if priority == "final":
+                # A final question preempts every queued preview and nudges a
+                # running preview to stop at its next segment boundary.
+                for other_id, other in self.jobs.items():
+                    if other.get("kind") != "short" or other.get("priority") != "preview":
+                        continue
+                    if other.get("status") == "queued":
+                        other["status"] = "cancelled"
+                        other["message"] = "已被最终转写取代"
+                        other["finished_at"] = datetime.now().isoformat(timespec="seconds")
+                    self._short_aborts.get(other_id, threading.Event()).set()
+            if len(self.jobs) >= MAX_JOBS_KEPT:
+                for old_id in sorted(self.jobs, key=lambda item: self.jobs[item].get("created_ts", 0))[:8]:
+                    self.jobs.pop(old_id, None)
+            self.jobs[job_id] = {
+                "job_id": job_id,
+                "status": "queued",
+                "progress": 0.0,
+                "message": "排队中",
+                "text": "",
+                "cached": False,
+                "error": "",
+                "kind": "short",
+                "priority": priority,
+                "created_at": datetime.now().isoformat(timespec="seconds"),
+                "created_ts": time.time(),
+                "finished_at": "",
+                "seconds": 0.0,
+            }
+            self._short_seq += 1
+            seq = self._short_seq
+            self._short_aborts[job_id] = abort
+        self._touch()
+        self._short_queue.put((0 if priority == "final" else 1, seq, job_id, short, abort))
+        return {"job_id": job_id}
+
+    def _short_dispatch(self) -> None:
+        while True:
+            _prio, _seq, job_id, payload, abort = self._short_queue.get()
+            try:
+                job = self._job(job_id)
+                if not job or job.get("status") == "cancelled":
+                    continue
+                self._run_short_job(job_id, payload, abort)
+            except Exception:
+                self._set_job(job_id, status="error", message="转写失败", error="short dispatch 异常")
+            finally:
+                with self.lock:
+                    self._short_aborts.pop(job_id, None)
+                self._short_queue.task_done()
+
+    def _load_short_model(self, requested: str) -> Any:
+        from dataclasses import replace
+
+        from .scanner import _asr_candidates, _load_whisper_model
+
+        wanted: list[str] = []
+        for name in (requested.strip(), str(self.settings.whisper_model or "")):
+            if name and name not in wanted:
+                wanted.append(name)
+        errors: list[str] = []
+        for name in wanted:
+            load_settings = (
+                self.settings
+                if name == str(self.settings.whisper_model or "")
+                else replace(self.settings, whisper_model=name)
+            )
+            for device, compute_type in _asr_candidates(self.settings):
+                try:
+                    return _load_whisper_model(load_settings, device, compute_type)
+                except Exception as exc:
+                    errors.append(f"{name}/{device}/{compute_type}: {type(exc).__name__}: {exc}")
+        raise RuntimeError("；".join(errors) or "没有可用的 Whisper 模型")
+
+    def _run_short_job(
+        self, job_id: str, payload: dict[str, Any], abort: threading.Event | None = None
+    ) -> None:
+        started = time.time()
+        self._set_job(job_id, status="running", message="加载转写模型", progress=0.02)
+        self._touch()
+        try:
+            import numpy as np
+
+            from .scanner import _add_nvidia_dll_dirs
+            from .voice_input import _resample, wav_bytes_to_audio
+
+            if abort is not None and abort.is_set():
+                self._set_job(
+                    job_id, status="cancelled", message="已被最终转写取代",
+                    finished_at=datetime.now().isoformat(timespec="seconds"),
+                    seconds=round(time.time() - started, 2),
+                )
+                return
+            _add_nvidia_dll_dirs()
+            model = self._load_short_model(payload.get("model") or "")
+            raw_audio: bytes = payload["audio"]
+            if payload["audio_format"] == "wav":
+                samples = wav_bytes_to_audio(raw_audio)
+            else:
+                if len(raw_audio) % 4:
+                    raise ValueError("PCM float32 长度非法")
+                samples = np.frombuffer(raw_audio, dtype="<f4")
+                if int(payload["sample_rate"]) != 16000:
+                    samples = _resample(samples, int(payload["sample_rate"]), 16000)
+            if samples.size == 0:
+                self._set_job(
+                    job_id,
+                    status="done",
+                    progress=1.0,
+                    message="无有效语音",
+                    text="",
+                    cached=False,
+                    finished_at=datetime.now().isoformat(timespec="seconds"),
+                    seconds=round(time.time() - started, 2),
+                )
+                self._touch()
+                return
+
+            hotwords = str(payload.get("hotwords") or "").strip()
+            language = str(payload.get("language") or "auto").strip().lower()
+            run_language = None if language in {"", "auto", "detect"} else language
+            # The in-process short-voice path transcribes Chinese explicitly; keep
+            # that default unless the caller passes another language.
+            if run_language is None:
+                run_language = "zh"
+            text_parts: list[str] = []
+            cancelled = False
+            with self._short_decode_lock:
+                if abort is not None and abort.is_set():
+                    cancelled = True
+                else:
+                    segments, _ = model.transcribe(
+                        samples,
+                        vad_filter=True,
+                        language=run_language,
+                        beam_size=1,
+                        best_of=1,
+                        without_timestamps=True,
+                        condition_on_previous_text=False,
+                        initial_prompt=hotwords or None,
+                    )
+                    for seg in segments:
+                        if abort is not None and abort.is_set():
+                            cancelled = True
+                            break
+                        piece = seg.text.strip()
+                        if piece:
+                            text_parts.append(piece)
+            if cancelled:
+                self._set_job(
+                    job_id, status="cancelled", message="已被最终转写取代",
+                    finished_at=datetime.now().isoformat(timespec="seconds"),
+                    seconds=round(time.time() - started, 2),
+                )
+                self._touch()
+                return
+            text = " ".join(text_parts)
+            self._set_job(
+                job_id,
+                status="done",
+                progress=1.0,
+                message="转写完成",
+                text=text,
+                cached=False,
+                finished_at=datetime.now().isoformat(timespec="seconds"),
+                seconds=round(time.time() - started, 2),
+            )
+            self._touch()
+        except Exception as exc:
+            self._set_job(
+                job_id,
+                status="error",
+                message="转写失败",
+                error=f"{type(exc).__name__}: {exc}",
+                finished_at=datetime.now().isoformat(timespec="seconds"),
+                seconds=round(time.time() - started, 2),
+            )
+            self._touch()
+
+    def warmup(self, model: str = "") -> dict[str, Any]:
+        """Load the short-voice model in this worker; never raise into HTTP."""
+        from .scanner import _WHISPER_CACHE
+
+        try:
+            self._load_short_model(model)
+            return {"ok": True, "model": model or self.settings.whisper_model, "loaded": bool(_WHISPER_CACHE)}
+        except Exception as exc:
+            return {"ok": False, "error": f"{type(exc).__name__}: {exc}", "loaded": bool(_WHISPER_CACHE)}
 
     def start_job(self, payload: dict[str, Any]) -> dict[str, Any]:
         video_path = str(payload.get("video_path") or "").strip()
@@ -365,6 +621,7 @@ class ASRWorker:
             "device": device,
             "compute_type": compute,
             "loaded": bool(_WHISPER_CACHE),
+            "short": True,
             "jobs": len(self.jobs),
         }
 
@@ -396,12 +653,12 @@ class _Handler(BaseHTTPRequestHandler):
     def _authorized(self) -> bool:
         return self.headers.get("X-ClassMate-Token", "") == self.token
 
-    def _payload(self) -> dict[str, Any]:
+    def _read_json(self, body_cap: int) -> dict[str, Any]:
         try:
             size = int(self.headers.get("Content-Length", "0") or 0)
         except ValueError:
             size = 0
-        if size <= 0 or size > 2 * 1024 * 1024:
+        if size <= 0 or size > body_cap:
             return {}
         data = self.rfile.read(size)
         try:
@@ -409,6 +666,9 @@ class _Handler(BaseHTTPRequestHandler):
         except (UnicodeDecodeError, json.JSONDecodeError):
             return {}
         return parsed if isinstance(parsed, dict) else {}
+
+    def _payload(self) -> dict[str, Any]:
+        return self._read_json(2 * 1024 * 1024)
 
     def do_OPTIONS(self) -> None:  # noqa: N802
         self._send(204, {})
@@ -445,6 +705,20 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send(400, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
                 return
             self._send(202, {"ok": True, **result})
+            return
+        if path == "/transcribe_short":
+            payload = self._read_json(SHORT_BODY_CAP)
+            try:
+                result = self.worker.start_short_job(payload)
+            except Exception as exc:
+                self._send(400, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+                return
+            self._send(202, {"ok": True, **result})
+            return
+        if path == "/warmup":
+            payload = self._payload()
+            result = self.worker.warmup(str(payload.get("model") or ""))
+            self._send(200, {"ok": bool(result.get("ok")), **result})
             return
         if path == "/shutdown":
             self._send(200, {"ok": True})
@@ -509,6 +783,76 @@ def transcribe_via_worker(
     return None
 
 
+def transcribe_short_via_worker(
+    audio: Any,
+    settings: Settings,
+    *,
+    sample_rate: int = 16000,
+    hotwords: str = "",
+    language: str | None = None,
+    model: str | None = None,
+    timeout: float = DEFAULT_SHORT_TIMEOUT,
+    priority: str = "final",
+) -> str | None:
+    """Transcribe a short desktop question through the persistent worker.
+
+    Returns the folded transcript, ``""`` for an empty clip, or ``None`` when
+    the worker is unavailable/failed so the caller can fall back in-process.
+    """
+    if not getattr(settings, "asr_worker_enabled", True):
+        return None
+    base = ensure_worker(settings)
+    if not base:
+        return None
+    import base64
+
+    import numpy as np
+
+    arr = np.asarray(audio, dtype=np.float32).reshape(-1)
+    if arr.size == 0:
+        return ""
+    payload = {
+        "audio_format": "pcm_f32",
+        "audio": base64.b64encode(arr.tobytes()).decode("ascii"),
+        "sample_rate": int(sample_rate),
+        "language": language or settings.asr_language,
+        "hotwords": hotwords or settings.whisper_hotwords,
+        "model": model or "",
+        "priority": "preview" if str(priority).lower() == "preview" else "final",
+    }
+    started = _json_request(settings, "POST", "/transcribe_short", payload, timeout=10.0)
+    if not started or not started.get("job_id"):
+        return None
+    job_id = str(started["job_id"])
+    deadline = time.time() + max(5.0, float(timeout))
+    while time.time() < deadline:
+        job = _json_request(settings, "GET", f"/jobs/{job_id}", timeout=5.0)
+        if not job:
+            time.sleep(0.2)
+            continue
+        if job.get("status") == "done":
+            return str(job.get("text") or "")
+        if job.get("status") == "cancelled":
+            return ""
+        if job.get("status") == "error":
+            print(f"[asr-worker] 短音频转写失败：{job.get('error') or '未知错误'}", file=sys.stderr, flush=True)
+            return None
+        time.sleep(0.2)
+    print("[asr-worker] 短音频转写超时，回退到当前进程转写", file=sys.stderr, flush=True)
+    return None
+
+
+def warmup_worker(settings: Settings, *, model: str = "", timeout: float = 60.0) -> bool:
+    """Ask the persistent worker to preload its model; ``False`` means unavailable."""
+    if not getattr(settings, "asr_worker_enabled", True):
+        return False
+    base = ensure_worker(settings)
+    if not base:
+        return False
+    result = _json_request(settings, "POST", "/warmup", {"model": model}, timeout=timeout)
+    return bool(result and result.get("ok"))
+
+
 _LAST_SPAWN = 0.0
 _SPAWN_FAILED_AT = 0.0
 
@@ -537,7 +881,6 @@ def ensure_worker(settings: Settings) -> str:
         "--idle-timeout",
         str(int(DEFAULT_IDLE_SECONDS)),
     ]
-    creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     try:
         with log_path.open("ab") as log:
             subprocess.Popen(
@@ -546,8 +889,8 @@ def ensure_worker(settings: Settings) -> str:
                 stdin=subprocess.DEVNULL,
                 stdout=log,
                 stderr=subprocess.STDOUT,
-                creationflags=creationflags,
                 start_new_session=(os.name != "nt"),
+                **hidden_subprocess_kwargs(),
             )
     except Exception:
         _SPAWN_FAILED_AT = time.time()

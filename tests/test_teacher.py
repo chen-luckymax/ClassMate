@@ -1,8 +1,15 @@
 ﻿from classmate.config import Settings
 from classmate.llm import LLMError
 from classmate.models import SectionSpec
+from classmate.prompts import EXERCISE_GRADE_SYSTEM
 from classmate.scenarios import COURSE
-from classmate.teacher import Teacher, normalize_compact_note, normalize_teacher_markdown
+from classmate.teacher import (
+    GRADE_MAX_TOKENS_CAP,
+    GRADE_TIMEOUT,
+    Teacher,
+    normalize_compact_note,
+    normalize_teacher_markdown,
+)
 from classmate.utils import apply_term_fixes, short_course_title
 
 
@@ -44,12 +51,14 @@ class _FakeChatClient:
         self.reply = reply
         self._available = available
         self.messages = None
+        self.kwargs: dict = {}
 
     def available(self) -> bool:
         return self._available
 
     def chat(self, messages, **kwargs):
         self.messages = messages
+        self.kwargs = kwargs
         return self.reply
 
 
@@ -80,4 +89,31 @@ def test_synthesize_exercise_requires_a_model(tmp_path):
         pass
     else:  # pragma: no cover - defensive failure message
         raise AssertionError("expected LLMError when no client is configured")
+
+
+GRADE_CODE = "package main\nfunc main() {\n\tx := 1\n\t_ = x\n}\n"
+
+
+def test_grade_exercise_caps_tokens_uses_short_timeout_and_grading_prompt(tmp_path):
+    client = _FakeChatClient('{"verdict":"correct","feedback":"改对了。","error_kind":"","cause":""}')
+    settings = Settings(data_dir=tmp_path / "d")
+    teacher = Teacher(settings, client)
+
+    result = teacher.grade_exercise(
+        question="题面",
+        code=GRADE_CODE,
+        exec_status="ok",
+        stdout="1\n",
+    )
+
+    assert result.startswith('{"verdict":"correct"')
+    kwargs = client.kwargs
+    assert kwargs["max_tokens"] == min(GRADE_MAX_TOKENS_CAP, settings.teacher_max_tokens)
+    assert kwargs["max_tokens"] <= 400
+    assert kwargs["timeout"] == GRADE_TIMEOUT
+    assert kwargs["timeout"] <= 30
+    assert kwargs["retries"] == 0
+    system_content = client.messages[0]["content"]
+    assert system_content == EXERCISE_GRADE_SYSTEM
+    assert "只输出一个 JSON 对象" in system_content
 

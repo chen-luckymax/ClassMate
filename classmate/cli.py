@@ -88,14 +88,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         desktop_ok = True
         desktop_detail = "PySide6 desktop pet; transparent overlay + global hotkey"
     else:
-        try:
-            import tkinter  # noqa: F401
-
-            desktop_ok = True
-            desktop_detail = "PySide6 missing; tkinter fallback available"
-        except Exception as exc:
-            desktop_ok = False
-            desktop_detail = f"PySide6 missing; tkinter unavailable: {type(exc).__name__}: {exc}"
+        desktop_ok = False
+        desktop_detail = "PySide6 missing; desktop pet unavailable (install requirements.txt)"
     if os.name != "nt":
         desktop_ok = False
         desktop_detail += " (desktop assistant is Windows-only)"
@@ -315,21 +309,55 @@ def cmd_profile(args: argparse.Namespace) -> int:
         store.close()
 
 
+def _show_launch_error(title: str, message: str) -> None:
+    """Surface startup failures even when launched with pythonw (no console)."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.user32.MessageBoxW(None, message, title, 0x10)
+    except Exception:
+        pass
+
+
 def cmd_desktop(args: argparse.Namespace) -> int:
     settings = Settings.from_env()
+    from .single_instance import acquire_single_instance
+
+    guard = acquire_single_instance(settings, purpose="desktop")
+    if guard is None:
+        from .desktop_runs import write_desktop_command
+
+        try:
+            write_desktop_command(settings, "show")
+        except Exception:
+            pass
+        return 0
     try:
-        from .pet_app import run_pet
-    except Exception as exc:
-        import sys
+        try:
+            from .pet_app import run_pet
+        except Exception as exc:
+            print(
+                f"[desktop] 桌面课伴「小页」不可用（PySide6 未安装或加载失败）：{type(exc).__name__}: {exc}\n"
+                "请先执行 .\\setup.ps1 或 pip install -r requirements.txt 安装 PySide6-Essentials。",
+                file=sys.stderr,
+            )
+            return 1
+        return run_pet(settings, hotkey_spec=args.hotkey, hidden=bool(args.hidden))
+    finally:
+        guard.release()
 
-        print(
-            f"[desktop] PySide6 桌宠不可用，回退旧悬浮窗：{type(exc).__name__}: {exc}",
-            file=sys.stderr,
-        )
-        from .desktop import run_desktop
 
-        return run_desktop(settings, hotkey=args.hotkey, hidden=bool(args.hidden))
-    return run_pet(settings, hotkey_spec=args.hotkey, hidden=bool(args.hidden))
+def cmd_open_web(args: argparse.Namespace) -> int:
+    settings = Settings.from_env()
+    from .launcher import open_web_result
+
+    result = open_web_result(settings, run_id=args.run_id, t=args.t)
+    if not result.ok:
+        _show_launch_error("课伴网页", result.error or "网页没有打开")
+        return 1
+    return 0
 
 
 def cmd_clean(args: argparse.Namespace) -> int:
@@ -413,6 +441,10 @@ def build_parser() -> argparse.ArgumentParser:
     desktop.add_argument("--hotkey", default=os.environ.get("CLASSMATE_HOTKEY", "ctrl+alt+c"), help="默认 ctrl+alt+c")
     desktop.add_argument("--hidden", action="store_true", help="启动时只显示桌宠小页，不展开问答卡")
     desktop.set_defaults(func=cmd_desktop)
+    web = sub.add_parser("open-web", help="启动本地服务并打开课伴网页（无终端窗口）")
+    web.add_argument("--run-id", default=None)
+    web.add_argument("--t", type=float, default=None)
+    web.set_defaults(func=cmd_open_web)
     lst = sub.add_parser("list", help="列出历史运行")
     lst.set_defaults(func=cmd_list)
     prof = sub.add_parser("profile", help="查看/更新学习者画像")

@@ -1,0 +1,210 @@
+/* ---------- P2b screen capture modal ---------- */
+.capture-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  background: rgba(20, 24, 22, 0.55);
+  padding: 18px;
+}
+
+.capture-panel {
+  width: min(560px, 94vw);
+  max-height: 86vh;
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-1);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.capture-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.capture-head b {
+  font-family: var(--serif);
+  font-size: 15px;
+}
+
+.capture-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  color: var(--ink-3);
+}
+
+.capture-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.capture-source {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.capture-hint {
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.capture-error {
+  color: #bf4e2b;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.capture-frame-wrap {
+  position: relative;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #202724;
+  overflow: hidden;
+  touch-action: none;
+}
+
+.capture-frame-wrap img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  user-select: none;
+}
+
+.capture-sel {
+  position: absolute;
+  border: 2px solid var(--accent);
+  background: var(--accent-soft);
+  pointer-events: none;
+}
+
+.capture-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.capture-primary {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-deep);
+}
+
+.capture-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.capture-badge {
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--green-soft);
+  color: var(--green);
+  font-size: 11px;
+}
+
+.capture-warnings {
+  margin: 0;
+  padding-left: 16px;
+  color: var(--ink-3);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.capture-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.capture-field span {
+  color: var(--ink-2);
+  font-size: 11.5px;
+}
+
+.capture-field textarea {
+  width: 100%;
+  resize: vertical;
+  padding: 9px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--surface-2);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.focus-edit-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.focus-edit-bar textarea {
+  width: 100%;
+  resize: vertical;
+  padding: 7px 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--surface-2);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.focus-edit-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+/* ---------- P6.2 text pick / focus tools ---------- */
+.capture-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  font-size: 12.5px;
+}
+
+.focus-tools {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pick-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.pick-hint span {
+  min-width: 0;
+}
+
+.pick-hint .quick-btn {
+  flex: none;
+}

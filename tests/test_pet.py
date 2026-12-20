@@ -21,7 +21,7 @@ from PySide6.QtGui import QImage, QMouseEvent, QPainter, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMenu
 
-from classmate import desktop_theme, pet_controller, pet_window, tutor
+from classmate import desktop_theme, pet_controller, pet_tempo, pet_window, tutor
 from classmate import segment_help
 from classmate.config import Settings
 from classmate.desktop_runs import desktop_command_path
@@ -269,7 +269,10 @@ def test_idle_scheduler_plays_varied_actions(pa):
         key = pa.pet._maybe_trigger_idle()
         assert key in IDLE_ACTION_KEYS
         assert pa.pet.current_action() == key
-        assert pa.pet.current_frame().pose == ACTIONS[key].pose
+        # Sample at a fixed instant inside the action: reacting keyframes
+        # (e.g. jump_alt/eat_alt) start as early as 0.10s, so a wall-clock
+        # sample can flake on a slow machine.
+        assert pa.pet.current_frame(pa.pet._active_start + 0.01).pose == ACTIONS[key].pose
         seen.append(key)
     assert len(set(seen)) >= 5, f"idle rotation too repetitive: {seen}"
     pa.pet._active_key = None
@@ -313,20 +316,33 @@ def test_action_frames_are_visibly_different(pa):
     pa.pet.show()
     pa.pet._director.defer(time.monotonic(), 999.0)
     assert pa.pet.play_action("spin", announce=False)
-    base = time.monotonic()
+    pa.pet._active_start = time.monotonic()
     img_a = _rgba_bytes(pa.pet)[1]
-    pa.pet._active_start = base - 0.45
+    # Repaint at a fixed offset from the action start instead of trusting the
+    # wall clock: a slow machine could otherwise drift past the action window
+    # (or into a keyframe such as jump_alt) and flake.
+    pa.pet._active_start = time.monotonic() - 0.45
     QApplication.processEvents()
     img_b = _rgba_bytes(pa.pet)[1]
     diff = sum(1 for a, b in zip(img_a.constBits(), img_b.constBits()) if a != b)
     assert diff > 600, "spin should rotate into a clearly different silhouette"
     assert pa.pet.play_action("jump", announce=False)
-    pa.pet._active_start = base - 0.35
+    jump_start = pa.pet._active_start
+    assert pa.pet.current_frame(jump_start + 0.01).pose == "happy"
+    assert pa.pet.current_frame(jump_start + 0.54).pose == "jump_alt"
+    pa.pet._active_start = time.monotonic() - 0.54
     QApplication.processEvents()
     img_jump = _rgba_bytes(pa.pet)[1]
     assert bytes(img_jump.constBits()) != bytes(img_a.constBits())
     for key in ALL_MENU_KEYS:
         assert pa.pet.play_action(key, announce=False)
+        spec = ACTIONS[key]
+        start = pa.pet._active_start
+        assert pa.pet.current_frame(start + 0.01).pose == spec.pose, key
+        for kf in spec.keyframes:
+            middle = (kf.start + kf.end) / 2.0
+            assert pa.pet.current_frame(start + middle).pose == kf.pose, (key, kf)
+        pa.pet._active_start = time.monotonic()
         QApplication.processEvents()
         data, image = _rgba_bytes(pa.pet)
         assert data != b""
@@ -393,7 +409,8 @@ def test_drag_uses_surprised_pose_and_shaking_pouts(pa):
         move = QMouseEvent(QEvent.MouseMove, QPointF(start), current, Qt.NoButton, Qt.LeftButton, Qt.NoModifier)
         QApplication.sendEvent(pa.pet, move)
     assert pa.pet.active_action() == "drag"
-    assert pa.pet.current_frame().pose == "surprised"
+    # Drag has a single pose; sample it explicitly instead of reading the wall clock.
+    assert pa.pet.current_frame(pa.pet._drag_started + 0.05).pose == "surprised"
     release = QMouseEvent(QEvent.MouseButtonRelease, QPointF(start), current, Qt.LeftButton, Qt.NoButton, Qt.NoModifier)
     QApplication.sendEvent(pa.pet, release)
     QApplication.processEvents()
@@ -412,7 +429,10 @@ def test_real_qt_click_toggles_card(pa):
     QApplication.processEvents()
     assert pa.card.isVisible()
     assert pa.pet.current_action() == "bounce", "clicking should play an immediate squash-bounce reaction"
-    assert pa.pet.current_frame().pose == "happy"
+    # `bounce` switches to jump_alt from 0.10s to 0.32s; sample at a fixed
+    # instant so a loaded machine cannot push the assertion into that window.
+    assert pa.pet.current_frame(pa.pet._active_start + 0.01).pose == "happy"
+    assert pa.pet.current_frame(pa.pet._active_start + 0.20).pose == "jump_alt"
     payload = json.loads((pa.settings.data_dir / "desktop_state.json").read_text(encoding="utf-8"))
     assert payload["panel_open"] is True
     QTest.mouseClick(pa.pet, Qt.LeftButton, pos=QPoint(68, 68))
@@ -447,7 +467,10 @@ def test_hover_pointer_creates_tilt_parallax_without_losing_depth_fields(pa):
     for _label, px in PET_SIZES:
         pa._set_pet_size(px)
         QApplication.processEvents()
-        assert pa.pet.width() == px and pa.pet.height() == px
+        assert pa.pet.sprite_size() == px
+        from classmate.pet_stage import window_size_for_sprite
+        expected = window_size_for_sprite(px)
+        assert pa.pet.width() == expected and pa.pet.height() == expected
         saved = json.loads((pa.settings.data_dir / "pet_ui.json").read_text(encoding="utf-8"))
         assert saved["size"] == px
     pa._set_pet_size(136)
@@ -555,14 +578,17 @@ def test_escape_hides_card_and_size_persists(pa):
 
     pa._set_pet_size(168)
     QApplication.processEvents()
-    assert pa.pet.width() == 168 and pa.pet.height() == 168
+    assert pa.pet.sprite_size() == 168
+    from classmate.pet_stage import window_size_for_sprite
+    expected = window_size_for_sprite(168)
+    assert pa.pet.width() == expected and pa.pet.height() == expected
     saved = json.loads((pa.settings.data_dir / "pet_ui.json").read_text(encoding="utf-8"))
     assert saved["size"] == 168
     pa.show_card()
     QApplication.processEvents()
     assert pa.card.isVisible()
     pa._set_pet_size(136)
-    assert pa.pet.width() == 136
+    assert pa.pet.width() == window_size_for_sprite(136)
 
 
 def test_card_clamps_inside_screen(pa):
@@ -676,7 +702,7 @@ def test_long_answer_scrolls_inside_fixed_card(pa, fake_tutor):
     assert wait_until(lambda: not pa.controller.busy, 3000)
     QTest.qWait(120)
     QApplication.processEvents()
-    assert pa.card.width() == 412 and pa.card.height() == 568
+    assert pa.card.width() == 432 and pa.card.height() == 620
     bar = pa.card.chat.verticalScrollBar()
     assert bar.maximum() > 0
     assert bar.value() >= bar.maximum() - 2
@@ -874,8 +900,8 @@ def test_state_file_contains_card_bounds_when_open(pa):
     QApplication.processEvents()
     payload = json.loads((pa.settings.data_dir / "desktop_state.json").read_text(encoding="utf-8"))
     assert payload["panel_open"] is True
-    assert payload["ask_bounds"]["w"] == 412
-    assert payload["ask_bounds"]["h"] == 568
+    assert payload["ask_bounds"]["w"] == 432
+    assert payload["ask_bounds"]["h"] == 620
     pa.hide_card()
     payload = json.loads((pa.settings.data_dir / "desktop_state.json").read_text(encoding="utf-8"))
     assert payload["panel_open"] is False
@@ -910,16 +936,52 @@ def test_tooltips_and_window_flags(pa):
     assert pa.card.testAttribute(Qt.WA_TranslucentBackground)
     assert pa.card.quick_btns[0].cursor().shape() == Qt.PointingHandCursor
     assert desktop_theme.brief("a" * 100, 10).endswith("…")
+    assert pa.pet.toolTip() == ""
+    assert pa.card.close_btn.text() == "×"
+    assert "关闭" in pa.card.close_btn.toolTip()
 
 
-def test_hotkey_parser_shared_module():
-    from classmate import desktop, desktop_hotkey
+def test_popup_close_button_and_outside_click(pa, monkeypatch):
+    pa.show_card()
+    QApplication.processEvents()
+    assert pa.card.isVisible()
+    monkeypatch.setattr(type(pa.card), "isActiveWindow", lambda self: False)
+    monkeypatch.setattr(type(pa.pet), "isActiveWindow", lambda self: False)
+
+    class OutsideCursor:
+        @staticmethod
+        def pos():
+            return QPoint(-9999, -9999)
+
+    monkeypatch.setattr("classmate.pet_app.QCursor", OutsideCursor)
+    pa._on_card_focus_lost()
+    QApplication.processEvents()
+    assert not pa.card.isVisible(), "点击外部/切走窗口后应自动收起问答卡"
+
+    pa.show_card()
+    QApplication.processEvents()
+
+    class InsideCursor:
+        @staticmethod
+        def pos():
+            return pa.pet.frameGeometry().center()
+
+    monkeypatch.setattr("classmate.pet_app.QCursor", InsideCursor)
+    pa._on_card_focus_lost()
+    QApplication.processEvents()
+    assert pa.card.isVisible(), "鼠标落在小页上时应让小页点击自己切换，而不是先自动收起"
+
+    pa.card.close_btn.click()
+    QApplication.processEvents()
+    assert not pa.card.isVisible(), "点 × 应关闭问答卡"
+
+
+def test_hotkey_parser_module():
+    from classmate import desktop_hotkey
 
     mods, vk = desktop_hotkey.parse_hotkey("ctrl+alt+c")
     assert mods == desktop_hotkey.MOD_CONTROL | desktop_hotkey.MOD_ALT
     assert vk == ord("C")
-    assert desktop.parse_hotkey is desktop_hotkey.parse_hotkey
-    assert desktop.MOD_CONTROL == desktop_hotkey.MOD_CONTROL
     for bad in ("", "c", "ctrl+", "ctrl+alt+spacebar"):
         with pytest.raises(ValueError):
             desktop_hotkey.parse_hotkey(bad)
@@ -937,6 +999,36 @@ def test_hidden_pet_stops_timer_and_resumes_on_show(pa):
     pa.show_pet()
     QApplication.processEvents()
     assert pa.pet.isVisible() and pa.pet._timer.isActive()
+
+
+def test_reduced_motion_stops_timer_and_resumes_when_disabled(pa):
+    QApplication.processEvents()
+    assert pa.pet.isVisible() and pa.pet._timer.isActive()
+    assert pa.pet._timer.interval() == pet_tempo.IDLE_INTERVAL_MS
+    pa.pet.set_reduced_motion(True)
+    QApplication.processEvents()
+    assert not pa.pet._timer.isActive(), "reduced-motion pet must not run a repaint timer"
+    pa.pet.set_reduced_motion(False)
+    QApplication.processEvents()
+    assert pa.pet.isVisible() and pa.pet._timer.isActive()
+    assert pa.pet._timer.interval() == pet_tempo.IDLE_INTERVAL_MS
+
+
+def test_timer_switches_to_active_interval_during_action(pa):
+    QApplication.processEvents()
+    pa.pet.play_action("wave", announce=False)
+    pa.pet._on_tick()
+    assert pa.pet._timer.interval() == pet_tempo.ACTIVE_INTERVAL_MS
+    pa.pet._active_key = None
+    pa.pet._on_tick()
+    assert pa.pet._timer.interval() == pet_tempo.IDLE_INTERVAL_MS
+    pa.pet.set_state("sleep")
+    pa.pet._on_tick()
+    assert pa.pet._timer.interval() == pet_tempo.IDLE_INTERVAL_MS
+    pa.pet.set_state("listen")
+    pa.pet._on_tick()
+    assert pa.pet._timer.interval() == pet_tempo.ACTIVE_INTERVAL_MS
+    pa.pet.set_state("idle")
 
 
 def test_conversation_history_is_capped():
@@ -1086,7 +1178,7 @@ func main() {}
     (pa.settings.data_dir / "videos" / "demo" / "note.md").write_text(note, encoding="utf-8")
     calls: list[dict] = []
 
-    def fake_submit(settings, *, run_id, exercise, code):
+    def fake_submit(settings, *, run_id, exercise, code, progress=None):
         calls.append({"settings": settings, "run_id": run_id, "exercise": exercise, "code": code})
         return {
             "ok": True,
@@ -1096,25 +1188,31 @@ func main() {}
             "stdout": "ok",
         }
 
-    from classmate import pet_card
+    from classmate import pet_card, pet_practice_mixin
 
-    monkeypatch.setattr(pet_card, "submit_exercise", fake_submit)
+    review_calls: list[tuple] = []
+    monkeypatch.setattr(pet_practice_mixin, "submit_exercise", fake_submit)
+    monkeypatch.setattr(pet_practice_mixin, "record_review_pass", lambda *a, **k: review_calls.append((a, k)))
     results: list[dict] = []
     pa.card.practiceFinished.connect(results.append)
 
     pa.show_card()
     QApplication.processEvents()
-    assert pa.card.width() == 412 and pa.card.height() == 568
     QTest.mouseClick(pa.card.practice_tab_btn, Qt.LeftButton)
     QApplication.processEvents()
     assert pa.card._tab_index == 1
     assert pa.card.stack.currentIndex() == 1
-    assert pa.card.practice_pick.count() == 1
+    assert pa.card.width() == 560 and pa.card.height() == 760
+    assert pa.card.practice_count.text() == f"第 1 / {len(pa.card._practice_exercises)} 题"
+    assert pa.card.practice_prev_btn.isEnabled() is False
+    assert pa.card.practice_next_btn.isEnabled() is False
     assert pa.card.practice_submit_btn.isEnabled()
     assert "把输出改成" in pa.card.practice_statement.toPlainText()
     assert "func main" in pa.card.practice_code.toPlainText()
     assert pa.card.practice_result.isVisible()
     assert pa.card.practice_result.height() >= 28
+    assert pa.card.practice_result.verticalScrollBar().maximum() == 0
+    assert pa.card.practice_code.height() >= 120
     assert pa.card.status_label.geometry().bottom() <= pa.card.height()
 
     pa.card.practice_code.setPlainText("package main\n// edited")
@@ -1124,6 +1222,9 @@ func main() {}
     assert "// edited" in calls[0]["code"]
     assert "改对了" in pa.card.practice_result.toPlainText()
     assert results and results[0]["verdict"] == "correct"
+    # The passing submit records review progress on a background thread; this
+    # test stubs that hook so it never touches the real learner profile.
+    assert wait_until(lambda: bool(review_calls), 1000)
     # Reset restores starter code; empty code is rejected without a request.
     pa.card._reset_practice_code()
     assert pa.card.practice_code.toPlainText().strip().startswith("package main")
@@ -1142,10 +1243,18 @@ def test_card_practice_tab_empty_state_and_enter_shortcut(pa):
     pa.show_practice()
     QApplication.processEvents()
     assert pa.card.isVisible() and pa.card._tab_index == 1
+    # The long question dropdown was removed; navigation uses a bounded count.
+    assert not hasattr(pa.card, "practice_pick")
     # Fixture note has no exercise: controls disabled and clear copy shown.
+    assert pa.card.practice_count.text() == ""
+    assert not pa.card.practice_prev_btn.isEnabled()
+    assert not pa.card.practice_next_btn.isEnabled()
     assert not pa.card.practice_submit_btn.isEnabled()
     assert not pa.card.practice_code.isEnabled()
     assert "还没有可运行" in pa.card.practice_statement.toPlainText()
+    # Empty-state result stays a compact hint line, not a stretched blank block.
+    assert pa.card.practice_result.height() >= 28
+    assert pa.card.practice_result.verticalScrollBar().maximum() == 0
     pa.card.ask_tab_btn.click()
     QApplication.processEvents()
     assert pa.card._tab_index == 0

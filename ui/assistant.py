@@ -13,7 +13,7 @@ from typing import Any
 
 import streamlit as st
 
-from classmate import desktop, pet_prefs, segment_help, voice_input
+from classmate import desktop_runs, pet_prefs, segment_help, voice_input
 from classmate.llm import LLMError, OpenAICompatibleClient
 from classmate.profile import ProfileStore
 from classmate.prompts import CHAT_SYSTEM
@@ -47,7 +47,7 @@ def has_pending(run_id: str) -> bool:
 def current_playhead(run_id: str, fallback: float) -> float:
     """Read the bridge when the button callback fires; page args may be minutes old."""
     try:
-        live = desktop.read_ui_t(settings(), run_id)
+        live = desktop_runs.read_ui_t(settings(), run_id)
     except Exception:
         live = {}
     if str(live.get("source")) == "player":

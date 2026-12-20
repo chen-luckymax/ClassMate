@@ -18,3 +18,13 @@ learner.json.lock
 # 旧代码树会让 grep 和改文件命中两个版本。
 dist/
 *.zip
+
+web/node_modules/
+web/dist/
+web/.vite/
+web/.*-dist-*/
+
+# 本地备份、原始资料与未纳入发布包的素材
+profile_service/*.exe~
+过程记录/历史资料/
+其他资料/

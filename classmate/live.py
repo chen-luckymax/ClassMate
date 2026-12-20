@@ -136,6 +136,8 @@ def transcribe_chunk(model, data: np.ndarray, sample_rate: int = SAMPLE_RATE, ho
         vad_filter=True,
         language="zh",
         beam_size=1,
+        best_of=1,
+        without_timestamps=True,
         condition_on_previous_text=False,
         initial_prompt=hotwords.strip() or None,
     )

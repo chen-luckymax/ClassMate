@@ -14,6 +14,7 @@ from .llm import OpenAICompatibleClient, image_data_url
 from .models import SectionDraft, SectionSpec
 from .scenarios import NoteScenario, scenario_for
 from .utils import contains_normalized, normalize_compare_text, truncate_text
+from .winproc import hidden_subprocess_kwargs
 
 
 BLACKLIST = ["首先", "其次", "总而言之", "综上所述", "值得注意的是", "不难发现", "众所周知"]
@@ -119,7 +120,15 @@ class Critic:
         checks["no_spoiler_beyond_section"] = None
         warnings.append("no_spoiler_beyond_section 未自动判定：需要课程目录才能可靠检查")
 
-        verdict = "pass" if all(value is not False for key, value in checks.items() if key != "no_spoiler_beyond_section") else "revise"
+        applicable = [value for key, value in checks.items() if key != "no_spoiler_beyond_section"]
+        if any(value is False for value in applicable):
+            verdict = "revise"
+        elif any(value is None for value in applicable):
+            # "Not verified" is not "verified true"; keep pass only for checks
+            # that actually ran and all returned true.
+            verdict = "pass_unverified"
+        else:
+            verdict = "pass"
         return {
             "section": draft.id,
             "checks": checks,
@@ -212,7 +221,14 @@ def check_code_blocks(markdown: str) -> tuple[bool | None, str]:
                 supported += 1
                 path = root / f"block_{index}.py"
                 path.write_text(code, encoding="utf-8")
-                proc = subprocess.run([sys.executable, "-m", "py_compile", str(path)], capture_output=True, text=True, encoding="utf-8", errors="replace")
+                proc = subprocess.run(
+                    [sys.executable, "-m", "py_compile", str(path)],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    **hidden_subprocess_kwargs(),
+                )
                 if proc.returncode != 0:
                     failures.append(f"python 块 {index}: {(proc.stderr or proc.stdout)[-500:]}")
             elif lang in {"go", "golang"}:
@@ -245,7 +261,15 @@ def check_code_blocks(markdown: str) -> tuple[bool | None, str]:
                 binary = shutil.which("bash")
                 if binary:
                     supported += 1
-                    proc = subprocess.run([binary, "-n"], input=code, capture_output=True, text=True, encoding="utf-8", errors="replace")
+                    proc = subprocess.run(
+                        [binary, "-n"],
+                        input=code,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        **hidden_subprocess_kwargs(),
+                    )
                     if proc.returncode != 0:
                         failures.append(f"{lang} block {index}: {(proc.stderr or proc.stdout)[-500:]}")
     if failures:
@@ -291,7 +315,17 @@ def _compile_go_block(root: Path, index: int, code: str) -> subprocess.Completed
     (sub / "go.mod").write_text("module classmatecheck\n\ngo 1.20\n", encoding="utf-8")
     env = dict(os.environ)
     env.update({"GOPROXY": "off", "GOSUMDB": "off", "GO111MODULE": "on"})
-    return subprocess.run([go, "build", "./..."], cwd=sub, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, env=env)
+    return subprocess.run(
+        [go, "build", "./..."],
+        cwd=sub,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+        env=env,
+        **hidden_subprocess_kwargs(),
+    )
 
 
 def check_errors_are_real(markdown: str, evidence: str) -> tuple[bool, str]:

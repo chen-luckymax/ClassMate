@@ -1,0 +1,41 @@
+@media (max-width: 1180px) {
+  .classroom-shell {
+    grid-template-columns: 232px minmax(0, 1fr) 310px;
+    padding: 16px 18px 22px;
+    gap: 14px;
+  }
+
+  .classroom-shell .paper {
+    padding: 22px 24px 28px;
+  }
+}
+
+@media (max-width: 960px) {
+  .classroom-shell {
+    grid-template-columns: 1fr;
+  }
+
+  .study-rail,
+  .companion {
+    position: static;
+    height: auto;
+  }
+
+  .companion {
+    min-height: 460px;
+    max-height: 70vh;
+  }
+
+  .toc-list {
+    max-height: 220px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    transition-duration: 0.001ms !important;
+  }
+}

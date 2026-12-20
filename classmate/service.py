@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .config import Settings
-from . import desktop, runner, segment_help
+from . import desktop_runs, runner, segment_help
 from .orchestrator import Orchestrator, list_runs as _list_runs
 from .scenarios import get_scenario
 from .utils import read_json
@@ -216,7 +216,7 @@ class TaskService:
 
     def get_playhead(self, run_id: str) -> dict[str, Any]:
         run_id = _validate_run_id(run_id)
-        return desktop.read_ui_t(self.settings, run_id)
+        return desktop_runs.read_ui_t(self.settings, run_id)
 
     def set_playhead(self, run_id: str, t: float, *, source: str = "player", playing: bool = False) -> dict[str, Any]:
         run_id = _validate_run_id(run_id)
@@ -228,18 +228,27 @@ class TaskService:
         value = max(0.0, float(t))
         if duration > 0:
             value = min(value, max(0.0, duration))
-        desktop.write_ui_t(self.settings, run_id, value, source=source, playing=playing)
-        return {"ok": True, "run_id": run_id, **desktop.read_ui_t(self.settings, run_id)}
+        desktop_runs.write_ui_t(self.settings, run_id, value, source=source, playing=playing)
+        return {"ok": True, "run_id": run_id, **desktop_runs.read_ui_t(self.settings, run_id)}
 
     # -- exercise practice ----------------------------------------------
 
-    def submit_exercise(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def submit_exercise(
+        self,
+        payload: dict[str, Any],
+        *,
+        progress: Callable[[str], None] | None = None,
+    ) -> dict[str, Any]:
         """Grade one practice submission.
 
         The grader owns execution/judgement and the archive/profile side effects;
         this method only manages the short-lived collaborators and maps invalid
         input to a client error. No run directory is required: practice can happen
         on an ad-hoc exercise, and ``run_id`` is an optional association label.
+
+        ``progress`` receives coarse grading stages (``running`` / ``grading`` /
+        ``formatting``) so the UI can show real stages instead of a fixed wait
+        message; it is optional and its failures are swallowed by the grader.
         """
         from .archive import Archive
         from .practice import PracticeGrader
@@ -259,10 +268,14 @@ class TaskService:
                 from .teacher import Teacher
 
                 llm = OpenAICompatibleClient(self.settings)
+                # One client/teacher per submission; the grader must not get a
+                # second model collaborator that would issue a duplicate call.
                 teacher = Teacher(self.settings, llm, None)
 
             raw_section = payload.get("section_id")
             section_id = raw_section if isinstance(raw_section, int) else None
+            reference = payload.get("reference") if isinstance(payload.get("reference"), dict) else {}
+            expected_output = str(payload.get("expected_output") or reference.get("expected_output") or "") or None
             grader = PracticeGrader(archive=archive, profile=profile, teacher=teacher)
             result = grader.submit(
                 code=code,
@@ -271,6 +284,8 @@ class TaskService:
                 run_id=str(payload.get("run_id") or ""),
                 section_id=section_id,
                 use_llm=bool(payload.get("use_llm", True)),
+                progress=progress,
+                expected_output=expected_output,
             )
             return {"ok": True, **result}
         except ValueError as exc:

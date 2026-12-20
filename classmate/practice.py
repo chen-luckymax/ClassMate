@@ -19,8 +19,10 @@ archive / profile) so every branch is testable without Go, an LLM, or a network.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import time
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, Callable
@@ -39,6 +41,11 @@ _WHITESPACE = re.compile(r"\s+")
 _SENTENCE_PUNCT = re.compile(r"[。！？!?；;]")
 
 _VERDICTS = {"correct", "incorrect", "uncertain", "blocked"}
+
+# Short-lived in-memory judge cache: the same submission resubmitted within this
+# window reuses the model verdict instead of paying another LLM round trip.
+# Deterministic facts (compile/run/output match) never hit this cache.
+_JUDGE_CACHE_TTL_S = 600.0
 
 
 @dataclass(frozen=True)
@@ -162,6 +169,15 @@ class PracticeGrader:
         self.profile = profile
         self.teacher = teacher
         self.executor = executor or run_go_snippet
+        self._judge_cache: dict[str, tuple[float, dict[str, str] | None]] = {}
+
+    @staticmethod
+    def _judge_cache_key(question: str, code: str, stdout: str, stderr: str, expected_output: str | None) -> str:
+        digest = hashlib.sha256()
+        for part in (question, code, stdout, stderr, expected_output or ""):
+            digest.update(str(part).encode("utf-8"))
+            digest.update(b"\x1f")
+        return digest.hexdigest()
 
     def submit(
         self,
@@ -172,6 +188,8 @@ class PracticeGrader:
         run_id: str = "",
         section_id: int | None = None,
         use_llm: bool = True,
+        progress: Callable[[str], None] | None = None,
+        expected_output: str | None = None,
     ) -> dict[str, Any]:
         code = (code or "").strip()
         if not code:
@@ -179,6 +197,8 @@ class PracticeGrader:
         language = (language or "go").strip().lower() or "go"
         exercise_key = exercise_key_for(question)
         warnings: list[str] = []
+
+        self._notify(progress, "running")
 
         stdout, stderr, reason = "", "", ""
         if language == "go":
@@ -195,11 +215,27 @@ class PracticeGrader:
         fallback = self._fallback(exec_status, stderr, reason)
         verdict, feedback, error_kind, cause = fallback
 
+        # Deterministic basis: when the exercise carries an expected output, a
+        # runnable submission is judged directly against stdout; the model is
+        # not consulted. Blocked/error/timeout/missing_go/unsupported answers
+        # are deterministic facts the model cannot improve, so a call there is
+        # pure latency and cost.
+        deterministic: tuple[str, str, str, str] | None = None
+        if exec_status == "ok" and expected_output is not None:
+            if self._normalize_stdout(stdout) == self._normalize_stdout(expected_output):
+                deterministic = ("correct", "输出与预期一致。", "", "")
+            else:
+                deterministic = ("incorrect", "输出与预期不一致，对照题面检查。", "wrong_output", "")
+
+        will_judge = deterministic is None and exec_status == "ok" and use_llm and self.teacher is not None
         judgement = None
-        # A sandbox refusal is a policy answer, not a code review; do not spend a
-        # model call on it or ask the model to talk around the import whitelist.
-        if exec_status != "blocked" and use_llm and self.teacher is not None:
-            judgement = self._judge(question, code, exec_status, stdout, stderr, warnings)
+        if deterministic is not None:
+            verdict, feedback, error_kind, cause = deterministic
+        elif will_judge:
+            self._notify(progress, "grading")
+            judgement = self._cached_judge(question, code, stdout, stderr, expected_output, warnings)
+        else:
+            self._notify(progress, "formatting")
         if judgement is not None:
             verdict = judgement["verdict"] or verdict
             feedback = judgement["feedback"] or feedback
@@ -255,6 +291,22 @@ class PracticeGrader:
 
     # -- internals ---------------------------------------------------------
 
+    @staticmethod
+    def _normalize_stdout(text: str) -> str:
+        """Whitespace-insensitive stdout normalization for deterministic compare."""
+        lines = [line.strip() for line in str(text or "").splitlines()]
+        return "\n".join(line for line in lines if line)
+
+    @staticmethod
+    def _notify(progress: Callable[[str], None] | None, stage: str) -> None:
+        """Report a grading stage; a misbehaving UI callback must not fail grading."""
+        if progress is None:
+            return
+        try:
+            progress(stage)
+        except Exception:  # UI callback outage stays out of the grading path
+            pass
+
     def _execute(self, code: str, warnings: list[str]) -> Any:
         try:
             return self.executor(code)
@@ -267,6 +319,29 @@ class PracticeGrader:
                 stderr=f"执行器异常：{type(exc).__name__}: {exc}",
                 reason="",
             )
+
+    def _cached_judge(
+        self,
+        question: str,
+        code: str,
+        stdout: str,
+        stderr: str,
+        expected_output: str | None,
+        warnings: list[str],
+    ) -> dict[str, str] | None:
+        """Judge one submission, reusing a fresh in-memory result within TTL."""
+        key = self._judge_cache_key(question, code, stdout, stderr, expected_output)
+        now = time.monotonic()
+        expired = [entry for entry, (ts, _) in self._judge_cache.items() if now - ts > _JUDGE_CACHE_TTL_S]
+        for entry in expired:
+            self._judge_cache.pop(entry, None)
+        cached = self._judge_cache.get(key)
+        if cached is not None and now - cached[0] <= _JUDGE_CACHE_TTL_S:
+            warnings.append("judge_cache_hit")
+            return cached[1]
+        judgement = self._judge(question, code, "ok", stdout, stderr, warnings)
+        self._judge_cache[key] = (now, judgement)
+        return judgement
 
     def _judge(
         self,

@@ -1,119 +1,100 @@
-﻿param([switch]$NoBrowser, [switch]$NoDesktop)
+﻿# ClassMate 单入口启动：只拉起桌面课伴「小页」。
+# 本地网页服务由小页的「打开网页」或「课伴网页」快捷方式按需启动；不再自动拉起旧服务。
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $Root
-$LogDir = Join-Path $Root "data\logs"
-$RunDir = Join-Path $Root "data\run"
+$DataDir = if ($env:CLASSMATE_DATA_DIR) { $env:CLASSMATE_DATA_DIR } else { Join-Path $Root "data" }
+$LogDir = Join-Path $DataDir "logs"
+$RunDir = Join-Path $DataDir "run"
 New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
 New-Item -ItemType Directory -Path $RunDir -Force | Out-Null
 
 if (-not (Test-Path ".venv\Scripts\python.exe")) {
-    Write-Host "First run: setting up..."
+    Write-Host "首次运行：正在准备环境..."
     & (Join-Path $Root "setup.ps1")
 }
 
 $python = Join-Path $Root ".venv\Scripts\python.exe"
-& $python -c "import streamlit" 2>$null
+$pidFile = Join-Path $RunDir "desktop.pid"
+$stateFile = Join-Path $DataDir "desktop_state.json"
+
+function Get-DesktopCommandLine([int]$ProcessId) {
+    if ($ProcessId -le 0) { return "" }
+    try {
+        $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$ProcessId" -ErrorAction SilentlyContinue
+        if ($proc) { return [string]$proc.CommandLine }
+    } catch {}
+    return ""
+}
+
+function Test-DesktopProcess([int]$ProcessId) {
+    if ($ProcessId -le 0) { return $false }
+    $proc = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
+    if (-not $proc) { return $false }
+    $cmd = Get-DesktopCommandLine $ProcessId
+    if ($cmd) { return ($cmd -match 'classmate\s+desktop') }
+    return $true
+}
+
+function Get-StateDesktopPid {
+    if (-not (Test-Path $stateFile)) { return 0 }
+    try {
+        $state = Get-Content -LiteralPath $stateFile -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+        if ($state -and $state.pid) { return [int]$state.pid }
+    } catch {}
+    return 0
+}
+
+$runningPid = 0
+if (Test-Path $pidFile) {
+    $rawPid = (Get-Content $pidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if ($rawPid -match '^\d+$') { $runningPid = [int]$rawPid }
+    if (Test-DesktopProcess $runningPid) {
+        Write-Host "ClassMate 已在运行：小页 pid=$runningPid"
+        Write-Host "点小页或按 Ctrl+Alt+C 打开问答卡；点「打开网页」进入新课堂。"
+        exit 0
+    }
+    Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
+}
+
+# 旧版本或直接启动留下的桌宠不一定写 desktop.pid，再用运行状态里的 pid 兜底。
+$statePid = Get-StateDesktopPid
+if (Test-DesktopProcess $statePid) {
+    Set-Content -Path $pidFile -Value $statePid
+    Write-Host "ClassMate 已在运行：小页 pid=$statePid"
+    Write-Host "点小页或按 Ctrl+Alt+C 打开问答卡；点「打开网页」进入新课堂。"
+    exit 0
+}
+
+& $python -c "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('PySide6') else 1)" 2>$null
 if ($LASTEXITCODE -ne 0) {
-    Write-Error "Streamlit is not installed in .venv. Run setup.bat first."
+    Write-Error "PySide6 未安装。请先运行 setup.bat，再启动 ClassMate。"
     exit 1
 }
 
-$ServiceExe = Join-Path $Root "profile_service\classmate-profile.exe"
-$go = Get-Command go -ErrorAction SilentlyContinue
-if ($go) {
-    Push-Location (Join-Path $Root "profile_service")
-    go build -o classmate-profile.exe .
-    $buildExit = $LASTEXITCODE
-    Pop-Location
-    if ($buildExit -ne 0) {
-        if (-not (Test-Path $ServiceExe)) { throw "Go profile service build failed and no existing binary exists." }
-        Write-Warning "Go build failed; using existing classmate-profile.exe"
+$desktopOut = Join-Path $LogDir "desktop.out.log"
+$desktopErr = Join-Path $LogDir "desktop.err.log"
+$desktop = Start-Process -FilePath $python -ArgumentList @("-m", "classmate", "desktop", "--hidden") -WorkingDirectory $Root -WindowStyle Hidden -RedirectStandardOutput $desktopOut -RedirectStandardError $desktopErr -PassThru
+Set-Content -Path $pidFile -Value $desktop.Id
+
+Start-Sleep -Milliseconds 1200
+if ($desktop.HasExited) {
+    Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
+    if ($desktop.ExitCode -eq 0) {
+        $statePid = Get-StateDesktopPid
+        if (Test-DesktopProcess $statePid) {
+            Set-Content -Path $pidFile -Value $statePid
+            Write-Host "ClassMate 已在运行：小页 pid=$statePid"
+            exit 0
+        }
+        Write-Host "ClassMate 已在运行（单实例保护拦截了重复启动）。"
+        exit 0
     }
-} elseif (-not (Test-Path $ServiceExe)) {
-    Write-Error "Go is not installed and profile_service\classmate-profile.exe is missing."
+    Write-Error "小页启动失败（退出码 $($desktop.ExitCode)）。请看 data\logs\desktop.err.log"
     exit 1
-}
-
-$ProfileUrl = "http://127.0.0.1:8090"
-$Health = $null
-try { $Health = Invoke-RestMethod -Uri "$ProfileUrl/health" -TimeoutSec 1 } catch { $Health = $null }
-if (-not $Health) {
-    $serviceOut = Join-Path $LogDir "profile-service.out.log"
-    $serviceErr = Join-Path $LogDir "profile-service.err.log"
-    $service = Start-Process -FilePath $ServiceExe -ArgumentList @("-addr", "127.0.0.1:8090", "-file", (Join-Path $Root "learner.json")) -WorkingDirectory $Root -WindowStyle Hidden -RedirectStandardOutput $serviceOut -RedirectStandardError $serviceErr -PassThru
-    Set-Content -Path (Join-Path $RunDir "profile.pid") -Value $service.Id
-    for ($i = 0; $i -lt 20; $i++) {
-        Start-Sleep -Milliseconds 300
-        try {
-            $Health = Invoke-RestMethod -Uri "$ProfileUrl/health" -TimeoutSec 1
-            if ($Health) { break }
-        } catch { }
-    }
-}
-if (-not $Health) {
-    Write-Error "Profile service failed to start. See data\logs\profile-service.err.log"
-    exit 1
-}
-
-$env:CLASSMATE_PROFILE_URL = $ProfileUrl
-$streamlitOut = Join-Path $LogDir "streamlit.out.log"
-$streamlitErr = Join-Path $LogDir "streamlit.err.log"
-$streamlit = Start-Process -FilePath $python -ArgumentList @("-m", "streamlit", "run", "ui\app.py", "--server.headless=true", "--server.address=127.0.0.1", "--server.port=8501", "--browser.gatherUsageStats=false") -WorkingDirectory $Root -WindowStyle Hidden -RedirectStandardOutput $streamlitOut -RedirectStandardError $streamlitErr -PassThru
-Set-Content -Path (Join-Path $RunDir "streamlit.pid") -Value $streamlit.Id
-
-$streamlitReady = $false
-for ($i = 0; $i -lt 40; $i++) {
-    Start-Sleep -Milliseconds 500
-    if ($streamlit.HasExited) { break }
-    try {
-        $resp = Invoke-WebRequest -Uri "http://127.0.0.1:8501/_stcore/health" -TimeoutSec 2 -UseBasicParsing
-        if ($resp.StatusCode -eq 200) { $streamlitReady = $true; break }
-    } catch { }
-}
-if (-not $streamlitReady) {
-    Stop-Process -Id $streamlit.Id -Force -ErrorAction SilentlyContinue
-    Write-Error "Streamlit failed to start. See data\logs\streamlit.err.log"
-    exit 1
-}
-
-$desktop = $null
-if (-not $NoDesktop) {
-    & $python -c "import importlib.util, sys; sys.exit(0 if (importlib.util.find_spec('PySide6') or importlib.util.find_spec('tkinter')) else 1)" 2>$null
-    if ($LASTEXITCODE -ne 0) {
-        Write-Warning "This Python has neither PySide6 nor Tkinter; desktop pet skipped. Install with: .\.venv\Scripts\pip install -r requirements.txt"
-        $NoDesktop = $true
-    }
-}
-if (-not $NoDesktop) {
-    $desktopOut = Join-Path $LogDir "desktop.out.log"
-    $desktopErr = Join-Path $LogDir "desktop.err.log"
-    try {
-        $desktop = Start-Process -FilePath $python -ArgumentList @("-m", "classmate", "desktop", "--hidden") -WorkingDirectory $Root -WindowStyle Hidden -RedirectStandardOutput $desktopOut -RedirectStandardError $desktopErr -PassThru
-        Set-Content -Path (Join-Path $RunDir "desktop.pid") -Value $desktop.Id
-    } catch {
-        Write-Warning "Desktop assistant failed to start; UI still works. See data\logs\desktop.err.log"
-        $desktop = $null
-    }
 }
 
 Write-Host ""
-Write-Host "ClassMate is running: http://127.0.0.1:8501"
-Write-Host "Desktop pet: 小页 (click the pet or press Ctrl+Alt+C to ask)"
-Write-Host "Keep this window open. Close it or run stop.bat to stop all services."
-if (-not $NoBrowser) { Start-Process "http://127.0.0.1:8501" | Out-Null }
-
-try {
-    Wait-Process -Id $streamlit.Id
-} finally {
-    $profilePidFile = Join-Path $RunDir "profile.pid"
-    if (Test-Path $profilePidFile) {
-        $pidValue = Get-Content $profilePidFile -ErrorAction SilentlyContinue
-        if ($pidValue) { Stop-Process -Id ([int]$pidValue) -Force -ErrorAction SilentlyContinue }
-    }
-    $desktopPidFile = Join-Path $RunDir "desktop.pid"
-    if (Test-Path $desktopPidFile) {
-        $pidValue = Get-Content $desktopPidFile -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($pidValue) { & taskkill /PID ([int]$pidValue) /T /F 2>$null | Out-Null }
-    }
-}
+Write-Host "ClassMate 已启动：小页是唯一入口（pid=$($desktop.Id)）。"
+Write-Host "点小页或按 Ctrl+Alt+C 打开问答卡；点「打开网页」按需启动本地服务并进入新课堂。"
+Write-Host "停止：双击 stop.bat。"

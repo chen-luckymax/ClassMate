@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import ctypes
 import difflib
+import math
 import os
 import re
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -40,8 +42,10 @@ VIDEO_PLAYER_PROCESSES = {
     "moviesandtv.exe",
     "video.ui.exe",
 }
+INVISIBLE_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]")
 BROWSER_SUFFIX = re.compile(
-    r"\s+[-–—|]\s*(Google Chrome|Microsoft Edge|Mozilla Firefox|Brave|Opera|Vivaldi|Arc|Bilibili|哔哩哔哩|哔哩哔哩弹幕视频网|YouTube)\s*$",
+    r"(?:[\s\u00a0_\-–—|]+(?:Google Chrome|Microsoft Edge|Mozilla Firefox|Brave|Opera|Vivaldi|Arc|YouTube|"
+    r"哔哩哔哩(?:弹幕视频网)?|Bilibili)(?:[\s_\-–—|]+Bilibili)?)+\s*$",
     re.IGNORECASE,
 )
 VIDEO_URL_HOSTS = (
@@ -61,17 +65,45 @@ def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
+# Serialize atomic writes to a single state file. On Windows a concurrent
+# ``os.replace`` over an existing state file intermittently fails with
+# PermissionError 13; the lock queues writers and the retry absorbs a transient
+# lock held by a reader / indexer.
+_STATE_WRITE_LOCK = threading.Lock()
+
+
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    last_exc: Exception | None = None
+    for attempt in range(3):
+        try:
+            atomic_write_json(path, payload)
+            return
+        except PermissionError as exc:
+            last_exc = exc
+            time.sleep(0.15 * (attempt + 1))
+    assert last_exc is not None
+    raise last_exc
+
+
 def _as_float(value: Any, default: float = 0.0) -> float:
+    if isinstance(value, bool):
+        return default
     try:
-        return float(value)
+        number = float(value)
     except (TypeError, ValueError):
         return default
+    if not math.isfinite(number) or number < 0 or number > 1e12:
+        return default
+    return number
 
 
 def strip_browser_suffix(title: str) -> str:
-    text = (title or "").strip()
-    for _ in range(3):
-        new = BROWSER_SUFFIX.sub("", text).strip()
+    # Edge inserts zero-width characters in its window title (for example
+    # "Microsoft\u200b Edge"), and B站 appends "_哔哩哔哩_bilibili". Both broke
+    # exact title matching before, so clean them before every comparison.
+    text = INVISIBLE_RE.sub("", title or "").replace("\u00a0", " ").strip()
+    for _ in range(5):
+        new = BROWSER_SUFFIX.sub("", text).strip(" \t_-–—|")
         if new == text:
             break
         text = new
@@ -245,16 +277,101 @@ def write_ui_t(settings: Settings, run_id: str, t: float, *, source: str = "ui",
     path = ui_state_path(settings, run_id)
     if not path.parent.exists():
         return
-    atomic_write_json(
-        path,
-        {
-            "run_id": run_id,
-            "t": round(float(t), 3),
-            "updated_at": _now(),
-            "source": str(source or "ui"),
-            "playing": bool(playing),
-        },
-    )
+    with _STATE_WRITE_LOCK:
+        _write_json_atomic(
+            path,
+            {
+                "run_id": run_id,
+                "t": round(float(t), 3),
+                "updated_at": _now(),
+                "source": str(source or "ui"),
+                "playing": bool(playing),
+            },
+        )
+
+
+# --------------------------------------------------------------------------- #
+# Watching state: real-browser beacon for pages with no existing run.
+#
+# This is deliberately a single light snapshot (``watching.json``), not a
+# second playhead store: it does not create a run and never writes
+# ``videos/<id>/ui_state.json``. Freshness uses the same 20s window as
+# :func:`read_ui_t`; the controller decides live from the fresh/source/playing
+# signal, the beacon only records what the page reported.
+# --------------------------------------------------------------------------- #
+
+WATCHING_FRESH_WINDOW_SECONDS = 20.0
+
+
+def watching_path(settings: Settings) -> Path:
+    return settings.data_dir / "watching.json"
+
+
+def _empty_watching() -> dict[str, Any]:
+    return {
+        "url": "",
+        "title": "",
+        "current_time": 0.0,
+        "playing": False,
+        "has_video": False,
+        "received_at": "",
+        "fresh": False,
+    }
+
+
+def read_watching(settings: Settings, now: float | None = None) -> dict[str, Any]:
+    """Read the last real-browser watching snapshot; never raises on bad data.
+
+    ``now`` is an optional epoch-seconds reference (tests inject a stale clock);
+    when omitted the server clock is used. A missing / corrupt file returns the
+    empty safe structure with ``fresh=False``.
+    """
+    raw = read_json(watching_path(settings), None)
+    if not isinstance(raw, dict):
+        return _empty_watching()
+    received = str(raw.get("received_at") or "")
+    fresh = False
+    if received:
+        try:
+            updated_dt = datetime.fromisoformat(received)
+            ref = datetime.fromtimestamp(now) if now is not None else datetime.now()
+            fresh = (ref - updated_dt).total_seconds() < WATCHING_FRESH_WINDOW_SECONDS
+        except ValueError:
+            fresh = False
+    return {
+        "url": str(raw.get("url") or ""),
+        "title": str(raw.get("title") or ""),
+        "current_time": _as_float(raw.get("current_time"), 0.0),
+        "playing": bool(raw.get("playing", False)),
+        "has_video": bool(raw.get("has_video", False)),
+        "received_at": received,
+        "fresh": fresh,
+    }
+
+
+def write_watching(
+    settings: Settings,
+    *,
+    url: str,
+    title: str,
+    current_time: float,
+    playing: bool,
+    has_video: bool,
+    received_at: str | None = None,
+) -> dict[str, Any]:
+    """Persist one watching snapshot and return the re-read fresh view."""
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "url": str(url or ""),
+        "title": str(title or "")[:200],
+        "current_time": round(max(0.0, float(current_time or 0.0)), 3),
+        "playing": bool(playing),
+        "has_video": bool(has_video),
+        "received_at": received_at or _now(),
+    }
+    with _STATE_WRITE_LOCK:
+        _write_json_atomic(watching_path(settings), payload)
+    return read_watching(settings)
 
 
 def desktop_state_path(settings: Settings) -> Path:

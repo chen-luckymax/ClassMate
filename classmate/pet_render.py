@@ -283,6 +283,15 @@ def _apply_character_transform(painter: QPainter, w: float, h: float, frame: Pos
         painter.setTransform(perspective_transform(frame.yaw, frame.pitch, w), True)
 
 
+# Cross-fade layers must cover the transparent headroom around the stage.
+# Previously the scratch QImage was only w x h, so a jumping/clicking pose
+# (dy < 0) was hard-clipped at the stage top edge for the length of the fade;
+# that read as a flickering horizontal boundary above the pet's head.
+CROSSFADE_PAD_X = 0.22
+CROSSFADE_PAD_TOP = 0.36
+CROSSFADE_PAD_BOTTOM = 0.10
+
+
 def _render_pose_layer(
     w: float,
     h: float,
@@ -291,10 +300,13 @@ def _render_pose_layer(
     pose: str,
     dpr: float,
 ) -> QImage:
-    """Render one full opaque pose into a transparent logical-size image."""
+    """Render one full pose into a padded transparent logical-size image."""
+    pad_x = w * CROSSFADE_PAD_X
+    pad_top = h * CROSSFADE_PAD_TOP
+    pad_bottom = h * CROSSFADE_PAD_BOTTOM
     image = QImage(
-        max(1, int(round(w * dpr))),
-        max(1, int(round(h * dpr))),
+        max(1, int(round((w + pad_x * 2.0) * dpr))),
+        max(1, int(round((h + pad_top + pad_bottom) * dpr))),
         QImage.Format_ARGB32_Premultiplied,
     )
     image.setDevicePixelRatio(dpr)
@@ -302,6 +314,7 @@ def _render_pose_layer(
     p = QPainter(image)
     p.setRenderHint(QPainter.Antialiasing, True)
     p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    p.translate(pad_x, pad_top)
     _apply_character_transform(p, w, h, frame)
     _paint_pose(p, w, h, frame, bank, pose)
     p.end()
@@ -351,7 +364,10 @@ def draw_character(
         cp.drawImage(0.0, 0.0, _weighted_layer(prev_layer, 1.0 - blend))
         cp.drawImage(0.0, 0.0, _weighted_layer(cur_layer, blend))
         cp.end()
-        painter.drawImage(0.0, 0.0, composite)
+        painter.drawImage(
+            QPointF(-w * CROSSFADE_PAD_X, -h * CROSSFADE_PAD_TOP),
+            composite,
+        )
         return
     painter.save()
     _apply_character_transform(painter, w, h, frame)

@@ -150,6 +150,38 @@ def statement_guide(statement: str) -> dict[str, str]:
     return parts
 
 
+def _dedup_lines(text: str) -> list[str]:
+    """Drop repeated identical lines (keep order, keep blank separators)."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for line in (text or "").splitlines():
+        key = line.rstrip()
+        if not key:
+            out.append(line)
+            continue
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(line)
+    return out
+
+
+def _merge_outputs(stdout: str, stderr: str) -> tuple[list[str], list[str]]:
+    """Split captured stdout/stderr without showing the same output twice.
+
+    stderr often echoes everything the program printed, so when stdout is
+    contained in stderr the standalone output block is dropped and only the
+    error block keeps that text.
+    """
+    out_lines = _dedup_lines(stdout)
+    err_lines = _dedup_lines(stderr)
+    if not err_lines or not out_lines:
+        return out_lines, err_lines
+    if stdout.strip() in stderr:
+        return [], err_lines
+    return out_lines, err_lines
+
+
 def result_view(result: dict[str, Any]) -> dict[str, Any]:
     """Turn one submission result into ordered, plain-language blocks.
 
@@ -185,20 +217,35 @@ def result_view(result: dict[str, Any]) -> dict[str, Any]:
     stderr = str(result.get("stderr") or "").strip()
     feedback = str(result.get("feedback") or "").strip()
 
+    stdout_lines, stderr_lines = _merge_outputs(stdout, stderr)
     blocks: list[dict[str, str]] = []
-    if stdout:
+    if stdout_lines:
         blocks.append(
-            {"label": "你的程序运行后输出了这些", "kind": "output", "text": stdout[:4000]}
+            {
+                "label": "你的程序运行后输出了这些",
+                "kind": "output",
+                "section": "output",
+                "text": "\n".join(stdout_lines)[:4000],
+            }
         )
-    if stderr and verdict != "correct":
-        blocks.append({"label": "程序报错了", "kind": "error", "text": stderr[:4000]})
+    if stderr_lines and verdict != "correct":
+        blocks.append(
+            {
+                "label": "程序报错了",
+                "kind": "error",
+                "section": "error",
+                "text": "\n".join(stderr_lines)[:4000],
+            }
+        )
         hint = explain_error(stderr)
         if hint:
-            blocks.append({"label": "报错是什么意思", "kind": "hint", "text": hint})
+            blocks.append(
+                {"label": "报错是什么意思", "kind": "hint", "section": "insight", "text": hint}
+            )
     if not feedback:
         feedback = _FALLBACK_FEEDBACK.get(verdict, _FALLBACK_FEEDBACK["uncertain"])
     label = "哪里不对，怎么改" if verdict == "incorrect" else "老师的反馈"
-    blocks.append({"label": label, "kind": "feedback", "text": feedback})
+    blocks.append({"label": label, "kind": "feedback", "section": "action", "text": feedback})
 
     notes: list[str] = []
     if result.get("pitfall_recorded"):

@@ -95,6 +95,46 @@ def update_pet_ui(settings: Settings, **changes: Any) -> dict[str, Any]:
         return data
 
 
+def _restore_pet_ui(settings: Settings, original: bytes | None) -> None:
+    path = pet_ui_path(settings)
+    if original is None:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        return
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.restore")
+    tmp.write_bytes(original)
+    os.replace(tmp, path)
+
+
+@contextmanager
+def pet_ui_edit(settings: Settings) -> Iterator[Any]:
+    """Apply UI preference changes under the file lock, rolling back on error.
+
+    Callers may write SQLite in the same ``with`` block: if the DB transaction
+    fails to commit after the JSON file was written, the original file bytes
+    are restored before the exception propagates.
+    """
+    with _pet_ui_lock(settings):
+        path = pet_ui_path(settings)
+        original = path.read_bytes() if path.is_file() else None
+        def apply(changes: dict[str, Any]) -> dict[str, Any]:
+            data = load_pet_ui(settings)
+            data.update(changes)
+            _write_pet_ui(settings, data)
+            return data
+
+        try:
+            yield apply
+        except BaseException:
+            try:
+                _restore_pet_ui(settings, original)
+            except OSError:
+                pass
+            raise
+
+
 def dnd_enabled(settings: Settings) -> bool:
     value = load_pet_ui(settings).get("dnd", False)
     return value if isinstance(value, bool) else False
@@ -103,3 +143,9 @@ def dnd_enabled(settings: Settings) -> bool:
 def web_voice_enabled(settings: Settings) -> bool:
     """Web mic recording/transcription is paused while desktop DND is on."""
     return not dnd_enabled(settings)
+
+
+def auto_focus_enabled(settings: Settings) -> bool:
+    """Passive follow-along session; on by default, toggle off to stay manual."""
+    value = load_pet_ui(settings).get("auto_focus", True)
+    return value if isinstance(value, bool) else True

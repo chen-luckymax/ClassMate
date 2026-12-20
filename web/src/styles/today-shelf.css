@@ -1,0 +1,290 @@
+/* 课程书架 */
+.shelf {
+  margin-top: 32px;
+}
+
+.shelf-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.shelf-head h2 {
+  font-family: var(--serif);
+  font-size: 21px;
+  margin: 0;
+  font-weight: 700;
+}
+
+.shelf-head span {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.shelf-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
+.shelf-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 220px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  padding: 8px 12px;
+  background: var(--surface);
+  color: var(--ink-3);
+}
+
+.shelf-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  font: inherit;
+  color: var(--ink);
+}
+
+.shelf-search input::placeholder {
+  color: var(--ink-3);
+}
+
+.shelf-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.shelf-tabs button {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-2);
+  border-radius: 99px;
+  padding: 6px 13px;
+  font-size: 12.5px;
+}
+
+.shelf-tabs button.active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.shelf-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 16px;
+}
+
+.course-card {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  overflow: hidden;
+  background: var(--surface);
+  box-shadow: var(--shadow-1);
+  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+  cursor: pointer;
+}
+
+.course-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 12px 28px rgba(28, 36, 32, 0.09);
+  border-color: var(--line-strong);
+}
+
+.course-card.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent), var(--shadow-1);
+}
+
+.course-card.archived {
+  opacity: 0.62;
+}
+
+.course-cover {
+  min-height: 138px;
+  padding: 18px 20px 15px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  color: #fffaf3;
+  position: relative;
+  overflow: hidden;
+}
+
+.course-cover::after {
+  content: attr(data-no);
+  position: absolute;
+  right: 10px;
+  top: -18px;
+  font-family: var(--serif);
+  font-size: 96px;
+  line-height: 1;
+  font-weight: 800;
+  color: rgba(255, 253, 248, 0.11);
+  pointer-events: none;
+}
+
+.cover-ink {
+  background: linear-gradient(135deg, #26322c 0%, #3d4c43 100%);
+}
+
+.cover-clay {
+  background: linear-gradient(135deg, #9e3d20 0%, #c4613e 100%);
+}
+
+.cover-ochre {
+  background: linear-gradient(135deg, #8c6427 0%, #b7883a 100%);
+}
+
+.cover-blue {
+  background: linear-gradient(135deg, #284a5a 0%, #3e6a7c 100%);
+}
+
+.cover-kicker {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.14em;
+  opacity: 0.74;
+}
+
+.cover-title {
+  font-family: var(--serif);
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1.35;
+  margin-top: 7px;
+  max-width: 90%;
+}
+
+.cover-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11px;
+  opacity: 0.86;
+  position: relative;
+  z-index: 1;
+}
+
+.cover-meta span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.course-info {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  font-size: 12px;
+  color: var(--ink-2);
+  background: var(--surface);
+}
+
+.course-info b {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-3);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.course-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+
+.shelf-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-2);
+  border-radius: 99px;
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+.shelf-action:hover {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.shelf-open {
+  margin-left: auto;
+}
+
+.shelf-empty-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border: 1.5px dashed var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  padding: 34px 24px;
+  color: var(--ink-2);
+}
+
+.shelf-empty-card b {
+  font-family: var(--serif);
+  font-size: 18px;
+  color: var(--ink);
+}
+
+.shelf-empty-card span {
+  font-size: 13px;
+  max-width: 420px;
+  text-align: center;
+}
+
+.shelf-empty-hint {
+  margin: 0;
+  padding: 18px 4px;
+  color: var(--ink-3);
+  font-size: 13px;
+}
+
+.shelf-expand {
+  margin: 14px auto 0;
+  display: block;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-2);
+  border-radius: 99px;
+  padding: 7px 16px;
+  font-size: 12.5px;
+}
+
+@media (max-width: 640px) {
+  .shelf-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .shelf-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}

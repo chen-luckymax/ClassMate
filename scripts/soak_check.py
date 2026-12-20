@@ -5,10 +5,10 @@ Use it while actually studying with ClassMate for a real one-hour trial:
     .\\.venv\\Scripts\\python.exe scripts\\soak_check.py --minutes 60
 
 It samples the desktop pet process (memory / CPU / alive / pid stability), the
-local Streamlit health endpoint and Traceback counts across the desktop logs
-written by ``start.ps1`` (``desktop.err.log`` / ``desktop.out.log``) and the web
-launcher (``desktop.log``), then writes JSON + Markdown reports under
-``artifacts/soak/latest``.  No third-party dependency is required on Windows.
+local API health endpoint (``127.0.0.1:8788/api/v1/health``) and Traceback counts
+across the desktop/API logs written under ``data/logs``, then writes JSON +
+Markdown reports under ``artifacts/soak/latest``.  No third-party dependency is
+required on Windows.  For SSE reconnect soak use ``scripts/sse_soak.py``.
 """
 
 from __future__ import annotations
@@ -35,9 +35,10 @@ DEFAULT_LOGS = (
     ROOT / "data" / "logs" / "desktop.err.log",
     ROOT / "data" / "logs" / "desktop.out.log",
     ROOT / "data" / "logs" / "desktop.log",
+    ROOT / "data" / "logs" / "api.jsonl",
 )
 DEFAULT_OUT = ROOT / "artifacts" / "soak" / "latest"
-WEB_HEALTH_URL = "http://127.0.0.1:8501/_stcore/health"
+WEB_HEALTH_URL = "http://127.0.0.1:8788/api/v1/health"
 TRACEBACK_MARKER = "Traceback (most recent call last)"
 MIN_COMPLETION_RATIO = 0.95
 LOG_FRESH_TOLERANCE = 30.0
@@ -62,9 +63,21 @@ def _read_json(path: Path) -> dict[str, Any]:
 def _web_health(url: str) -> bool:
     try:
         with urlopen(url, timeout=3) as response:  # noqa: S310 - localhost URL
-            return response.status == 200 and response.read().decode("utf-8", "ignore").strip() == "ok"
+            if response.status != 200:
+                return False
+            raw = response.read().decode("utf-8", "ignore").strip()
     except Exception:
         return False
+    if raw == "ok":
+        return True
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(data, dict) or data.get("status") != "ok":
+        return False
+    db = data.get("db")
+    return not isinstance(db, dict) or bool(db.get("ok", True))
 
 
 def _log_snapshot(paths: tuple[Path, ...] | list[Path]) -> tuple[list[dict[str, Any]], int]:
@@ -284,7 +297,7 @@ def _write_reports(out_dir: Path, report: dict[str, Any]) -> None:
         f"- 结果：**{verdict}**",
         f"- 计划时长：{summary['planned_seconds'] / 60:.1f} 分钟；实际时长：{summary['actual_seconds'] / 60:.1f} 分钟；采样 {summary['samples']} 次",
         f"- 是否完整跑完：{'是' if summary['completed'] else '否（被中断）'}；时长达标：{'是' if summary['completion_ok'] else '否'}",
-        f"- 桌面进程全程存活：{summary['alive_all']}；网页健康全程正常：{summary['web_ok_all']}；PID 是否变化：{summary['pid_changes']}",
+        f"- 桌面进程全程存活：{summary['alive_all']}；本地 API 健康全程正常：{summary['web_ok_all']}；PID 是否变化：{summary['pid_changes']}",
         f"- 内存（Working Set）：起始 {summary['rss_mb_start']} MB → 结束 {summary['rss_mb_end']} MB（峰值 {summary['rss_mb_max']} MB，增量 {summary['rss_delta_mb']} MB，阈值 {summary['rss_limit_mb']} MB）",
         f"- CPU（折算单核平均）：{summary['cpu_pct_1core_avg']}%，峰值 {summary['cpu_pct_1core_max']}%",
         f"- 新增日志 Traceback：{summary['new_tracebacks']}（日志可用：{summary['logs_ok']}）",

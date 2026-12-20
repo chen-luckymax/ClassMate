@@ -69,3 +69,41 @@ def test_mic_recorder_reports_missing_microphone(monkeypatch):
     audio, error = recorder.stop()
     assert audio.size == 0, f"audio.size={audio.size} error={error!r}"
     assert "没有麦克风设备" in error, f"error={error!r} thread_alive={recorder._thread.is_alive()}"
+
+
+def test_snapshot_matches_stop_audio(monkeypatch):
+    fake = types.SimpleNamespace(default_microphone=lambda: _FakeMic())
+    monkeypatch.setitem(sys.modules, "soundcard", fake)
+    recorder = MicRecorder(frames_per_read=160)
+    recorder.start()
+    deadline = time.time() + 1.0
+    while recorder.snapshot().size == 0 and time.time() < deadline:
+        time.sleep(0.01)
+    snapshot = recorder.snapshot()
+    assert snapshot.size > 0
+    audio, error = recorder.stop()
+    assert error == ""
+    # The recorder keeps appending until stop(); the snapshot must be a stable
+    # prefix of the final audio, not mutated by later chunks.
+    assert audio.size >= snapshot.size
+    np.testing.assert_array_equal(audio[: snapshot.size], snapshot)
+
+
+def test_snapshot_is_isolated_from_later_appends():
+    recorder = MicRecorder(frames_per_read=160)
+    first = np.full(1600, 0.25, dtype=np.float32)
+    with recorder._chunks_lock:
+        recorder._chunks.append(first)
+    snapshot = recorder.snapshot()
+    with recorder._chunks_lock:
+        recorder._chunks.append(np.full(1600, 0.5, dtype=np.float32))
+    # The snapshot keeps its own copy; later appends cannot change it.
+    assert snapshot.size == 1600
+    np.testing.assert_array_equal(snapshot, first)
+
+
+def test_snapshot_empty_is_zero_float32():
+    recorder = MicRecorder()
+    snapshot = recorder.snapshot()
+    assert snapshot.size == 0
+    assert snapshot.dtype == np.float32

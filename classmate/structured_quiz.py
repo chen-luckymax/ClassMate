@@ -264,17 +264,21 @@ def quiz_result_html(question: StructuredQuestion | dict[str, Any], result: dict
     data = question.to_dict() if isinstance(question, StructuredQuestion) else dict(question)
     verdict = str(result.get("verdict") or "uncertain")
     color = {"correct": "#256E68", "incorrect": "#B4472D", "uncertain": "#8A6A2F"}.get(verdict, "#3B2E26")
+    title = _html.escape(str(result.get("title") or ""))
     lines = [
-        f'<p style="margin:0 0 6px 0;color:{color};font-weight:700;">'
-        f"{_html.escape(str(result.get('title') or ''))}</p>"
+        f'<p style="margin:0 0 6px 0;color:{color};font-weight:700;">{title}</p>'
     ]
     if verdict in {"correct", "incorrect"} and result.get("answer_index") is not None:
         idx = int(result["answer_index"])
         letter = chr(ord("A") + idx) if 0 <= idx < 26 else "?"
-        answer = _html.escape(str(data.get("answer_text") or ""))
-        lines.append(f"<p><b>正确答案：</b>{letter}. {answer}</p>")
-    if result.get("explanation"):
-        lines.append(f"<p><b>解析：</b>{_html.escape(str(result['explanation']))}</p>")
-    if result.get("source_anchor"):
-        lines.append(f'<p style="color:#8D7D6E;">来源：{_html.escape(str(result["source_anchor"]))}</p>')
+        answer = _html.escape(str(data.get("answer_text") or result.get("answer_text") or ""))
+        if len(answer) > 40:
+            answer = answer[:40].rstrip() + "…"
+        lines.append(f'<p style="margin:0 0 4px 0;"><b>正确答案：</b>{letter}. {answer}</p>')
+    explanation = _html.escape(str(result.get("explanation") or ""))
+    if explanation:
+        lines.append(f'<p style="margin:0 0 4px 0;color:#4A3B30;">解析：{explanation}</p>')
+    anchor = _html.escape(str(result.get("source_anchor") or ""))
+    if anchor:
+        lines.append(f'<p style="margin:2px 0 0 0;color:#8D7D6E;font-size:11px;">来源：{anchor}</p>')
     return "".join(lines)

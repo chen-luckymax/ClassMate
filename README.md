@@ -1,7 +1,7 @@
 ﻿# ClassMate 课伴
 
-> 一个带“截图审核员”和“学习者画像”的视频笔记工具。  
-> 视频链接或本地文件 → 字幕切节 → 抽帧 → 审核 keep/drop/retry → 按固定教学骨架写笔记 → 质检 → 时间戳可跳回的视频笔记。
+> 一个本地优先的 AI 陪学工具：桌面“小页”陪你看课、划词提问、做一题和小测，网页课堂把课程、笔记、复盘与学习统计连成一条线。  
+> 视频/课程 → 可溯源课堂笔记 → 按小节讲解与练习 → 错题复盘与自动专注统计。
 
 这不是把视频压成一段摘要。ClassMate 把“这张图到底有没有用”“这句话是不是写给你的”“代码和报错是不是真的”拆成可检查的环节，并把每个环节的证据留在运行目录里。
 
@@ -9,7 +9,19 @@
 
 ## 1. 当前真实状态
 
-已完成的是一套**可运行的 v0.4.3 原型**，不是 PPT。当前仓库里包含：
+当前主线是 **P6.3 实测整改版**（2026-12-20）。日常入口已经切到 **PySide6 桌面小页 + 本地 FastAPI（8788）+ React/Vite 网页课堂**：
+
+- **网页课堂**：课程书架与导入、笔记配图/本节术语/选课划词/多选焦点条、真 AI 本节讲解与“这里不懂”追问、知识小测、截图/划词入口、设置。
+- **复盘空间**：待复习/稍后复习/已掌握/全部题库、搜索筛选星标、三档掌握反馈、作答历史、知识小测和专注统计（SQLite schema v7）。
+- **桌面小页（PySide6）**：2.5D 立绘与动作、自绘“指哪问”菜单、自动识别来源标签与截图预览、UIA 划词、语音输入、做一题、知识小测、手动番茄与自动专注计时、托盘/热键。
+- **后端与接口**：FastAPI 27 paths、SSE 讲解、OpenAPI 与 TypeScript 类型同步生成、`POST /api/v1/study/heartbeat` 与 `GET /api/v1/study/stats` 跨端学习时长。
+- **数据互通**：桌面小页与网页共享课程、`note.md`、术语表、`explanations`、小测信号、历史提交与 `study_sessions`；聊天记录、临时焦点/截图状态、旧 `learner.json` 和旧错题 JSON 暂不互通（完整矩阵见 `过程记录/课伴P6.3整改与可行性评估-2026-12-19.md`）。
+
+最近一次验收：`pytest` 1146 passed / 2 skipped；`scripts/self_check.py --skip-pytest` 16/16 PASS；`npm run build`（含 `tsc`）通过；Python/前端代码审计 errors = 0。
+
+下面保留早期流水线（v0.4.x）的能力说明；旧 Streamlit 页面与 Tk 悬浮窗已退出日常入口，仅作兼容与历史记录。
+
+早期流水线能力：
 
 - Python 流水线：抓取/本地视频、字幕解析、分段、抽帧、预筛、去重、审图、重抽、讲师生成、质检、汇总。
 - 旁听模式（v0.4）：不贴链接，直接抓电脑正在放的声音；每 90 秒落一段转写；按“这里没懂”用最近三分钟字幕生成一段能贴进笔记的补丁，停止后自动出整课笔记和 Word。
@@ -31,14 +43,13 @@
 
 **还没有做到、也不假装做到的：**
 
-- 桌面助手已经能读前台窗口、浏览器地址栏并匹配已有 run，但它是**猜**：标题/链接对不上、或同一 BV 号的不同分 P 同名时，可能接错。悬浮窗会显示“已接入：…”和匹配理由，接错时可以用“定位”改秒数或回 UI 选 run。
-- 逐段没懂的播放位置来自 `ui_state.json`（点章节、跳转、`?t=` 或桌面悬浮窗的“定位”），`st.video` 不会实时上报播放秒数；浏览器里正在播到第几秒，ClassMate 仍不知道。要精确到秒，先在悬浮窗/左栏填。
-- 桌面课伴依赖 `PySide6-Essentials`（`requirements.txt` 已包含，只装 Qt Core/Gui/Widgets 必要组件）；形象素材是小页 17 张透明立绘 + 1 张原创眨眼帧 `assets/pet/xiaoye_idle_*.png`（约 3.8MB），动作登记见 `assets/pet/manifest.json`，动作库见 `classmate/pet_animations.py`，2.5D 光照与透视绘制见 `classmate/pet_render.py`，甩出物理见 `classmate/pet_physics.py`，升级路线与进度见 `docs/pet-roadmap.md`，参赛/简历展示说明见 `docs/pet-showcase.md`。
-- 当前这台机器没有配置视觉模型。审图默认走“本地 OCR + OpenCV 版面规则 + 可选文本模型看 OCR 证据”，它能工作，但不等于真正的多模态审图。接一个支持 image_url 的视觉模型后，代码会走 VLM 路径。
-- 配图有用率、误杀率、用户满意度必须人工测量。程序只在报告里留出字段，不替你写百分比。
-- 没有真实 B 站账号 cookies 时，公开字幕可能取不到；本次实测走本地 `faster-whisper small` 转写成功。模型第一次使用需要下载，速度取决于网络；默认 `large-v3-turbo` 未单独测整段耗时，下面的速度表测的是 `large-v3` 和 `small`。
-- 没有把“关闭浏览器标签自动杀进程”做成可靠能力；请用 `stop.bat` 或关闭启动窗口。这个限制在 UI 里也写明了。
-- 档案层的“真的懂你”目前只有本地测试和演示脚本作证。豆包模型尚未开通，**没有一次真实模型下的教学验证**；不许把它当已验证卖点。
+- 真实跨应用 UIA 划词在无选区会话里只验证了诚实引导，真实选字仍受目标应用 UIA 实现影响；剪贴板只读兜底尚未接 UI 开关。
+- 自动专注在真实视频/浏览器扩展 presence 下的长时实跑、真实麦克风采集与完整语音→LLM 端到端、真实 VLM、真实屏幕共享授权、网页真实播放器 playhead、真流式 ASR 仍未验证。
+- 桌面小页读前台窗口、浏览器地址栏并匹配已有 run 仍是启发式匹配：标题/链接对不上、或同一 BV 号的不同分 P 同名时可能接错；卡片会显示已接入课程与来源，可手动换课。
+- 桌面小页依赖 `PySide6-Essentials`（`requirements.txt` 已包含）；形象素材是 17 张透明立绘 + 原创眨眼帧 `assets/pet/xiaoye_idle_*.png`，动作登记见 `assets/pet/manifest.json`，升级路线见 `过程记录/pet-roadmap.md`。
+- 本机没有配置视觉模型，审图默认走“本地 OCR + OpenCV 版面规则 + 可选文本模型看 OCR 证据”；接支持 `image_url` 的视觉模型后才会走 VLM 路径。配图有用率、误杀率、用户满意度仍需人工测量。
+- 没有真实 B 站账号 cookies 时，公开字幕可能取不到；可回退本地 `faster-whisper` 转写，模型首次使用需要下载。
+- 桌面语音测试 teardown 曾出现一次 Qt/Whisper 析构竞态（顺序运行稳定），根因尚未彻底定位，已写入遗留风险。
 
 ---
 
@@ -47,18 +58,20 @@
 ### Windows（推荐）
 
 ```text
-1. 双击 setup.bat        首次安装 Python 依赖并编译 Go 画像服务
+1. 双击 setup.bat        首次安装 Python 依赖（旧 Go 画像服务可选）
 2. 打开 .env 填模型配置   至少填 CLASSMATE_LLM_BASE_URL / CLASSMATE_LLM_API_KEY
-3. 双击 start.bat        启动画像服务 + Streamlit + 桌面助手，自动打开浏览器
-4. 在左侧填视频路径或 B 站链接，开始处理
-5. 按 Ctrl+Alt+C          呼出悬浮窗；切到视频页，它会自动接上已有笔记
+3. 双击桌面「课伴」      直接用 pythonw 启动小页，无终端黑框；已在运行时只唤起已有小页，不会开第二个
+4. 点小页或按 Ctrl+Alt+C  打开问答卡；点「打开网页」或双击桌面「课伴网页」按需启动本地 API 并打开新课堂（8788）
+5. 在新课堂里导入课程 / 继续学习 / 打开「复盘」和「设置」；前端构建使用 `npm run build`，旧 8501/8090 仅兼容保留
 ```
 
 停止：
 
 ```text
-双击 stop.bat
+双击 stop.bat（或在小页右键退出）
 ```
+
+> 小页是唯一入口：桌面「课伴」快捷方式直接调用 `pythonw -m classmate desktop --hidden`，不经过 PowerShell/CMD；桌面课伴内部有按数据目录隔离的单实例互斥锁，重复启动只会向已运行的小页发送 `show` 并退出。`start.ps1` 只写 `data\run\desktop.pid` 并兼容旧版桌面进程检测；本地 API 由「打开网页」健康探测后以 `CREATE_NO_WINDOW` 隐藏拉起（写 `data\run\api_fast.pid`），重复点击不会重复启动，失败会在小页状态栏或系统弹窗提示原因和日志位置。桌面「课伴网页」快捷方式直接执行 `pythonw -m classmate open-web`，不经过终端。
 
 ### 在 CSGClaw 运行时里用本地模型桥
 
@@ -179,17 +192,17 @@ UI 侧栏顶部把“模式”切到**旁听**：不用填链接，点“开始�
 
 ### 桌面助手（v0.4.2）
 
-`start.bat` 会顺带启动一个独立的小进程；按 `Ctrl+Alt+C` 呼出/收起：
+`start.bat` 只启动桌面课伴「小页」这个独立小进程；按 `Ctrl+Alt+C` 呼出/收起，点「打开网页」时再按需启动本地 API（8788）并打开新端课堂：
 
 - 桌面课伴「小页」用 PySide6 做成逐像素透明桌宠：原创拟人 Q 版陪读少女（奶油色短发 + 珊瑚橘/青绿书签缎带 + 星形发卡），17 张 512px 透明立绘 + 原创闭眼眨眼帧、21 套动作（17 项右键菜单分为「活力 / 陪伴 / 小情绪」三组）。右键「动作」可选：挥挥手、蹦蹦跳跳、转个圈圈、跳个舞、扭一扭、踢毽子、抛接小球、伸懒腰、打哈欠、干饭、吃冰激凌、看书、摸摸头、思考、倾听、生气、睡一会儿，每个动作带 4–5 条轮换台词、菜单 emoji 和星星/音符/毽子/小球/饭粒/书页/Zzz/爱心/爆点等对应小特效；右键/托盘还有「💗 互动小页」快捷入口（摸摸头 / 喂饭 / 吃冰激凌 / 哄睡）。
-- 小页 2.5D 能力总览、动作演示与问答卡三页签截图见 `docs/assets/pet-showcase.png` / `pet-showcase.gif` / `pet-card-tabs.png`，说明见 `docs/pet-showcase.md`；升级进度清单见 `docs/pet-roadmap.md`。
-- 2.5D 渲染：立绘首次加载时预烘焙暖主光/冷暗部/底部反光与轮廓光、斜向高光带，透明通道保持不变；按指针位置实时做 yaw/pitch 透视偏转与轻微放大，转圈用透视转角 + 横向收缩（不再整图镜像，星形发卡和缎带不会左右互换），待机带原创闭眼眨眼关键帧与 ≤100ms 双姿态交叉淡入，wave / eat / sleep / jump / happy / bounce 接入首批原创中间帧；idle / read 呼吸驱动 8 段竖向切片做头发/缎带延迟摆动；以脚底锚点对齐旋转缩放，点击瞬间有「压扁—弹起—回落」弹性反馈，拖拽时会随速度歪头、带立体俯仰和轮廓光，松手可甩出并按重力/落地滑行/侧墙与地面反弹（纯函数 `pet_physics`）直至安全落定。支持「迷你 96 / 小 112 / 标准 136 / 大 168」四档尺寸；右键还可开关「说话气泡」「置顶显示」「勿扰模式」「🔔 短音效」「减少动态」或隐藏小页（托盘/全局热键可恢复），开关状态会持久化；窗口隐藏后自动停止 50fps 定时器，不空转。空闲动作由 `pet_director` 统一调度（每 6–11 秒挑一个动作、按动作时长冷却、手动动作可抢占，约 2/3 概率冒气泡），听语音、思考、答完开心、无操作打盹都会自动切换状态；拖拽、右键切课/换大小/动作、托盘和全局热键全部接通。旧版 Tk 悬浮窗只保留作兼容兜底。
+- 小页 2.5D 能力总览、动作演示与问答卡三页签截图见 `过程记录/assets/pet-showcase.png` / `pet-showcase.gif` / `pet-card-tabs.png`，说明见 `过程记录/pet-showcase.md`；升级进度清单见 `过程记录/pet-roadmap.md`。
+- 2.5D 渲染：立绘首次加载时预烘焙暖主光/冷暗部/底部反光与轮廓光、斜向高光带，透明通道保持不变；按指针位置实时做 yaw/pitch 透视偏转与轻微放大，转圈用透视转角 + 横向收缩（不再整图镜像，星形发卡和缎带不会左右互换），待机带原创闭眼眨眼关键帧与 ≤100ms 双姿态交叉淡入，wave / eat / sleep / jump / happy / bounce 接入首批原创中间帧；idle / read 呼吸驱动 8 段竖向切片做头发/缎带延迟摆动；以脚底锚点对齐旋转缩放，点击瞬间有「压扁—弹起—回落」弹性反馈，拖拽时会随速度歪头、带立体俯仰和轮廓光，松手可甩出并按重力/落地滑行/侧墙与地面反弹（纯函数 `pet_physics`）直至安全落定。支持「迷你 96 / 小 112 / 标准 136 / 大 168」四档尺寸；右键还可开关「说话气泡」「置顶显示」「勿扰模式」「🔔 短音效」「减少动态」或隐藏小页（托盘/全局热键可恢复），开关状态会持久化；窗口隐藏后自动停止 50fps 定时器，不空转。空闲动作由 `pet_director` 统一调度（每 6–11 秒挑一个动作、按动作时长冷却、手动动作可抢占，约 2/3 概率冒气泡），听语音、思考、答完开心、无操作打盹都会自动切换状态；拖拽、右键切课/换大小/动作、托盘和全局热键全部接通。旧版 Tk 悬浮窗已退场，桌面课伴只保留 PySide6 小页。
 - 学习陪伴：右键/托盘「⏱️ 专注陪伴」开始 25 分钟专注或 5 分钟休息，问答卡顶部显示倒计时，结束后把专注/休息事件写入本地 `pet_focus_log.json`，卡片顶部汇总「今日专注 N 次 · M 分钟 · 连续 K 天」；「🤫 勿扰模式」停止随机动作、自动气泡和托盘通知，同时跳过前台窗口探测（不截屏、不探测），网页「设置 → 桌面课伴」可切换勿扰、短音效与减少动态并同步桌面进程，勿扰期间网页端隐藏麦克风录音并暂停语音转写（仍可打字）；「🌀 减少动态」固定姿态但保留状态、气泡和按钮反馈；「🔔 短音效」可选开启 5 个原创短音效（点击/应答/干饭/哄睡/提醒），勿扰、专注或隐藏时自动静音；「📝 做一题」直接打开问答卡练习页签，「🧠 小测一题」直达知识小测。
 - 错题复习与知识小测：「做一题」会读取当前课程 `note.md` 的 Go 练习题，按历史提交把未订正错题排到前面并标 `🔁 错题`，答对后从错题本划掉并异步回写已掌握概念；错题每天最多温和提醒一次（勿扰或专注中静默）。「🧠 小测」从当前笔记抽取有出处的非代码填空选择题（4 选项、正确答案、解析、来源章节/段号），笔记信息不足时标记 `uncertain` 不瞎判；答题后小页会开心或思考。
 - 读当前前台窗口的标题、进程名；浏览器还会通过 Windows UI Automation 读地址栏（`uiautomation`，已写进 Windows 依赖）。
 - 在 `data/videos/*/timeline.json` 里匹配已有 run：BVID 优先，其次链接，其次标题/本地文件名；匹配不上就先接最近一节课，点问答卡右上角「换课」可手动切换或恢复自动跟随。
 - 点小页（或按 `Ctrl+Alt+C`）弹出紧凑问答卡：上方是「💬 问课伴 / 📝 做一题 / 🧠 小测」三个页签。问课伴显示当前课程和跟播时间，可以直接打字、四个快捷提问（这段没懂/举个例子/总结一下/考考我），或按「语音」说一句再点「停止」自动转文字提问，回答里的 `[00:12]` 时间戳可点并跳到网页对应位置。做一题会读取当前课程 `note.md` 里的 Go 练习题，支持选题、改代码、重置，提交后走与网页端相同的真实沙箱判分，并用大白话显示输出、报错解释和下一步怎么改；每个课程最多保留最近 40 条问答历史。
-- 识别到 B 站/YouTube 链接但没有对应笔记时，旧版 Tk 悬浮窗仍保留“为这个视频建笔记”的兼容入口。
+- 识别到 B 站/YouTube 链接但没有对应笔记时，由小页的自动接入/网页导入流程处理。
 
 命令行：
 
@@ -201,7 +214,7 @@ UI 侧栏顶部把“模式”切到**旁听**：不用填链接，点“开始�
 .venv\Scripts\python.exe -m classmate desktop --hotkey ctrl+alt+m
 ```
 
-Windows 桌面课伴依赖 `PySide6-Essentials`（已在 `requirements.txt`，约 183MB，不再安装带 WebEngine 的 PySide6 全量包）和 `uiautomation`（地址栏）；`start.bat` 优先用 Python 3.12 建 venv。启动时如果 PySide6 不可用会回退旧 Tk 悬浮窗（此时需要 Tcl/Tk）。
+Windows 桌面课伴依赖 `PySide6-Essentials`（已在 `requirements.txt`，约 183MB，不再安装带 WebEngine 的 PySide6 全量包）和 `uiautomation`（地址栏）；`start.bat` 优先用 Python 3.12 建 venv。PySide6 不可用时 `classmate desktop` 直接给出安装提示并退出（不再回退旧 Tk 悬浮窗）。
 
 ### 空间清理（v0.4）
 
@@ -330,31 +343,34 @@ Critic 声明的 6 项检查里，`no_spoiler_beyond_section` 需要课程目录
 | 用户满意度 | 必须真实用户用完回答 |
 | 简历数字 | 没有量过就不写百分比 |
 
-详见 `docs/QUALITY.md`。用户提供的四份原始方案只保留在开发工作区，不随发布包分发。
+详见 `过程记录/QUALITY.md`。用户提供的四份原始方案只保留在开发工作区，不随发布包分发。
 
-完整验证记录、真实模型 smoke 结果和未验证项见 `docs/VERIFICATION.md`。独立复核报告在 `artifacts/reviews/`。最终独立 QA 结论：**PASS（本机可信原型）**，报告 `artifacts/reviews/final_qa.md`。
+完整验证记录、真实模型 smoke 结果和未验证项见 `过程记录/VERIFICATION.md`。独立复核报告在 `artifacts/reviews/`。最终独立 QA 结论：**PASS（本机可信原型）**，报告 `artifacts/reviews/final_qa.md`。
 
 ---
 
 ## 6. 测试
 
 ```powershell
+# 全量 Python 回归（当前 1146 passed / 2 skipped）
 .venv\Scripts\python.exe -m pytest -q
-Push-Location profile_service; go test ./...; Pop-Location
+
+# 交付自检（API/DB schema v7、前端 CDP、真实 PySide6 小页等 16 项）
+.venv\Scripts\python.exe scripts\self_check.py --skip-pytest
+
+# 前端类型检查与构建
+Push-Location web; npm run build; Pop-Location
+
+# 代码质量审计
+.venv\Scripts\python.exe scripts\code_audit.py
+
+# 旧版离线流水线验证（合成视频 + deterministic fake LLM）
 .venv\Scripts\python.exe scripts\verify.py --offline
 ```
 
-`scripts/verify.py` 会生成合成视频、跑完整离线流水线（使用 deterministic fake LLM，只验证管道，不冒充模型质量），并写 `artifacts/verification_report.json`。
+`scripts/self_check.py` 覆盖真实 API / SQLite `user_version=7`、SSE/OpenAPI、Chrome CDP 今日/导入/设置/复盘、真实 PySide6 桌面小页（DPI、透明置顶、动画、卡片布局、贴边/拖拽）；真实鼠标注入默认保持关闭（仅 `CLASSMATE_ALLOW_REAL_MOUSE=1` 时启用）。
 
-桌面匹配的单独 smoke（不碰真实数据）：
-
-```powershell
-.venv\Scripts\python.exe scripts\desktop_smoke.py
-```
-
-它会临时种 3 个 run（B 站 URL、本地播放器、标题匹配），验证桌面助手能接对、段落窗口能落到正确一节。
-
-v0.4 / v0.4.1 / v0.4.2 / v0.4.3 新增的测试：`tests/test_live_note.py`（空转写拒绝、正常出笔记、补丁写进 `note.md`、STOP 文件）、`tests/test_cleanup.py`（保留笔记/图片、只清旧运行的帧和下载、dry-run 不删）、`tests/test_runner.py`（live 命令拼装、`live_status` 读取）、`tests/test_docx_code.py`（Word 里代码必须是可复制文本）、`tests/test_segment_help.py`（段落定位、切下一节、补丁写回 note、缺 sections.json 报错、没有 note 时只写 patches）、`tests/test_desktop.py`（热键解析、BVID/链接/标题/本地文件名匹配、ui_state 回退、悬浮窗接入 seeded run）、`tests/test_ui_running.py`（桌面助手运行状态、逐段补丁面板）、`tests/test_scanner.py`（ASR 语言解析：auto 不携带中文热词、zh 保留热词、en 不携带；GPU/CPU 运行时选择）、`tests/test_scenarios.py`（三套骨架、会议不被课程口径判错）、`tests/test_section_scenario.py`（逐节路径用会议骨架跑通）、`tests/test_scanner_source.py`（本地字幕发现、yt-dlp 两种开关组合）、`tests/test_desktop_build.py`（悬浮窗区域装配）、`tests/test_live_state.py`（旁听失败落盘、模型加载错误汇总）。全套 228 项，0 失败；没有显示的机器上 Tk 测试会 skip。
+P6.2/P6.3 新增的回归重点：`tests/test_review.py`、`tests/test_review_p63.py`、`tests/test_study_stats.py`、`tests/test_tutor_note_context.py`、`tests/test_mouse_safety.py`、`tests/test_p63_desktop_backend.py`、`tests/test_p63_desktop_ui.py` 等。完整证据与遗留边界记录在 `过程记录/课伴P6.3整改与可行性评估-2026-12-19.md`，运行证据在 `artifacts/self-check/latest/`。
 
 真实模型的最小 smoke test 可以在 `.env` 配好后运行：
 
@@ -379,52 +395,37 @@ v0.4 / v0.4.1 / v0.4.2 / v0.4.3 新增的测试：`tests/test_live_note.py`（�
 ```text
 classmate/
 ├── classmate/                Python 包
+│   ├── api_fast/             本地 FastAPI 服务（27 paths、SSE、OpenAPI）
+│   ├── core/                 SQLite schema v7、迁移与事件
+│   ├── tutor/                讲解服务、焦点流程、意图识别与 note_context
+│   ├── review/               复盘题库、SRS、知识小测
+│   ├── library/ ingestion/ jobs/ sources/ learner/  课程库、导入任务与学习档案
+│   ├── study_stats.py        跨端学习时长心跳与统计
+│   ├── pet_auto_focus.py     桌面自动专注识别（读取 watching.json）
+│   ├── pet_point_menu.py     自绘指哪问菜单
+│   ├── pet_focus_panel.py    焦点来源胶囊与截图预览
+│   ├── desktop_text_select.py UIA 划词读取
 │   ├── scanner.py            视频/字幕/切片/抽帧/预筛/去重
 │   ├── live.py               旁听：抓系统声音、分段转写、落盘
 │   ├── asr_worker.py         常驻转写 worker（模型不反复加载）
-│   ├── visual.py             RapidOCR + OpenCV 特征 + 本地审图
-│   ├── curator.py            VLM / OCR-LLM / 本地 CV + retry
-│   ├── teacher.py            所选骨架 + 画像
-│   ├── scenarios.py          课程 / 会议 / 培训三套骨架（整篇 + 逐节）与校验阈值
-│   ├── note_supervisor.py    整课笔记校验 + 有界修订
-│   ├── critic.py             逐节自动质检（判定口径随场景）
-│   ├── docx_export.py        Markdown -> Word（parse_note + render_blocks）
-│   ├── reporting.py          report.json 的判定口径（pass / grounding / 模式）
-│   ├── code_runner.py        真实运行笔记里的 Go 例子并附图
-│   ├── orchestrator.py       编排、降级、汇总
-│   ├── api.py                本地 HTTP 接口（路由表分发）
-│   ├── desktop.py            旧版 Tk 悬浮窗（课程匹配/状态兼容与兜底）
-│   ├── pet_controller.py     桌宠控制器：跟课、问答、语音、专注/勿扰（勿扰跳过前台探测）、状态落盘
-│   ├── pet_director.py       空闲动作导演：权重、冷却、手动抢占与安静/勿扰门控（无 Qt 依赖）
-│   ├── pet_focus.py          纯函数专注/休息计时器（25/5 分钟，无 Qt 依赖）
-│   ├── pet_journal.py        专注/休息事件日志与今日/本周/连续天数汇总（无 Qt 依赖）
-│   ├── pet_physics.py        甩出/重力/落地滑行/边界反弹纯函数物理（无 Qt 依赖）
-│   ├── pet_prefs.py          桌面/网页共享 pet_ui.json 偏好读写（无 Qt 依赖）
-│   ├── pet_sound.py          短音效映射与 Windows 异步播放（无 Qt 依赖）
-│   ├── structured_quiz.py    笔记出处型非代码小测抽取、判分与不确定门控（无 Qt 依赖）
-│   ├── pet_review.py         错题复习队列、每日一次提醒门控与已掌握概念回写（无 Qt 依赖）
-│   ├── pet_animations.py     动作库与程序化动作曲线（21 套动作、眨眼与主动作关键帧、yaw/pitch/glow 深度参数，无 Qt 依赖）
-│   ├── pet_render.py         2.5D 立绘缓存：体积光照、轮廓光、高光带、脚底锚点、交叉淡入与 8 段分层随动
-│   ├── pet_effects.py        动作特效（星星/音符/毽子/小球/饭粒/书页/Zzz/爱心/爆点等）
-│   ├── pet_bubble.py         点击穿透的桌宠对话气泡
-│   ├── pet_card.py           紧凑问答卡（问课伴/做一题/小测三页签、错题优先、专注汇总、语音、换课、时间戳）
-│   ├── pet_quiz_page.py      问答卡知识小测页签控件
-│   ├── pet_window.py         桌宠悬浮窗与交互（隐藏停表、勿扰/减少动态、甩出物理接入、短音效门控）
-│   ├── pet_app.py            桌宠入口、托盘、动作/快捷互动菜单、热键、专注日志、短音效开关与错题提醒
-│   ├── desktop_hotkey.py     全局热键解析与监听
-│   ├── profile.py            画像读写 + Go 服务客户端
+│   ├── teacher.py / critic.py / code_runner.py / orchestrator.py  笔记生成与质检流水线
+│   ├── pet_controller.py     桌宠控制器：跟课、问答、语音、专注/勿扰、状态落盘
+│   ├── pet_window.py / pet_card.py / pet_quiz_page.py  小页窗口、问答卡与知识小测
 │   └── cli.py                命令行
-├── ui/app.py                 Streamlit 三栏 UI
-├── profile_service/          Go 画像服务
-├── tests/                    Python 测试
-├── scripts/                  fixture / verify / live smoke / 发布打包
-├── docs/source/              用户原始方案（仅开发工作区，发布包不包含）
-├── docs/ARCHITECTURE.md      架构和失败模式
-├── docs/ARCHIVE.md           档案层设计（为什么这样记、怎么撤回）
-├── docs/QUALITY.md           测量口径
-├── start.bat / stop.bat
-├── learner.json              学习者画像（可直接编辑）
-└── classmate.db              学习档案（SQLite，首次运行自动建）
+├── web/                      React + Vite 网页课堂（今日 / 课堂 / 复盘 / 设置）
+│   ├── src/                  页面、组件、hooks、API 客户端与生成的 schema.d.ts
+│   └── public/               品牌与小页素材
+├── extensions/classmate-presence/  浏览器 presence 扩展（上报正在观看的视频）
+├── ui/                       旧版 Streamlit 兼容 UI
+├── profile_service/          旧版 Go 画像服务（可选）
+├── scripts/                  自检、CDP 验证、基准、发布打包
+├── tests/                    Python 回归测试
+├── 过程记录/                 架构、质量、验收与 P6.3 整改报告
+│   ├── 课伴P6.3整改与可行性评估-2026-12-19.md
+│   ├── ARCHITECTURE.md / QUALITY.md / VERIFICATION.md
+│   └── assets/               小页展示素材
+├── start.bat / stop.bat / setup.ps1
+└── VERSION                   打包版本号
 ```
 
 ---

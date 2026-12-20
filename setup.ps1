@@ -7,8 +7,7 @@ Set-Location $Root
 
 if (-not (Test-Path ".venv\Scripts\python.exe")) {
     Write-Host "Creating Python virtual environment..."
-    # Prefer a normal Python 3.12 install: the bundled runner Python often
-    # ships without Tcl/Tk data, so tkinter (the floating window) cannot start.
+    # Prefer a normal Python 3.12 install when the py launcher has it.
     $pythonCmd = "python"
     $pythonArgs = @()
     if (Get-Command py -ErrorAction SilentlyContinue) {
@@ -33,14 +32,23 @@ if ($Gpu) {
 } elseif (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
     Write-Host "检测到 NVIDIA 显卡。想要 GPU 转写加速，重新运行：.\setup.ps1 -Gpu"
 }
-& ".venv\Scripts\python.exe" -c "import tkinter" 2>$null
+& ".venv\Scripts\python.exe" -c "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('PySide6') else 1)" 2>$null
 if ($LASTEXITCODE -ne 0) {
-    Write-Warning "这个 Python 没有可用的 Tkinter；桌面助手/悬浮窗会启动失败。请用 Python 3.12 重建 .venv：py -3.12 -m venv .venv"
+    Write-Warning "PySide6 未安装成功；桌面课伴「小页」会启动失败，请检查 requirements.txt 安装。"
 }
-Write-Host "Building Go profile service..."
-Push-Location profile_service
-go build -o classmate-profile.exe .
-if ($LASTEXITCODE -ne 0) { Pop-Location; throw "Go profile service build failed" }
-Pop-Location
+$go = Get-Command go -ErrorAction SilentlyContinue
+if ($go) {
+    Write-Host "Building legacy Go profile service (optional)..."
+    Push-Location profile_service
+    go build -o classmate-profile.exe . 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        Pop-Location
+        Write-Warning "旧版 Go 画像服务构建失败；新端已不依赖它，可继续使用。"
+    } else {
+        Pop-Location
+    }
+} else {
+    Write-Host "未安装 Go：跳过旧版画像服务（新端已不依赖它）。"
+}
 Write-Host ""
 Write-Host "Setup complete. Run start.bat."

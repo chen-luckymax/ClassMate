@@ -1,0 +1,115 @@
+@theme {
+  --color-paper: #f4efe4;
+  --color-paper-2: #ede5d6;
+  --color-surface: #fffdf8;
+  --color-surface-2: #f8f3e9;
+  --color-ink: #1c2420;
+  --color-ink-2: #4f5b54;
+  --color-ink-3: #646e67;
+  --color-line: #e4dacb;
+  --color-line-strong: #d4c7b5;
+  --color-accent: #bf4e2b;
+  --color-accent-deep: #9e3d20;
+  --color-accent-soft: #fae9e1;
+  --color-green: #1e6759;
+  --color-green-soft: #e6f0ec;
+  --color-gold: #a9792f;
+  --color-gold-soft: #f6eedc;
+  --font-serif: "Noto Serif SC", "Source Han Serif SC", "STSong", "SimSun", serif;
+  --font-sans: "Noto Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", "Consolas", monospace;
+}
+
+:root {
+  --paper: #f4efe4;
+  --paper-2: #ede5d6;
+  --surface: #fffdf8;
+  --surface-2: #f8f3e9;
+  --ink: #1c2420;
+  --ink-2: #4f5b54;
+  --ink-3: #646e67;
+  --line: #e4dacb;
+  --line-strong: #d4c7b5;
+  --accent: #bf4e2b;
+  --accent-deep: #9e3d20;
+  --accent-soft: #fae9e1;
+  --green: #1e6759;
+  --green-soft: #e6f0ec;
+  --gold: #a9792f;
+  --gold-soft: #f6eedc;
+  --shadow-1: 0 1px 2px rgba(28, 36, 32, 0.04), 0 10px 28px rgba(28, 36, 32, 0.045);
+  --shadow-2: 0 18px 48px rgba(28, 36, 32, 0.16);
+  --r-sm: 6px;
+  --r-md: 12px;
+  --r-lg: 20px;
+  --serif: "Noto Serif SC", "Source Han Serif SC", "STSong", "SimSun", serif;
+  --sans: "Noto Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --mono: "JetBrains Mono", "Cascadia Code", "Consolas", monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 15px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+body {
+  background:
+    radial-gradient(1100px 560px at 88% -8%, rgba(255, 253, 248, 0.9), transparent 62%),
+    linear-gradient(180deg, #f8f4eb 0%, var(--paper) 44%, #efe7d9 100%);
+  position: relative;
+  overflow-x: hidden;
+}
+
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.028;
+  mix-blend-mode: multiply;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+::selection {
+  background: rgba(191, 78, 43, 0.2);
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.page {
+  position: relative;
+  z-index: 1;
+  min-height: 100vh;
+}

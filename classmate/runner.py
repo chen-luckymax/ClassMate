@@ -20,6 +20,7 @@ from typing import Any
 
 from .config import Settings
 from .utils import atomic_write_json, read_json, safe_slug
+from .winproc import hidden_subprocess_kwargs
 from .winproc import process_alive
 
 PROGRESS_RE = re.compile(r"^\[\s*([0-9]+(?:\.[0-9]+)?)%\]\s*(.*)$")
@@ -113,7 +114,6 @@ def start_job(
     env = dict(os.environ)
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
-    creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     with open(log_path, "wb") as log:
         proc = subprocess.Popen(
             args,
@@ -122,7 +122,7 @@ def start_job(
             stdout=log,
             stderr=subprocess.STDOUT,
             env=env,
-            creationflags=creationflags,
+            **hidden_subprocess_kwargs(),
             start_new_session=(os.name != "nt"),
         )
     job = {
@@ -256,7 +256,6 @@ def start_desktop_assistant(settings: Settings, *, hidden: bool = True, hotkey: 
     env = dict(os.environ)
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
-    creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     with open(log_path, "wb") as log:
         proc = subprocess.Popen(
             args,
@@ -265,7 +264,7 @@ def start_desktop_assistant(settings: Settings, *, hidden: bool = True, hotkey: 
             stdout=log,
             stderr=subprocess.STDOUT,
             env=env,
-            creationflags=creationflags,
+            **hidden_subprocess_kwargs(),
             start_new_session=(os.name != "nt"),
         )
     job = {
@@ -369,7 +368,6 @@ def start_live_job(
     env = dict(os.environ)
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
-    creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     with open(log_path, "wb") as log:
         proc = subprocess.Popen(
             args,
@@ -378,7 +376,7 @@ def start_live_job(
             stdout=log,
             stderr=subprocess.STDOUT,
             env=env,
-            creationflags=creationflags,
+            **hidden_subprocess_kwargs(),
             start_new_session=(os.name != "nt"),
         )
 
@@ -499,7 +497,6 @@ def start_live_note_job(
     env = dict(os.environ)
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
-    creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     with open(log_path, "wb") as log:
         proc = subprocess.Popen(
             args,
@@ -508,7 +505,7 @@ def start_live_note_job(
             stdout=log,
             stderr=subprocess.STDOUT,
             env=env,
-            creationflags=creationflags,
+            **hidden_subprocess_kwargs(),
             start_new_session=(os.name != "nt"),
         )
     job = {

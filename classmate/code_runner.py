@@ -17,6 +17,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
+from .winproc import hidden_subprocess_kwargs
+
 GO_BLOCK = re.compile(r"```(go|golang)\s*\n(.*?)```", re.S)
 GO_CHANGE_BLOCK = re.compile(r"```go-change\s*\n(.*?)```", re.S)
 PACKAGE_MAIN = re.compile(r"^\s*package\s+main\b", re.M)
@@ -205,6 +207,17 @@ def _can_run(code: str) -> tuple[bool, str]:
     return True, ""
 
 
+def _persistent_go_cache() -> Path:
+    """A shared, persistent build cache so repeated examples do not recompile.
+
+    Lives outside the per-run temp dir, which is wiped after every snippet; the
+    standard-library and compiled-package artefacts survive across submissions.
+    """
+    base = Path(tempfile.gettempdir()) / "classmate_go_cache"
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
 def _safe_env() -> dict[str, str]:
     keep: dict[str, str] = {}
     for key, value in os.environ.items():
@@ -215,6 +228,9 @@ def _safe_env() -> dict[str, str]:
     # No cgo: a teaching example never needs it, and it removes the C toolchain
     # from the reachable surface.
     keep.setdefault("CGO_ENABLED", "0")
+    # Reuse one persistent build cache instead of letting each `go run` rebuild
+    # the standard library from an empty cache.
+    keep.setdefault("GOCACHE", str(_persistent_go_cache()))
     return keep
 
 
@@ -257,6 +273,7 @@ def _run_go(code: str, timeout: float = TIMEOUT_SECONDS) -> tuple[int, str, str]
                 errors="replace",
                 timeout=timeout,
                 env=env,
+                **hidden_subprocess_kwargs(),
             )
         except subprocess.TimeoutExpired:
             return 124, "", f"运行超过 {timeout:g} 秒，可能有死循环"

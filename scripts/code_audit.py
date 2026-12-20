@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import re
 import sys
 from collections import deque
 from pathlib import Path
@@ -20,11 +21,63 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 SKIP_DIRS = {".git", ".venv", "__pycache__", "data", "artifacts", "build", "dist", "node_modules"}
-APP_ROOTS = ("ui.app", "classmate.__main__", "classmate.cli")
+APP_ROOTS = ("ui.app", "classmate.__main__", "classmate.cli", "classmate.api_fast.app", "classmate.api_fast.__main__")
 WARN_FILE_LINES = 800
 FAIL_FILE_LINES = 1500
 WARN_FUNC_LINES = 120
 FAIL_FUNC_LINES = 200
+WEB_LIMITS = {
+    "page": 180,
+    "component": 150,
+    "hook": 160,
+    "service": 350,
+    "css": 350,
+}
+_RAW_FETCH_RE = re.compile(r"\b(?:fetch|EventSource)\s*\(|\baxios\b")
+
+
+def _audit_web(root: Path) -> dict[str, Any]:
+    """Frontend layering budgets from docs/ENGINEERING.md §2.1/§4.1."""
+    src = root / "web" / "src"
+    if not src.is_dir():
+        return {"ok": True, "files": 0, "lines": 0, "errors": [], "warnings": []}
+    errors: list[str] = []
+    warnings: list[str] = []
+    files = 0
+    total_lines = 0
+    for path in sorted(src.rglob("*")):
+        if not path.is_file() or path.suffix not in {".ts", ".tsx", ".css"}:
+            continue
+        rel = path.relative_to(root).as_posix()
+        if "/shared/api/generated/" in rel or path.name == "vite-env.d.ts":
+            continue
+        files += 1
+        lines = len(path.read_text(encoding="utf-8-sig").splitlines())
+        total_lines += lines
+        if path.suffix == ".css":
+            limit = WEB_LIMITS["css"]
+            kind = "css"
+        elif "/hooks/" in rel or path.name.startswith("use") and "/app/" in rel:
+            limit = WEB_LIMITS["hook"]
+            kind = "hook"
+        elif "/pages/" in rel or rel.endswith("/app/App.tsx"):
+            limit = WEB_LIMITS["page"]
+            kind = "page"
+        elif "/components/" in rel or "/app/" in rel:
+            limit = WEB_LIMITS["component"]
+            kind = "component"
+        elif "/services/" in rel:
+            limit = WEB_LIMITS["service"]
+            kind = "service"
+        else:
+            continue
+        if lines > limit:
+            errors.append(f"{rel} {lines} 行，超过前端 {kind} 上限 {limit}")
+        if path.suffix in {".ts", ".tsx"} and not rel.startswith("web/src/shared/api/"):
+            source = path.read_text(encoding="utf-8-sig")
+            if _RAW_FETCH_RE.search(source):
+                errors.append(f"{rel} 在 gateway 外直接发起请求（fetch/axios/EventSource）")
+    return {"ok": not errors, "files": files, "lines": total_lines, "errors": errors, "warnings": warnings}
 
 
 def _module_name(path: Path, root: Path) -> str:
@@ -57,7 +110,7 @@ def _resolve_imports(path: Path, module: str, tree: ast.AST, known: set[str]) ->
         if name in known:
             refs.add(name)
             return
-        # ``from .desktop import X`` might reference a symbol, not a module.
+        # ``from .desktop_runs import X`` might reference a symbol, not a module.
         # Only flag absolute ``classmate.*``/``ui.*`` imports that miss.
         if name.startswith(("classmate.", "ui.")):
             problems.append(f"{path.relative_to(ROOT)}: 找不到内部模块 {name}")
@@ -154,6 +207,13 @@ def audit(root: Path = ROOT) -> dict[str, Any]:
             if target not in reachable:
                 reachable.add(target)
                 queue.append(target)
+    # Importing a submodule also executes its parent package.
+    for mod in list(reachable):
+        parts = mod.split(".")
+        for i in range(1, len(parts)):
+            parent = ".".join(parts[:i])
+            if parent in known:
+                reachable.add(parent)
 
     # Tests also count as consumers: legacy but tested backend modules stay.
     test_consumed: set[str] = set()
@@ -186,6 +246,8 @@ def audit(root: Path = ROOT) -> dict[str, Any]:
     errors.extend(parse_errors)
     errors.extend(import_problems)
     errors.extend(duplicate_defs)
+    web = _audit_web(root)
+    errors.extend(web["errors"])
     if unreachable:
         errors.append("发现未接入任何入口/测试的死模块：" + ", ".join(unreachable))
     for item in large_files:
@@ -217,6 +279,7 @@ def audit(root: Path = ROOT) -> dict[str, Any]:
         "long_functions": long_functions,
         "warnings": warnings,
         "errors": errors,
+        "frontend": web,
         "top_files": [
             {"file": rel, "lines": count}
             for rel, count in sorted(line_counts.items(), key=lambda item: item[1], reverse=True)[:10]
@@ -233,6 +296,11 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(report, ensure_ascii=False))
         return 0 if report["ok"] else 1
     print(f"ClassMate 代码体检：{report['files']} 个 Python 文件，共 {report['lines']} 行，{report['modules']} 个模块")
+    frontend = report.get("frontend") or {}
+    print(
+        f"前端体检：{frontend.get('files', 0)} 个源码/样式文件，共 {frontend.get('lines', 0)} 行，"
+        f"越界 {len(frontend.get('errors') or [])} 项"
+    )
     print(f"入口可达模块：{report['reachable_modules']}；死模块：{len(report['unreachable'])}")
     print("最大文件：")
     for item in report["top_files"]:

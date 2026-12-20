@@ -9,9 +9,35 @@ from __future__ import annotations
 
 import ctypes
 import os
+import subprocess
 from typing import Any
 
 IS_WINDOWS = os.name == "nt"
+
+# CREATE_NO_WINDOW: a console child does not pop a console window.
+_CREATE_NO_WINDOW = 0x0800_0000
+# STARTF_USESHOWWINDOW + SW_HIDE: hide any window the child itself creates.
+_STARTF_USESHOWWINDOW = 0x0000_0001
+_SW_HIDE = 0
+
+
+def hidden_subprocess_kwargs(extra_flags: int = 0) -> dict[str, Any]:
+    """Return ``subprocess`` kwargs that keep a child process windowless.
+
+    On Windows this combines ``CREATE_NO_WINDOW`` with a hidden ``STARTUPINFO``
+    (``SW_HIDE``) so neither a console flash nor a child-owned window appears.
+    ``extra_flags`` are OR-ed into the creation flags (e.g.
+    ``CREATE_NEW_PROCESS_GROUP``). The caller still passes
+    ``capture_output=True``; input/output are not redirected by this helper.
+    Returns an empty dict off Windows.
+    """
+    if not IS_WINDOWS:
+        return {}
+    startupinfo = subprocess.STARTUPINFO()
+    startupinfo.dwFlags |= _STARTF_USESHOWWINDOW
+    startupinfo.wShowWindow = _SW_HIDE
+    creationflags = int(getattr(subprocess, "CREATE_NO_WINDOW", _CREATE_NO_WINDOW)) | int(extra_flags)
+    return {"creationflags": creationflags, "startupinfo": startupinfo}
 
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _PROCESS_QUERY_INFORMATION = 0x0400

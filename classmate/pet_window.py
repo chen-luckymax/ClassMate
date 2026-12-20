@@ -10,7 +10,7 @@ import random
 import time
 from dataclasses import replace
 
-from PySide6.QtCore import QPoint, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QPainter
 from PySide6.QtWidgets import QWidget
 
@@ -34,6 +34,7 @@ from .pet_card import AskCard, build_chat_html
 from .pet_controller import PetController
 from .pet_director import INITIAL_IDLE_DELAY, IdleDirector
 from .pet_effects import draw_effects
+from . import pet_motion
 from .pet_physics import (
     ThrowBody,
     is_settled,
@@ -43,6 +44,8 @@ from .pet_physics import (
 )
 from .pet_render import ASSET_DIR, SpriteBank, draw_character, load_sprite, shared_bank
 from .pet_sound import cue_for_action, play_sound
+from .pet_stage import stage_rect, window_size_for_sprite
+from .pet_tempo import IDLE_INTERVAL_MS, should_run_timer, timer_interval_ms
 
 
 def _audio_platform_ready() -> bool:
@@ -115,19 +118,25 @@ class PetWindow(QWidget):
         self.sound_enabled = True
         self._last_sound_at = -999.0
         self.setWindowTitle("课伴")
-        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        # NoDropShadowWindowHint removes the faint DWM edge Windows otherwise
+        # paints around a frameless translucent window.
+        self.setWindowFlags(
+            Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool | Qt.NoDropShadowWindowHint
+        )
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WA_NoSystemBackground, True)
         self.setMouseTracking(True)
         self.setCursor(Qt.OpenHandCursor)
-        self.setToolTip("点我问课伴 · 拖我换位置 · 右键选动作")
-        self.setFixedSize(self._size, self._size)
+        # No native QToolTip: its separate shadowed window popped over the
+        # artwork whenever the pointer hovered the pet.
+        window_px = window_size_for_sprite(self._size)
+        self.setFixedSize(window_px, window_px)
         self.bubble = SpeechBubble(self)
         self._timer = QTimer(self)
-        self._timer.setInterval(20)
+        self._timer.setInterval(IDLE_INTERVAL_MS)
         self._timer.timeout.connect(self._on_tick)
-        # Started in showEvent and stopped in hideEvent so a hidden pet does not
-        # burn 50 wakeups per second (or paint offscreen 50 times a second).
+        # Started/stopped by _sync_timer(): hidden or reduced-motion pets keep no
+        # timer at all; normal idle runs slower than active interaction.
         if controller is not None:
             controller.stateChanged.connect(self.set_state)
 
@@ -147,6 +156,14 @@ class PetWindow(QWidget):
         self._active_key = key
         self._active_start = now
         self._active_duration = spec.duration
+
+    def action_phase(self, now: float | None = None) -> str:
+        """Start / loop / end phase of the active phased action (A4)."""
+        if self._active_key is None:
+            return pet_motion.PHASE_LOOP
+        moment = time.monotonic() if now is None else float(now)
+        t = max(0.0, moment - self._active_start)
+        return pet_motion.phase_at(self._active_key, t, self._active_duration)
 
     def play_action(self, key: str, *, announce: bool = True, line: str | None = None) -> bool:
         if key not in ACTIONS or key in {"idle", "drag"}:
@@ -215,7 +232,29 @@ class PetWindow(QWidget):
                 self.moved.emit(self.pos())
         else:
             self._director.defer(time.monotonic(), INITIAL_IDLE_DELAY)
+        self._sync_timer(restart=not enabled)
         self.update()
+
+    def _desired_interval(self) -> int:
+        return timer_interval_ms(
+            reduced_motion=self.reduced_motion,
+            hover=self._hover,
+            # Sleep is a resting loop: keep it on the slow idle cadence.
+            reactive=self._reactive and self._state_action != "sleep",
+            active_action=self._active_key is not None,
+            dragging=self._drag_active,
+            throwing=self._throw is not None,
+        )
+
+    def _sync_timer(self, *, restart: bool = False) -> None:
+        if not should_run_timer(visible=self.isVisible(), reduced_motion=self.reduced_motion):
+            self._timer.stop()
+            return
+        interval = self._desired_interval()
+        if self._timer.interval() != interval:
+            self._timer.setInterval(interval)
+        if restart or not self._timer.isActive():
+            self._timer.start()
 
     def set_quiet(self, enabled: bool) -> None:
         """Quiet mode stops proactive idle actions and hides the bubble."""
@@ -246,7 +285,26 @@ class PetWindow(QWidget):
 
     def say(self, text: str, duration_ms: int = 2200) -> None:
         if self.bubble_enabled and str(text or "").strip() and self.isVisible():
-            self.bubble.show_for(text, self.frameGeometry(), duration_ms)
+            self.bubble.show_for(text, self.bubble_anchor(), duration_ms)
+
+    def _stage_rect(self) -> QRectF:
+        left, top, width, height = stage_rect(float(self.width()), float(self.height()))
+        return QRectF(left, top, width, height)
+
+    def bubble_anchor(self) -> QRect:
+        """Global rect of the visible character, not the transparent padding."""
+        stage = self._stage_rect()
+        # The artwork sits in the top ~2% of its 512 canvas; ignore that padding
+        # so the bubble tail stays close to the head.
+        top = stage.top() + stage.height() * 0.02
+        left_global = self.mapToGlobal(QPoint(int(stage.left()), int(top))).x()
+        top_global = self.mapToGlobal(QPoint(int(stage.left()), int(top))).y()
+        return QRect(
+            left_global,
+            top_global,
+            max(1, int(stage.width())),
+            max(1, int(stage.bottom() - top)),
+        )
 
     def active_action(self) -> str:
         if self._drag_active or self._throw is not None:
@@ -261,6 +319,12 @@ class PetWindow(QWidget):
         return self.active_action()
 
     def _on_tick(self) -> None:
+        if not should_run_timer(visible=self.isVisible(), reduced_motion=self.reduced_motion):
+            self._timer.stop()
+            return
+        interval = self._desired_interval()
+        if self._timer.interval() != interval:
+            self._timer.setInterval(interval)
         # critically-damped-ish easing toward the cursor for haptic hover tilt
         target_x = self._pointer_x if self._hover and not self._drag_active else 0.0
         target_y = self._pointer_y if self._hover and not self._drag_active else 0.0
@@ -360,10 +424,11 @@ class PetWindow(QWidget):
     def set_size(self, px: int) -> None:
         center = self.geometry().center()
         self._size = int(px)
-        self.setFixedSize(self._size, self._size)
-        self.move(center.x() - self._size // 2, center.y() - self._size // 2)
+        window_px = window_size_for_sprite(self._size)
+        self.setFixedSize(window_px, window_px)
+        self.move(center.x() - window_px // 2, center.y() - window_px // 2)
         if self.bubble.isVisible():
-            self.bubble.reposition(self.frameGeometry())
+            self.bubble.reposition(self.bubble_anchor())
         self.update()
         self.moved.emit(self.pos())
 
@@ -440,10 +505,14 @@ class PetWindow(QWidget):
                 self._fade_start = moment
             self._shown_pose = frame.pose
         if self._fade_from and self._fade_from != frame.pose:
-            dt = max(0.0, moment - self._fade_start)
-            if dt < POSE_FADE_SECONDS:
-                alpha = max(0.0, min(1.0, dt / POSE_FADE_SECONDS))
-                return replace(frame, prev_pose=self._fade_from, blend=alpha)
+            # Only blink shares the idle silhouette, so only that pair can
+            # cross-fade without one pose's raised arms/legs turning ghostly.
+            # Action keyframes cut cleanly instead.
+            if {self._fade_from, frame.pose} == {"idle", "idle_blink"}:
+                dt = max(0.0, moment - self._fade_start)
+                if dt < POSE_FADE_SECONDS:
+                    alpha = pet_motion.envelope(pet_motion.PHASE_START, dt, POSE_FADE_SECONDS)
+                    return replace(frame, prev_pose=self._fade_from, blend=alpha)
             self._fade_from = ""
         return frame
 
@@ -455,10 +524,14 @@ class PetWindow(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
         painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
-        w = float(self.width())
-        h = float(self.height())
+        stage = self._stage_rect()
+        painter.save()
+        painter.translate(stage.left(), stage.top())
+        w = float(stage.width())
+        h = float(stage.height())
         draw_character(painter, w, h, frame, self._bank)
         draw_effects(painter, w, h, key, t, duration)
+        painter.restore()
         painter.end()
 
     # -- interaction ----------------------------------------------------
@@ -599,18 +672,18 @@ class PetWindow(QWidget):
     def moveEvent(self, event) -> None:
         super().moveEvent(event)
         if self.bubble.isVisible():
-            self.bubble.reposition(self.frameGeometry())
+            self.bubble.reposition(self.bubble_anchor())
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         if self.bubble.isVisible():
-            self.bubble.reposition(self.frameGeometry())
+            self.bubble.reposition(self.bubble_anchor())
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        if not self._timer.isActive():
+        if should_run_timer(visible=self.isVisible(), reduced_motion=self.reduced_motion):
             self._director.defer(time.monotonic(), INITIAL_IDLE_DELAY)
-            self._timer.start()
+        self._sync_timer(restart=True)
         self.update()
 
     def hideEvent(self, event) -> None:

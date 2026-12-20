@@ -16,7 +16,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 from classmate import api as api_mod
-from classmate import desktop, pet_prefs, runner
+from classmate import desktop_runs, pet_prefs, runner
 from classmate.archive import Archive
 from classmate.docx_export import export_docx_for_note
 from classmate.exercises import extract_exercises
@@ -65,7 +65,7 @@ def _playhead(timeline: dict[str, Any]) -> float:
 def _live_playhead(run_id: str, timeline: dict[str, Any], t: float) -> float:
     """The player writes its real currentTime to the local bridge; prefer it."""
     try:
-        live = desktop.read_ui_t(settings(), run_id)
+        live = desktop_runs.read_ui_t(settings(), run_id)
     except Exception:
         live = {}
     if str(live.get("source")) == "player":

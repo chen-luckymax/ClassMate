@@ -47,8 +47,23 @@ class FocusTimer:
             return self.break_seconds
         raise ValueError(f"unknown focus kind: {kind!r}")
 
-    def start(self, kind: str = "focus", now: float | None = None) -> bool:
-        duration = self.duration_for(kind)
+    def start(
+        self,
+        kind: str = "focus",
+        now: float | None = None,
+        *,
+        duration_seconds: int | None = None,
+    ) -> bool:
+        """Start a countdown.
+
+        ``duration_seconds`` overrides the configured default for this single
+        session (e.g. a learner asking for 45 minutes); it is floored at one
+        second. ``None`` uses :meth:`duration_for`.
+        """
+        if duration_seconds is None:
+            duration = self.duration_for(kind)
+        else:
+            duration = max(1, int(duration_seconds))
         self.kind = kind
         self.duration = duration
         self.ends_at = _now(now) + duration

@@ -1,0 +1,1 @@
+"""API routers grouped by resource; app.py only assembles them."""

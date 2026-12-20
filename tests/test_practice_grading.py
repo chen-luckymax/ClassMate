@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -111,6 +112,40 @@ def test_successful_run_without_llm_is_uncertain_not_pass(archive):
     row = archive.recent_submissions()[0]
     assert row["passed"] == 0
     assert "模型" in result["feedback"]
+
+
+def test_deterministic_expected_output_match_skips_teacher(archive):
+    teacher = FakeTeacher('{"verdict":"correct"}')
+    profile = FakeProfile()
+    grader = PracticeGrader(
+        archive=archive,
+        profile=profile,
+        teacher=teacher,
+        executor=make_run("ok", stdout="42\n"),
+    )
+
+    result = grader.submit(code=CODE, question=QUESTION, expected_output="42")
+
+    assert result["verdict"] == "correct"
+    assert result["correct"] is True
+    assert teacher.calls == 0
+
+
+def test_deterministic_expected_output_mismatch_is_incorrect_without_teacher(archive):
+    teacher = FakeTeacher('{"verdict":"correct"}')
+    profile = FakeProfile()
+    grader = PracticeGrader(
+        archive=archive,
+        profile=profile,
+        teacher=teacher,
+        executor=make_run("ok", stdout="99\n"),
+    )
+
+    result = grader.submit(code=CODE, question=QUESTION, expected_output="42")
+
+    assert result["verdict"] == "incorrect"
+    assert result["correct"] is False
+    assert teacher.calls == 0
 
 
 def test_llm_correct_verdict_marks_passed_without_pitfall(archive):
@@ -266,6 +301,132 @@ def test_parse_judgement_accepts_fences_and_surrounding_text():
     assert parse_judgement("not json at all") is None
     assert parse_judgement("") is None
     assert parse_judgement(None) is None
+
+
+@pytest.mark.parametrize(
+    "status,stderr,expected_fragment",
+    [
+        ("error", "./main.go:2:1: declared and not used: x", "代码没有成功运行"),
+        ("timeout", "运行超过 30 秒", "运行超时"),
+        ("missing_go", "", "未找到 Go 工具链"),
+    ],
+)
+def test_deterministic_statuses_skip_llm(archive, status, stderr, expected_fragment):
+    teacher = FakeTeacher('{"verdict":"correct"}')
+    grader = PracticeGrader(
+        archive=archive,
+        profile=FakeProfile(),
+        teacher=teacher,
+        executor=make_run(status, stderr=stderr),
+    )
+
+    result = grader.submit(code=CODE, question=QUESTION)
+
+    assert teacher.calls == 0
+    assert expected_fragment in result["feedback"]
+    # A deterministic run must not invent a pass verdict.
+    assert result["verdict"] in {"incorrect", "uncertain"}
+
+
+def test_unsupported_language_skips_llm(archive):
+    teacher = FakeTeacher('{"verdict":"correct"}')
+    grader = PracticeGrader(archive=archive, profile=FakeProfile(), teacher=teacher)
+
+    result = grader.submit(code=CODE, question=QUESTION, language="python")
+
+    assert teacher.calls == 0
+    assert result["exec_status"] == "unsupported"
+    assert "人工判断" in result["feedback"]
+
+
+def test_progress_stages_for_llm_path(archive):
+    stages: list[str] = []
+    teacher = FakeTeacher('{"verdict":"correct","feedback":"改对了。","error_kind":"","cause":""}')
+    grader = PracticeGrader(
+        archive=archive,
+        profile=FakeProfile(),
+        teacher=teacher,
+        executor=make_run("ok", stdout="1\n"),
+    )
+
+    result = grader.submit(code=CODE, question=QUESTION, progress=stages.append)
+
+    assert stages == ["running", "grading"]
+    assert result["verdict"] == "correct"
+
+
+def test_progress_stages_for_deterministic_path(archive):
+    stages: list[str] = []
+    grader = PracticeGrader(
+        archive=archive,
+        profile=FakeProfile(),
+        executor=make_run("error", stderr="./main.go:2:1: declared and not used: x\n"),
+    )
+
+    result = grader.submit(code=CODE, question=QUESTION, progress=stages.append)
+
+    assert stages == ["running", "formatting"]
+    assert result["verdict"] == "incorrect"
+
+
+def test_progress_callback_exception_does_not_fail_grading(archive):
+    def bad(_stage: str) -> None:
+        raise RuntimeError("ui boom")
+
+    teacher = FakeTeacher('{"verdict":"correct","feedback":"改对了。"}')
+    grader = PracticeGrader(
+        archive=archive,
+        profile=FakeProfile(),
+        teacher=teacher,
+        executor=make_run("ok", stdout="1\n"),
+    )
+
+    result = grader.submit(code=CODE, question=QUESTION, progress=bad)
+
+    assert result["verdict"] == "correct"
+
+
+def test_service_submit_exercise_judges_once_with_capped_tokens(tmp_path, monkeypatch):
+    from classmate import llm as llm_module
+    from classmate.service import TaskService
+
+    settings = Settings(data_dir=tmp_path, llm_base_url="http://127.0.0.1:9", llm_api_key="k")
+    instances: list[object] = []
+
+    class FakeClient:
+        def __init__(self, _settings: Settings) -> None:
+            self.chat_calls = 0
+            self.kwargs: dict[str, Any] = {}
+            instances.append(self)
+
+        def available(self) -> bool:
+            return True
+
+        def chat(self, messages: list[dict[str, Any]], **kwargs: Any) -> str:
+            self.chat_calls += 1
+            self.kwargs = kwargs
+            return '{"verdict":"correct","feedback":"改对了。","error_kind":"","cause":""}'
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(llm_module, "OpenAICompatibleClient", FakeClient)
+
+    service = TaskService(settings)
+    stages: list[str] = []
+    result = service.submit_exercise(
+        {"code": CODE, "question": QUESTION, "language": "go", "run_id": "r1"},
+        progress=stages.append,
+    )
+
+    assert result["verdict"] == "correct"
+    assert len(instances) == 1
+    assert instances[0].chat_calls == 1
+    kwargs = instances[0].kwargs
+    assert kwargs["max_tokens"] <= 400
+    assert kwargs["timeout"] <= 30
+    assert kwargs["retries"] == 0
+    assert stages == ["running", "grading"]
 
 
 def test_empty_code_is_rejected():

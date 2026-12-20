@@ -92,6 +92,8 @@ class Settings:
     ffmpeg: str | list[str] = "ffmpeg"
     ytdlp: str | list[str] = "yt-dlp"
     whisper_model: str = "large-v3-turbo"
+    # Optional smaller model for short desktop voice questions; empty reuses whisper_model.
+    voice_model: str = ""
     whisper_beam_size: int = 1
     # "auto" lets Whisper detect the spoken language. Forcing zh on an English
     # lecture made Whisper translate the whole thing into Chinese, including a
@@ -106,6 +108,9 @@ class Settings:
     # machine where a long-lived child process is unacceptable.
     asr_worker_enabled: bool = True
     asr_worker_port: int = 8766
+    # While recording, decode a throttled partial slice for the card preview.
+    # Disable on a slow machine so the final transcription owns the decode.
+    voice_preview_enabled: bool = True
     # Local-only HTTP boundary used by the player bridge and the next frontend.
     api_host: str = "127.0.0.1"
     api_port: int = 8765
@@ -192,11 +197,13 @@ class Settings:
             ffmpeg=ffmpeg,
             ytdlp=_resolve_executable(os.environ.get("CLASSMATE_YTDLP"), "yt-dlp", "yt_dlp"),
             whisper_model=os.environ.get("CLASSMATE_WHISPER_MODEL", "large-v3-turbo"),
+            voice_model=os.environ.get("CLASSMATE_VOICE_MODEL", "").strip(),
             asr_language=os.environ.get("CLASSMATE_ASR_LANGUAGE", "auto"),
             asr_device=os.environ.get("CLASSMATE_ASR_DEVICE", "auto"),
             asr_compute_type=os.environ.get("CLASSMATE_ASR_COMPUTE_TYPE", "auto"),
             asr_worker_enabled=_bool(os.environ.get("CLASSMATE_ASR_WORKER"), True),
             asr_worker_port=_int(os.environ.get("CLASSMATE_ASR_WORKER_PORT"), 8766),
+            voice_preview_enabled=_bool(os.environ.get("CLASSMATE_VOICE_PREVIEW"), True),
             api_host=os.environ.get("CLASSMATE_API_HOST", "127.0.0.1").strip() or "127.0.0.1",
             api_port=_int(os.environ.get("CLASSMATE_API_PORT"), 8765),
             whisper_hotwords=os.environ.get(
@@ -270,6 +277,7 @@ class Settings:
             "vision_shared_with_text": self.vision_shared_with_text if self.vision_configured else False,
             "ocr_enabled": self.enable_ocr,
             "asr_language": self.asr_language,
+            "voice_model": self.voice_model or self.whisper_model,
             "note_scenario": self.note_scenario,
             "asr_device": self.asr_device,
             "asr_compute_type": self.asr_compute_type,

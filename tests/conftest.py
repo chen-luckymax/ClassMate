@@ -29,6 +29,18 @@ def _sanitize_proxy_env():
     yield
 
 
+@pytest.fixture(autouse=True)
+def _disable_asr_worker_spawn(monkeypatch):
+    """Tests never boot the persistent Whisper child; ASR paths fall back in-process.
+
+    Worker-side short-audio behaviour is covered by direct ``ASRWorker`` tests,
+    which do not go through ``ensure_worker``.
+    """
+    from classmate import asr_worker
+
+    monkeypatch.setattr(asr_worker, "ensure_worker", lambda settings: "")
+
+
 @pytest.fixture(scope="session")
 def _session_tk_root():
     tk = pytest.importorskip("tkinter")

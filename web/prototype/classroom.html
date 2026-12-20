@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ClassMate · 沉浸课堂（视觉样张）</title>
+  <link rel="stylesheet" href="prototype.css">
+</head>
+<body class="classroom-page" id="classroomPage">
+<div class="page" style="height:100%;display:flex;flex-direction:column;">
+  <header class="topbar classroom">
+    <div class="topbar-inner">
+      <a class="brand" href="today.html" aria-label="返回今日学习台">
+        <img class="brand-mark" src="../../assets/classmate.png" alt="">
+        <span class="brand-copy">
+          <span class="brand-name">ClassMate</span>
+          <span class="brand-sub">纸上课堂</span>
+        </span>
+      </a>
+      <div class="crumb" aria-label="当前位置">
+        <span>考研政治</span><span class="sep">/</span>
+        <span>马原强化班</span><span class="sep">/</span>
+        <span class="current">第 17 讲 · 联系与发展</span>
+      </div>
+      <div class="topbar-spacer"></div>
+      <div class="topbar-actions">
+        <button class="btn btn-ghost" id="focusToggle" style="height:34px;padding:0 12px;font-size:12.5px;" aria-pressed="false">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
+          专注模式
+        </button>
+        <button class="btn btn-ghost" id="companionToggle" style="height:34px;padding:0 12px;font-size:12.5px;" aria-pressed="true">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8.5 8.5 0 0 1-12.4 7.5L3 21l1.6-5.1A8.5 8.5 0 1 1 21 12Z"/></svg>
+          小页陪学
+        </button>
+        <a class="btn btn-quiet" href="today.html" style="height:34px;padding:0 10px;font-size:12.5px;">← 今日</a>
+      </div>
+    </div>
+  </header>
+
+  <div class="classroom-shell" id="classroomShell">
+    <aside class="study-rail" aria-label="视频与章节目录">
+      <div class="video-card">
+        <div class="video-stage">
+          <span class="video-label">CLASSMATE · 第 17 讲</span>
+          <button class="video-play" id="playBtn" aria-label="播放或暂停">
+            <svg id="playIcon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5-11-6.5Z"/></svg>
+          </button>
+          <span class="video-caption">00:24:18 / 00:42:10</span>
+        </div>
+        <div class="video-progress"><i id="videoBar"></i></div>
+      </div>
+
+      <div class="rail-section">
+        <div class="rail-head"><b>本章目录</b><span>8 节</span></div>
+        <ol class="toc-list" id="tocList">
+          <li><button class="toc-item"><span class="num">01</span><span class="name">哲学的基本问题</span><span class="dur">06:42</span></button></li>
+          <li><button class="toc-item"><span class="num">02</span><span class="name">物质的客观实在性</span><span class="dur">08:15</span></button></li>
+          <li><button class="toc-item"><span class="num">03</span><span class="name">意识的起源与作用</span><span class="dur">07:30</span></button></li>
+          <li><button class="toc-item current" aria-current="true"><span class="num">04</span><span class="name">联系与发展的基本环节</span><span class="dur">11:28</span></button></li>
+          <li><button class="toc-item"><span class="num">05</span><span class="name">对立统一规律</span><span class="dur">09:54</span></button></li>
+          <li><button class="toc-item"><span class="num">06</span><span class="name">质量互变规律</span><span class="dur">08:40</span></button></li>
+          <li><button class="toc-item"><span class="num">07</span><span class="name">否定之否定规律</span><span class="dur">07:50</span></button></li>
+          <li><button class="toc-item"><span class="num">08</span><span class="name">唯物辩证法的五对范畴</span><span class="dur">10:12</span></button></li>
+        </ol>
+      </div>
+    </aside>
+
+    <main class="paper" aria-label="笔记正文" id="paper">
+      <div class="paper-inner">
+        <div class="chapter-line">
+          <span class="eyebrow">第 17 讲 · 当前段落 24:18</span>
+        </div>
+        <h1>唯物辩证法：联系与发展的基本环节</h1>
+        <div class="lead-meta">
+          <span class="tag accent">高频考点</span>
+          <span class="tag">马原 · 第二章</span>
+          <span>预计听完 18 分钟</span>
+          <span>·</span>
+          <span>第 4 / 8 节</span>
+        </div>
+
+        <div class="summary-box">
+          <b>这一节在讲什么</b>
+          <p>这一节先把“世界是普遍联系和永恒发展”展开成三个层次：联系的特征、发展的实质，以及为什么说对立统一规律是辩证法的实质和核心。</p>
+        </div>
+
+        <h2 class="note-h2"><span class="no">01</span>联系：事物之间及内部各要素的相互影响、相互作用</h2>
+        <p>联系不是“看起来有关”，而是事物之间以及事物内部各要素之间<strong>相互依赖、相互制约、相互作用</strong>的关系。它有两个最常考的客观特征：</p>
+        <ul>
+          <li><strong>客观性</strong>：联系是事物本身所固有的，不以人的意志为转移。人可以改变联系的条件和形式，但不能随意消灭联系。</li>
+          <li><strong>普遍性</strong>：任何事物内部各要素相互联系，任何事物都与周围其他事物有条件地联系着，整个世界是相互联系的统一整体。</li>
+        </ul>
+
+        <div class="callout">
+          <span class="mark">!</span>
+          <div>
+            <b>易错点：普通联系 ≠ 任何两个事物之间都有直接联系</b>
+            <p>普遍联系是说联系普遍存在，不等于任意两个具体事物之间都能直接画等号；联系是具体的、有条件的，需要通过中间环节建立起来。</p>
+          </div>
+        </div>
+
+        <h2 class="note-h2"><span class="no">02</span>发展：前进上升的运动，实质是新事物的产生和旧事物的灭亡</h2>
+        <p>运动变化不一定都是发展。发展的方向是前进的、上升的，<strong>实质是新事物的产生和旧事物的灭亡</strong>。判断新旧事物的标准不是时间先后，也不是形式新奇，而是是否符合事物发展的规律、是否具有强大的生命力。</p>
+
+        <div class="callout" style="border-color:rgba(30,103,89,.24);background:#f3f8f5;">
+          <span class="mark" style="background:var(--green);">例</span>
+          <div>
+            <b style="color:var(--green);">用一个生活里的例子</b>
+            <p>一家自习室引入“预约座位 + 超时提醒”系统：座位、规则、学生行为三者互相牵制，任何一项变化都会影响另外两项——这就是“系统内部要素相互联系”的具体表现。</p>
+          </div>
+        </div>
+
+        <h2 class="note-h2"><span class="no">03</span>为什么说对立统一规律是辩证法的核心</h2>
+        <p>对立统一规律揭示了事物发展的<strong>源泉和动力</strong>：矛盾双方既统一又斗争，推动事物向前发展。联系与发展的其他环节，都可以围绕矛盾运动来理解。</p>
+
+        <section class="exercise-card" aria-label="随堂练习">
+          <div class="exercise-head">
+            <b>随堂一题 · 立刻检验刚才的考点</b>
+            <span>单选 · 1 / 2</span>
+          </div>
+          <p class="exercise-q">“任何两个事物之间都存在直接联系。”这一观点错在（ ）</p>
+          <div class="options" id="options">
+            <button class="option" data-correct="false"><span class="letter">A</span>否认了联系的客观性</button>
+            <button class="option" data-correct="false"><span class="letter">B</span>否认了联系的普遍性</button>
+            <button class="option" data-correct="true"><span class="letter">C</span>把普遍联系夸大为任意两个事物都有直接联系</button>
+            <button class="option" data-correct="false"><span class="letter">D</span>否认了联系的条件性</button>
+          </div>
+          <div class="exercise-foot">
+            <small id="quizHint">选一个你认为正确的答案，再提交。</small>
+            <button class="btn btn-primary" id="submitQuiz">提交作答</button>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <aside class="companion" aria-label="小页陪学">
+      <div class="companion-head">
+        <div class="pet-avatar"><img src="../../assets/pet/xiaoye_listen.png" alt="小页正在听你上课"></div>
+        <div class="companion-title">
+          <b>小页 · 陪你听这一节</b>
+          <small><i></i>正在听 · 这一讲讲“联系与发展”</small>
+        </div>
+        <button class="icon-btn" id="collapseCompanion" aria-label="收起陪学栏" title="收起">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m9 18 6-6-6-6"/></svg>
+        </button>
+      </div>
+
+      <div class="companion-body">
+        <div class="context-chip"><span>CONTEXT</span><span>第 17 讲 · 联系与发展的基本环节</span></div>
+
+        <div class="quick-actions">
+          <button class="quick-btn" data-ask="把“联系的条件性”用考研常考的说法再讲一遍">
+            <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z"/></svg>问这一段
+          </button>
+          <button class="quick-btn" data-toast="随堂一题已展示在笔记下方，先自己选再提交">
+            <svg viewBox="0 0 24 24"><path d="M4 19.5V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14"/><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M9 8h6"/></svg>做一题
+          </button>
+          <button class="quick-btn" data-ask="给我出一组 3 道“联系与发展”的小测题">
+            <svg viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>小测
+          </button>
+          <button class="quick-btn" data-ask="用三句话总结这一节最重要的考点">
+            <svg viewBox="0 0 24 24"><path d="M12 3l1.9 5.8H20l-4.7 3.4 1.8 5.8L12 14.6 6.9 18l1.8-5.8L4 8.8h6.1Z"/></svg>总结
+          </button>
+        </div>
+
+        <div class="chat-log" id="chatLog" aria-live="polite">
+          <div class="msg pet">
+            <small>小页 · 刚刚</small>
+            这一节的“易错点”讲到啦：普遍联系是<strong>普遍存在</strong>，但不是说随便两个事物都能直接扯上关系。要我举个例子吗？
+          </div>
+          <div class="msg user">
+            <small>你 · 24:20</small>
+            那“联系的条件性”和“客观性”怎么区分？
+          </div>
+          <div class="msg pet">
+            <small>小页 · 正在想</small>
+            <b>客观性</b>回答“是不是事物本身固有的”；<b>条件性</b>回答“具体联系要靠什么条件才能成立”。考试里常拿“任意两个事物都有联系”来混淆，错在把普遍联系绝对化了。
+          </div>
+        </div>
+      </div>
+
+      <div class="companion-input">
+        <form class="input-row" id="askForm">
+          <input id="askInput" placeholder="问问小页这一段…" autocomplete="off" aria-label="向小页提问">
+          <button class="send-btn" type="submit" aria-label="发送">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+          </button>
+        </form>
+        <div class="companion-hint"><span>回答会带上当前章节上下文</span><span>Enter 发送</span></div>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="prototype.js"></script>
+</body>
+</html>
