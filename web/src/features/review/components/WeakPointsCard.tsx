@@ -1,5 +1,6 @@
 import { RefreshCw } from "lucide-react";
 import { EVIDENCE_LABEL, masteryLabel } from "../weakPointsModel";
+import { isMeaningfulConcept } from "../reviewFormat";
 import { WeakSourceLink } from "./WeakSourceLink";
 
 interface WeakConcept {
@@ -27,8 +28,8 @@ interface WeakPointsCardProps {
 }
 
 export function WeakPointsCard({ weak, issues, onOpenSource, onPracticeConcept }: WeakPointsCardProps) {
-  const concepts = weak ?? [];
-  const misconceptions = issues ?? [];
+  const concepts = (weak ?? []).filter((concept) => isMeaningfulConcept(concept.name));
+  const misconceptions = (issues ?? []).filter((issue) => isMeaningfulConcept(issue.concept));
   const empty = concepts.length === 0 && misconceptions.length === 0;
 
   return (

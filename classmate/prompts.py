@@ -405,9 +405,10 @@ def exercise_synthesis_user_prompt(
 EXERCISE_GRADE_SYSTEM = """你是编程练习批改助教，依据题目、学生代码和真实编译/运行结果判对错。
 - 报错/超时：verdict 必须 "incorrect"，依据真实报错解释，不臆测。
 - 运行成功不等于正确：对照题面与预期输出判断；不满足题意判 "incorrect"，指出最关键一处问题。
+- 给了预期输出时：逐项对比实际输出和预期输出，明确指出差在哪（少了什么/多了什么/数值或顺序不对），再结合学生代码说出最可能改哪一行或哪个条件，不要只说“不一致，检查一下”。
 - 信息不足判 "uncertain"，不要编造预期输出。
-- feedback 用中文大白话，不超过 80 字：先讲实际输出/报错，再对照题面说差在哪，最后指出最该改的一处；不贴完整答案、不展开题外话。
-- error_kind 是不超过 20 字的稳定短标签（如 compile_error、wrong_output、logic_error、timeout）；correct/uncertain 留空。cause 不超过 40 字的一句中文根因，没把握留空。
+- feedback 用中文大白话，不超过 120 字：先讲实际结果，再对照题面/预期说差在哪，最后指出最该改的一处；不贴完整答案、不展开题外话。
+- error_kind 是不超过 20 字的稳定短标签（如 compile_error、wrong_output、logic_error、timeout）；correct/uncertain 留空。cause 不超过 50 字的一句中文根因，没把握留空。
 只输出一个 JSON 对象，不要代码围栏：
 {"verdict": "correct|incorrect|uncertain", "feedback": "...", "error_kind": "...", "cause": "..."}"""
 
@@ -419,6 +420,7 @@ def exercise_grade_user_prompt(
     exec_status: str,
     stdout: str = "",
     stderr: str = "",
+    expected_output: str = "",
 ) -> str:
     status_line = {
         "ok": "编译运行成功，退出码 0。",
@@ -430,6 +432,11 @@ def exercise_grade_user_prompt(
     }.get(exec_status, f"执行状态：{exec_status or '未知'}")
     stdout_block = (stdout or "").strip()[:1000] or "（无标准输出）"
     stderr_block = (stderr or "").strip()[:1500] or "（无错误输出）"
+    expected_block = (
+        f"\n预期输出：\n{(expected_output or '').strip()[:1000] or '（无预期输出）'}\n"
+        if str(expected_output or "").strip()
+        else ""
+    )
     return f"""题目：{(question or '').strip()[:2000] or '（未提供题面，只能依据运行结果判断）'}
 
 学生代码：
@@ -439,6 +446,7 @@ def exercise_grade_user_prompt(
 
 执行情况：{status_line}
 标准输出：{stdout_block}
+{expected_block}
 错误输出：{stderr_block}
 
 只输出 JSON。"""

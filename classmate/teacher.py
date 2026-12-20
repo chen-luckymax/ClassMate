@@ -23,7 +23,7 @@ from .utils import apply_term_fixes, format_timestamp, short_course_title
 # once falls back to the deterministic execution signal instead of doubling
 # latency. The JSON carries a short feedback (≤80 字), a short error_kind and a
 # ≤40 字 cause, so 200 tokens leaves headroom without truncating the object.
-GRADE_MAX_TOKENS_CAP = 200
+GRADE_MAX_TOKENS_CAP = 260
 GRADE_TIMEOUT = 30.0
 
 
@@ -253,6 +253,7 @@ class Teacher:
         exec_status: str,
         stdout: str = "",
         stderr: str = "",
+        expected_output: str = "",
     ) -> str:
         """Return the raw grading JSON for one submission.
 
@@ -267,6 +268,7 @@ class Teacher:
             exec_status=exec_status,
             stdout=stdout,
             stderr=stderr,
+            expected_output=expected_output,
         )
         max_tokens = min(GRADE_MAX_TOKENS_CAP, int(self.settings.teacher_max_tokens))
         return self._chat(

@@ -84,3 +84,95 @@ export function weekdayLabel(date: string): string {
 export function cleanAnswer(text: string): string {
   return text.replace(/\r\n/g, "\n").trim();
 }
+
+const GENERIC_CONCEPTS = new Set([
+  "",
+  "小测",
+  "小测题",
+  "小测题目",
+  "本节练习",
+  "练习",
+  "练习题",
+  "错题练习",
+  "课堂练习",
+  "课后练习",
+  "综合练习",
+  "动手练习",
+  "上手练习",
+  "试一试",
+  "改了会怎样",
+  "为什么这样",
+  "怎么写",
+  "什么时候用",
+  "会踩的坑",
+  "易错",
+  "易错点",
+  "注意",
+  "记住",
+  "运行结果",
+  "改后运行结果",
+  "改后输出",
+  "输出",
+  "图",
+  "笔记正文",
+  "笔记要点",
+  "核心概念",
+  "未分类",
+  "依据课程",
+  "示例",
+  "代码示例",
+  "改这里",
+  "这一行",
+]);
+
+/** Whether a concept chip is a real knowledge point rather than quiz/section chrome. */
+export function isMeaningfulConcept(value: string | null | undefined): boolean {
+  const text = String(value ?? "").trim();
+  if (!text || text.length > 24) return false;
+  if (GENERIC_CONCEPTS.has(text)) return false;
+  if (/^第\s*\d+\s*(?:段|节|章|步|题|部分)/.test(text)) return false;
+  if (/^(?:练习|小测|本节)\s*\d+$/.test(text)) return false;
+  return true;
+}
+
+export function meaningfulConcepts(values: Array<string | null | undefined>): string[] {
+  return Array.from(
+    new Set(values.map((value) => String(value ?? "").trim()).filter((value) => isMeaningfulConcept(value))),
+  );
+}
+
+interface EpisodeLabelFields {
+  title?: string;
+  display_title?: string;
+  run_id?: string;
+}
+
+/**
+ * Quiz scope label: just the episode number + its own topic, e.g.
+ * "第17集 · 结构体tag". Course names are long and repeated on every episode;
+ * including them produced four identical truncated rows.
+ */
+export function episodeOptionLabel(courseTitle: string, episode: EpisodeLabelFields): string {
+  const course = String(courseTitle || "").trim();
+  const rawTitle = String(episode.title || "").trim();
+  let base = String(episode.display_title || "").trim() || rawTitle;
+  if (course && base.startsWith(course)) base = base.slice(course.length).trim();
+  if (course && base.startsWith(course)) base = base.slice(course.length).trim();
+
+  let number = "";
+  const fromDisplay = base.match(/^(\d{1,3})\s*[.、．]\s*/);
+  if (fromDisplay) {
+    number = fromDisplay[1];
+    base = base.slice(fromDisplay[0].length).trim();
+  }
+  const fromTitle =
+    rawTitle.match(/(?:^|\s)p\s*(\d{1,3})(?=\b|\s)/i) ||
+    rawTitle.match(/第\s*(\d{1,3})\s*[集节讲]/) ||
+    base.match(/[（(]?\s*p\s*(\d{1,3})\s*[)）]?/i);
+  if (!number && fromTitle) number = fromTitle[1];
+  base = base.replace(/(?:^|\s)p\s*\d{1,3}\b\s*/i, "").trim();
+  base = base.replace(/^第\s*\d{1,3}\s*[集节讲]\s*[·.\-—:]?\s*/, "").trim();
+  base = base.replace(/^[·.\-—:]\s*/, "").trim();
+  const topic = base || String(episode.display_title || "").trim() || rawTitle || String(episode.run_id || "");
+  return number ? `第${number}集 · ${topic}` : topic;
+}

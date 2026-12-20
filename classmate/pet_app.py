@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QApplication, QInputDialog, QMenu, QSystemTrayIcon
 from . import desktop_theme
 from .config import Settings
 from .desktop_hotkey import HotkeyListener
-from .desktop_runs import desktop_command_path, read_desktop_state
+from .desktop_runs import capture_foreground, desktop_command_path, read_desktop_state
 from .pet_card import CARD_SIZES, clamp_card_position
 from .pet_animations import ACTIONS, MENU_GROUPS
 from .pet_controller import PetController
@@ -109,6 +109,9 @@ class PetApp:
         self._screen_overlay = None
         self._status_before_pick = ""
         self._card_before_pick = False
+        self._card_dismiss_timer = QTimer(self.app)
+        self._card_dismiss_timer.setInterval(250)
+        self._card_dismiss_timer.timeout.connect(self._dismiss_if_foreground_left)
         self.controller.geometry_provider = self._pet_geometry
         self.controller.card_geometry_provider = self._card_geometry
         self.controller.own_hwnds.update(
@@ -454,7 +457,18 @@ class PetApp:
         self.card.show()
         self.card.raise_()
         self.card.activateWindow()
+        self._card_dismiss_timer.start()
+        # When show_card follows a closed full-screen picker on Windows,
+        # activateWindow() can be ignored in the same event tick; retry once
+        # the event loop settles so outside clicks reach the new window.
+        QTimer.singleShot(0, self._reactivate_card_if_visible)
         self.controller.set_ask_open(True)
+
+    def _reactivate_card_if_visible(self) -> None:
+        if self._closed or not self.card.isVisible() or self._screen_overlay is not None:
+            return
+        self.card.raise_()
+        self.card.activateWindow()
 
     def show_practice(self) -> None:
         """Open the ask card directly on the practice tab."""
@@ -467,8 +481,39 @@ class PetApp:
         self.card.switch_tab("quiz")
 
     def hide_card(self) -> None:
+        self._card_dismiss_timer.stop()
         self.card.hide()
         self.controller.set_ask_open(False)
+
+    def _dismiss_if_foreground_left(self) -> None:
+        """Belt-and-braces dismissal when WindowDeactivate was never delivered.
+
+        After a full-screen picker closes the card may become visible without
+        owning the foreground; clicking another app/desktop then never emits
+        QEvent.WindowDeactivate for it. Poll the real OS foreground window and
+        fold the card whenever focus is on a non-ClassMate window.
+        """
+        if QGuiApplication.platformName() != "windows":
+            return
+        if self._closed or not self.card.isVisible():
+            return
+        overlay = self._screen_overlay
+        if overlay is not None and overlay.isVisible():
+            return
+        if QApplication.activePopupWidget() is not None or QApplication.activeModalWidget() is not None:
+            return
+        if self.card.isActiveWindow() or self.pet.isActiveWindow():
+            return
+        cursor = QCursor.pos()
+        if self.card.frameGeometry().contains(cursor) or self.pet.frameGeometry().contains(cursor):
+            return
+        try:
+            snap = capture_foreground(read_url=False) or {}
+        except Exception:
+            return
+        if self.controller._is_own(snap):
+            return
+        self.hide_card()
 
     def toggle_card(self) -> None:
         if self.card.isVisible():
@@ -572,6 +617,13 @@ class PetApp:
         if path is None:
             self.controller.finish_focus_ocr("", save_error, token=token)
             return
+        if token != getattr(self.controller, "_focus_generation", token):
+            # A cancel / re-pick superseded this selection; never send a stale crop.
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return
         if pick_kind == "text":
             # "划字读取文字": drag-select a text region, OCR only this mode.
             # Do NOT show a screenshot thumbnail here: text mode returns an
@@ -585,9 +637,18 @@ class PetApp:
                 daemon=True,
             ).start()
             return
-        # "框选屏幕提问": never OCR. Send the original PNG straight to the
-        # vision model and drop the pending panel immediately so the image
-        # never blocks the conversation or the input box.
+        # "框选屏幕提问": never OCR. Attach the crop as an image-only focus
+        # first (ask_image_default requires that state), then send it straight
+        # to the vision model and drop the pending panel immediately so the
+        # image never blocks the conversation or the input box.
+        attached = self.controller.present_focus_image(str(path), token=token)
+        if not attached:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            self.show_card()
+            return
         started = self.controller.ask_image_default(str(path))
         if not started:
             try:
@@ -661,11 +722,12 @@ class PetApp:
         if verdict not in {"correct", "incorrect"}:
             return
         concept = (
-            self._clean_concept_name(quiz.get("title"))
+            self._clean_concept_name(quiz.get("concept"))
+            or self._clean_concept_name(quiz.get("title"))
             or self._clean_concept_name(quiz.get("answer_text"))
-            or self._clean_concept_name(quiz.get("source_anchor"))
-            or "本节练习"
         )
+        if not concept:
+            return
         try:
             from .core import Database
             from .core.migrations import LATEST_VERSION

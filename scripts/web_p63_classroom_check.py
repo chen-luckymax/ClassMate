@@ -563,6 +563,10 @@ def _check_focus_flow(report: dict[str, Any], failures: list[str]) -> None:
     shot = report["screenshot"] or {}
     if not shot.get("reached_frame"):
         failures.append(f"服务端截屏未进入框选阶段：stage={shot.get('stage')}")
+    if not shot.get("full_viewport"):
+        failures.append("截图没有铺满整个视口（仍缩在小窗里）")
+    if not shot.get("no_old_modal"):
+        failures.append("旧的截图预览小窗 DOM 仍存在")
     if int(shot.get("gdm_calls", 0)) != 0:
         failures.append(f"截图流程调用了 getDisplayMedia {shot.get('gdm_calls')} 次")
     if not shot.get("selection_required"):
@@ -639,6 +643,7 @@ def main() -> int:
         "excerpt_list": evidence.get("excerpt_list"),
         "excerpt_list_after_delete": evidence.get("excerpt_list_after_delete"),
         "screenshot": evidence.get("screenshot"),
+        "screenshot_rect": evidence.get("screenshot_rect"),
         "coexist_items": evidence.get("coexist_items"),
         "capture_confirmed": evidence.get("capture_confirmed"),
         "merged_body": evidence.get("merged_body"),

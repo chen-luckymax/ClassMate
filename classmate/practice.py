@@ -145,9 +145,9 @@ def parse_judgement(raw: str | None) -> dict[str, str] | None:
 
     return {
         "verdict": verdict,
-        "feedback": clean("feedback", 80),
+        "feedback": clean("feedback", 120),
         "error_kind": clean("error_kind", 20),
-        "cause": clean("cause", 40),
+        "cause": clean("cause", 60),
     }
 
 
@@ -215,34 +215,54 @@ class PracticeGrader:
         fallback = self._fallback(exec_status, stderr, reason)
         verdict, feedback, error_kind, cause = fallback
 
-        # Deterministic basis: when the exercise carries an expected output, a
-        # runnable submission is judged directly against stdout; the model is
-        # not consulted. Blocked/error/timeout/missing_go/unsupported answers
-        # are deterministic facts the model cannot improve, so a call there is
-        # pure latency and cost.
+        # Deterministic basis: an exact expected-output match skips the model
+        # (fast and objective). A mismatch is still an objective "incorrect",
+        # but when a teacher is available we ask it for a targeted explanation
+        # (what differs and which line to fix) instead of returning a generic
+        # "输出不一致" sentence.
         deterministic: tuple[str, str, str, str] | None = None
+        mismatch = False
         if exec_status == "ok" and expected_output is not None:
             if self._normalize_stdout(stdout) == self._normalize_stdout(expected_output):
-                deterministic = ("correct", "输出与预期一致。", "", "")
+                shown_out = self._brief_output(stdout)
+                deterministic = ("correct", f"运行输出和预期一致：{shown_out}。", "", "")
             else:
-                deterministic = ("incorrect", "输出与预期不一致，对照题面检查。", "wrong_output", "")
+                mismatch = True
+                deterministic = (
+                    "incorrect",
+                    self._mismatch_feedback(stdout, expected_output),
+                    "wrong_output",
+                    "",
+                )
+        # A deterministic "uncertain" can still be upgraded by the model; an
+        # objective mismatch keeps verdict=incorrect but may use its feedback.
 
         t1 = time.monotonic()
-        will_judge = deterministic is None and exec_status == "ok" and use_llm and self.teacher is not None
+        will_judge = (deterministic is None or mismatch) and exec_status == "ok" and use_llm and self.teacher is not None
         judgement = None
-        if deterministic is not None:
+        if deterministic is not None and not mismatch:
             verdict, feedback, error_kind, cause = deterministic
         elif will_judge:
             self._notify(progress, "grading")
             judgement = self._cached_judge(question, code, stdout, stderr, expected_output, warnings)
         else:
+            if deterministic is not None:
+                verdict, feedback, error_kind, cause = deterministic
             self._notify(progress, "formatting")
         timings["judge"] = round(time.monotonic() - t1, 3)
         if judgement is not None:
-            verdict = judgement["verdict"] or verdict
-            feedback = judgement["feedback"] or feedback
-            error_kind = judgement["error_kind"] or error_kind
-            cause = judgement["cause"] or cause
+            if mismatch:
+                # Expected-output mismatch is a hard fact: never let the model
+                # turn it into a pass, only borrow its explanation.
+                verdict = "incorrect"
+                feedback = judgement["feedback"] or feedback
+                error_kind = "wrong_output"
+                cause = judgement["cause"] or cause
+            else:
+                verdict = judgement["verdict"] or verdict
+                feedback = judgement["feedback"] or feedback
+                error_kind = judgement["error_kind"] or error_kind
+                cause = judgement["cause"] or cause
 
         # A real compile/run failure is a hard fact no model verdict can upgrade.
         if exec_status in {"error", "timeout"}:
@@ -304,6 +324,19 @@ class PracticeGrader:
         return "\n".join(line for line in lines if line)
 
     @staticmethod
+    def _brief_output(text: str, limit: int = 60) -> str:
+        one_line = " ".join(str(text or "").split())
+        if not one_line:
+            return "（无输出）"
+        return one_line if len(one_line) <= limit else one_line[:limit] + "…"
+
+    @classmethod
+    def _mismatch_feedback(cls, stdout: str, expected_output: str) -> str:
+        actual = cls._brief_output(stdout)
+        expected = cls._brief_output(expected_output)
+        return f"实际输出是「{actual}」，预期是「{expected}」；对照题面检查打印内容、计算逻辑或循环边界。"
+
+    @staticmethod
     def _notify(progress: Callable[[str], None] | None, stage: str) -> None:
         """Report a grading stage; a misbehaving UI callback must not fail grading."""
         if progress is None:
@@ -348,7 +381,7 @@ class PracticeGrader:
             if owner:
                 judgement: dict[str, str] | None = None
                 try:
-                    judgement = self._judge(question, code, "ok", stdout, stderr, warnings)
+                    judgement = self._judge(question, code, "ok", stdout, stderr, warnings, expected_output)
                 finally:
                     judge_cache.release_judge(key, judgement)
                 return judgement
@@ -371,6 +404,7 @@ class PracticeGrader:
         stdout: str,
         stderr: str,
         warnings: list[str],
+        expected_output: str | None = None,
     ) -> dict[str, str] | None:
         try:
             raw = self.teacher.grade_exercise(
@@ -379,6 +413,7 @@ class PracticeGrader:
                 exec_status=exec_status,
                 stdout=stdout,
                 stderr=stderr,
+                expected_output=str(expected_output or ""),
             )
         except Exception as exc:
             warnings.append(f"judge_failed:{type(exc).__name__}")

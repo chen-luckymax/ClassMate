@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { BankReviewItem } from "../reviewTypes";
-import { isDue, isMastered, sourceTitle } from "../reviewFormat";
+import { isDue, isMastered, meaningfulConcepts, sourceTitle } from "../reviewFormat";
 import { BankRow } from "./BankRow";
 import { BankFilterRow } from "./BankFilterRow";
 
@@ -53,7 +53,7 @@ export function BankCard({
 
   const courses = useMemo(() => Array.from(new Set(items.map(sourceTitle).filter(Boolean))), [items]);
   const concepts = useMemo(
-    () => Array.from(new Set(items.map((i) => i.concept?.trim()).filter(Boolean) as string[])),
+    () => meaningfulConcepts(items.map((i) => i.concept)),
     [items],
   );
 

@@ -10,6 +10,7 @@ from ..core import Database, NotFoundError, ValidationError, now_iso
 from ..desktop_runs import load_runs
 from ..library import get_note
 from ..structured_quiz import build_note_questions, grade_structured
+from ..learner.concepts import clean_concept_name
 
 QUIZ_LIMIT = 5
 
@@ -92,12 +93,15 @@ def grade_quiz(
         try:
             with db.transaction() as conn:
                 item_key = f"quiz:{question.key}"
+                concept = clean_concept_name(question.title) or clean_concept_name(
+                    str(result.get("answer_text") or "")
+                )
                 bank.upsert_quiz_item(
                     conn,
                     item_key=item_key,
                     question=question.prompt,
                     answer=str(result.get("answer_text") or ""),
-                    concept=question.title,
+                    concept=concept,
                     source_ref=run_id,
                     source_title=str(note.get("title") or ""),
                     now_text=now_iso(),

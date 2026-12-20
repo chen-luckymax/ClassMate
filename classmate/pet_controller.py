@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import logging
 import os
+import secrets
+import shutil
 import threading
 import time
 from datetime import datetime
@@ -30,6 +32,7 @@ from .desktop_runs import (
     write_desktop_state,
 )
 from .pet_auto_focus import AutoFocusTracker
+from .pet_chat_html import persist_chat_image
 from .pet_focus import FocusTimer
 from .pet_focus_mixin import PetFocusMixin
 from .pet_prefs import auto_focus_enabled
@@ -844,7 +847,12 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
             self._release_pending_preview()
             self.pending_focus = None
             self.focusUiChanged.emit()
-        self._append_chat(run["run_id"], {"role": "user", "content": shown, "t": t})
+        user_message: dict[str, Any] = {"role": "user", "content": shown, "t": t}
+        if image_paths:
+            chat_image = persist_chat_image(self.settings.data_dir, str(run["run_id"] or ""), image_paths[0])
+            if chat_image:
+                user_message["image"] = chat_image
+        self._append_chat(run["run_id"], user_message)
         self.last_feedback = None
         self.feedback_recorded = ""
         self.busy = True

@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { BookOpen, Play } from "lucide-react";
 import type { Course } from "../../../shared/api/client";
 import { SelectMenu } from "../../../shared/components/SelectMenu";
-import { shortDate } from "../reviewFormat";
+import { episodeOptionLabel, shortDate } from "../reviewFormat";
 import { readLastQuizResult } from "../quizRunnerModel";
 
 interface QuizEntryCardProps {
@@ -21,7 +21,7 @@ export function QuizEntryCard({ courses, onStart }: QuizEntryCardProps) {
     const flat = courses.flatMap((course) =>
       (course.episodes ?? [])
         .filter((episode) => episode.has_note)
-        .map((episode) => ({ value: episode.run_id, label: `${course.title} · ${episode.title}` })),
+        .map((episode) => ({ value: episode.run_id, label: episodeOptionLabel(course.title, episode) })),
     );
     return flat.filter(
       (item, index) => flat.findIndex((other) => other.value === item.value) === index,

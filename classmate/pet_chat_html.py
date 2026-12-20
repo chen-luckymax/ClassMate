@@ -9,8 +9,41 @@ from __future__ import annotations
 
 import html
 import re
+import secrets
+import shutil
+import time
+
+from pathlib import Path
 
 from .utils import format_timestamp, parse_timestamp
+
+
+def persist_chat_image(data_dir: str | Path, run_id: str, source: str) -> str:
+    """Copy a sent screenshot into a small chat thumbnail that outlives the temp crop."""
+    try:
+        src = Path(str(source or ""))
+        if not src.is_file():
+            return ""
+        safe_run = "".join(ch for ch in str(run_id or "") if ch.isalnum() or ch in "-_")[:64] or "chat"
+        folder = Path(data_dir) / "chat_images" / safe_run
+        folder.mkdir(parents=True, exist_ok=True)
+        stem = f"shot_{int(time.time() * 1000)}_{secrets.token_hex(4)}"
+        dst = folder / f"{stem}.png"
+        try:
+            from PIL import Image
+
+            with Image.open(src) as image:
+                image.thumbnail((640, 480))
+                if image.mode not in ("RGB", "RGBA"):
+                    image = image.convert("RGBA")
+                image.save(dst, format="PNG")
+        except Exception:
+            suffix = src.suffix.lower() if src.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"} else ".png"
+            dst = folder / f"{stem}{suffix}"
+            shutil.copyfile(src, dst)
+        return str(dst)
+    except Exception:
+        return ""
 
 
 def render_answer_html(text: str) -> str:
@@ -61,10 +94,22 @@ def build_chat_html(controller) -> str:
             parts.append(
                 f'<p style="margin:5px 0 2px 0; color:#B06C52; font-size:11px;">{label}</p>'
             )
+            image_html = ""
+            image_path = str(message.get("image") or "").strip()
+            if image_path:
+                try:
+                    if Path(image_path).is_file():
+                        uri = Path(image_path).resolve().as_uri()
+                        image_html = (
+                            f'<p style="margin:0 0 4px 0;"><img src="{html.escape(uri, quote=True)}" '
+                            'width="190"></p>'
+                        )
+                except Exception:
+                    image_html = ""
             parts.append(
                 '<table width="100%" cellpadding="5" cellspacing="0"><tr>'
                 f'<td bgcolor="#FCE7DC"><p style="margin:0; line-height:1.45;">'
-                f"{html.escape(content).replace(chr(10), '<br>')}</p></td></tr></table>"
+                f"{image_html}{html.escape(content).replace(chr(10), '<br>')}</p></td></tr></table>"
             )
         else:
             error = bool(message.get("error"))

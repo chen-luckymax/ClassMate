@@ -15,6 +15,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from .learner.concepts import clean_concept_name
+
 _CODE_TOKEN = re.compile(r"`([^`\n]{1,28})`")
 _HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 _TIMESTAMP = re.compile(r"\b(\d{1,2}:\d{2}(?::\d{2})?)\b")
@@ -24,6 +26,8 @@ _STRIP_MD = re.compile(r"[*_>]+")
 _CLUE_PREFIXES = ("为什么这样", "改了会怎样", "什么时候用", "怎么写", "会踩的坑", "易错", "注意", "记住")
 _SKIP_PREFIXES = ("运行结果", "改后运行结果", "改后输出", "输出", "图", "练习", "试一试", "改这里")
 _EXERCISE_TITLES = ("练习", "试一试", "上手练习", "动手练习", "课后练习", "综合练习")
+_HEADING_TS_RE = re.compile(r"\s*\[?\b\d{1,2}:\d{2}(?::\d{2})?\]?\s*$")
+_HEADING_NUM_RE = re.compile(r"^\s*(?:\d+(?:\.\d+)*[、.．]\s*|第\s*\d+\s*[节章集讲]\s*)")
 
 
 @dataclass(frozen=True)
@@ -72,6 +76,14 @@ def _valid_token(token: str) -> bool:
         return False
     # Must look like code or a quoted code value, not stray Chinese prose.
     return bool(re.search(r"[A-Za-z0-9]", token))
+
+
+def _concept_from_heading(heading: str) -> str:
+    """Use the section topic as the quiz concept, never '小测'/'改了会怎样'."""
+    text = _HEADING_TS_RE.sub("", str(heading or "").strip())
+    text = _HEADING_NUM_RE.sub("", text)
+    text = re.sub(r"\s+", " ", text).strip(" -·|：:")
+    return clean_concept_name(text, limit=24)
 
 
 def _source_anchor(heading: str, heading_ts: str, line: str, paragraph: int) -> str:
@@ -160,10 +172,14 @@ def _question_from_sentence(
     distractors = others[:3]
     explanation = text
     anchor = _source_anchor(heading, heading_ts, text, paragraph)
-    title = "小测"
+    title = _concept_from_heading(heading)
     label_match = re.match(r"^([^：:]{2,8})[：:]", text)
-    if label_match:
-        title = label_match.group(1).strip()
+    if not title and label_match:
+        title = clean_concept_name(label_match.group(1).strip(), limit=24)
+    if not title:
+        title = clean_concept_name(answer, limit=24)
+    if not title:
+        title = "笔记要点"
     if len(distractors) < 3:
         options = (answer, *distractors)
         return StructuredQuestion(

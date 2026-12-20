@@ -8,6 +8,7 @@ import { QuizPaper } from "../components/quiz/QuizPaper";
 import { QuizAnswerSheet } from "../components/quiz/QuizAnswerSheet";
 import { QuizSummaryCard } from "../components/quiz/QuizSummaryCard";
 import { QuizReviewCard } from "../components/quiz/QuizReviewCard";
+import { episodeOptionLabel } from "../reviewFormat";
 
 interface QuizPageProps {
   courses: Course[];
@@ -29,7 +30,7 @@ export function QuizPage({ courses, initialScope = "", onBack, onOpenSource }: Q
     const flat = courses.flatMap((course) =>
       (course.episodes ?? [])
         .filter((episode) => episode.has_note)
-        .map((episode) => ({ value: episode.run_id, label: `${course.title} · ${episode.title}` })),
+        .map((episode) => ({ value: episode.run_id, label: episodeOptionLabel(course.title, episode) })),
     );
     return flat.filter(
       (item, index) => flat.findIndex((other) => other.value === item.value) === index,

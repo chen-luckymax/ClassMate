@@ -91,11 +91,84 @@ def test_ask_image_default_and_followup_send_original_image(qapp, tmp_path, monk
     # Screenshot questions are one-shot: after sending, the pending preview is
     # cleared so it never blocks the chat/input area.
     assert controller.pending_focus is None
+    # The user bubble keeps a durable thumbnail even after the temp crop is cleaned.
+    user_messages = [m for m in controller.current_chat() if m.get("role") == "user"]
+    assert user_messages
+    thumb = str(user_messages[-1].get("image") or "")
+    assert thumb and Path(thumb).is_file()
+    assert "chat_images" in thumb
+    from classmate.pet_chat_html import build_chat_html
+
+    rendered = build_chat_html(controller)
+    assert "<img" in rendered and "file://" in rendered
 
     assert controller.ask("图里第三行是什么？") is True
     _wait_idle(controller, qapp)
     assert len(calls) == 2
     assert not calls[1].get("images")
+
+
+def test_on_screen_picked_attaches_then_sends_and_keeps_chat_thumbnail(qapp, tmp_path, monkeypatch):
+    from classmate.pet_app import PetApp
+
+    controller = _controller(tmp_path, monkeypatch)
+    image = _png(tmp_path / "picked.png")
+    seen: list[dict] = []
+    monkeypatch.setattr(
+        tutor,
+        "answer_question",
+        lambda settings, **kwargs: seen.append(kwargs) or "看到这块了。",
+    )
+    monkeypatch.setattr(
+        "classmate.screen_ocr.save_pixmap_temp",
+        lambda _pixmap, _data_dir: (image, ""),
+    )
+    app = object.__new__(PetApp)
+    app.settings = controller.settings
+    app.controller = controller
+    app._screen_overlay = object()
+    app._card_before_pick = True
+    app.card = SimpleNamespace(isVisible=lambda: False)
+    shown: list[bool] = []
+    app.show_card = lambda: shown.append(True)
+    token = controller.begin_focus_loading("region")
+
+    app._on_screen_picked(token, object())
+    _wait_idle(controller, qapp)
+
+    assert seen and seen[0]["images"] == [str(image)]
+    assert controller.pending_focus is None
+    assert shown
+    user = [m for m in controller.current_chat() if m.get("role") == "user"][-1]
+    assert user.get("image") and Path(user["image"]).is_file()
+
+
+def test_on_screen_picked_drops_stale_token_without_sending(qapp, tmp_path, monkeypatch):
+    from classmate.pet_app import PetApp
+
+    controller = _controller(tmp_path, monkeypatch)
+    image = _png(tmp_path / "stale.png")
+    called: list[dict] = []
+    monkeypatch.setattr(tutor, "answer_question", lambda settings, **kwargs: called.append(kwargs) or "不应调用")
+    monkeypatch.setattr(
+        "classmate.screen_ocr.save_pixmap_temp",
+        lambda _pixmap, _data_dir: (image, ""),
+    )
+    app = object.__new__(PetApp)
+    app.settings = controller.settings
+    app.controller = controller
+    app._screen_overlay = object()
+    app._card_before_pick = False
+    app.show_card = lambda: None
+    token = controller.begin_focus_loading("region")
+    controller.cancel_focus()
+
+    app._on_screen_picked(token, object())
+    _wait_idle(controller, qapp)
+
+    assert not called
+    assert not image.exists()
+    assert not [m for m in controller.current_chat() if m.get("role") == "user"]
 
 
 def test_image_strategy_keeps_pending_and_attaches_image(qapp, tmp_path, monkeypatch):

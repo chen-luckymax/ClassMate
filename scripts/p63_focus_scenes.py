@@ -72,13 +72,9 @@ _GDM_CALLS_JS = "(() => window.__gdmCalls || 0)()"
 
 _PANEL_STAGE_JS = """
 (() => {
-  const p = document.querySelector('.capture-panel');
-  if (!p) return 'closed';
-  if (p.querySelector('.capture-frame-wrap')) return 'frame';
-  if (p.querySelector('.capture-field textarea')) return 'done';
-  if (p.querySelector('.capture-error')) return 'error';
-  if (p.querySelector('.capture-source')) return 'source';
-  return 'other';
+  if (document.querySelector('.capture-error-layer')) return 'error';
+  if (document.querySelector('.capture-overlay')) return 'frame';
+  return 'closed';
 })()
 """
 
@@ -102,7 +98,7 @@ def click_row_button(cdp: Any, session_id: str, label: str) -> bool:
 
 
 def click_panel_primary(cdp: Any, session_id: str) -> None:
-    cdp.eval(session_id, "(() => { document.querySelector('.capture-panel .capture-primary')?.click(); return true; })()")
+    cdp.eval(session_id, "(() => { document.querySelector('.capture-bar .capture-send')?.click(); return true; })()")
 
 
 def scene_focus_popover(
@@ -134,12 +130,12 @@ def scene_focus_popover(
 
 _DRAG_CROP_JS = """
 (() => {
-  const wrap = document.querySelector('.capture-frame-wrap');
+  const wrap = document.querySelector('.capture-overlay');
   if (!wrap) return false;
   const r = wrap.getBoundingClientRect();
   try { wrap.setPointerCapture = () => {}; } catch (e) {}
   const fire = (type, x, y) => wrap.dispatchEvent(new PointerEvent(type, {
-    bubbles: true, clientX: x, clientY: y, pointerId: 7, pointerType: 'mouse', isPrimary: true,
+    bubbles: true, clientX: x, clientY: y, pointerId: 7, pointerType: 'mouse', isPrimary: true, button: 0,
   }));
   fire('pointerdown', r.left + r.width * 0.18, r.top + r.height * 0.18);
   fire('pointermove', r.left + r.width * 0.72, r.top + r.height * 0.66);
@@ -150,34 +146,48 @@ _DRAG_CROP_JS = """
 
 _SELECTION_READY_JS = """
 (() => {
-  const b = document.querySelector('.capture-actions .capture-primary');
-  return !!(document.querySelector('.capture-sel') && b && !b.disabled
+  const b = document.querySelector('.capture-bar .capture-send');
+  return !!(document.querySelector('.capture-selbox') && b && !b.disabled
     && (b.textContent || '').includes('就这块问小页'));
 })()
 """
 
 
 def scene_screenshot(cdp: Any, session_id: str, out_dir: Path, evidence: dict[str, Any]) -> bool:
-    """Server-side screenshot path: require a learner-drawn crop and send that crop directly."""
+    """Click 截图 → auto full-screen grab → full-viewport overlay → drag own crop → send."""
     cdp.eval(session_id, _GDM_INSTALL_JS)
     click_row_button(cdp, session_id, "截图")
-    if not wait_panel_stage(cdp, session_id, "source", 8.0):
-        evidence["screenshot"] = {"stage": "panel_not_open", "reached_frame": False, "gdm_calls": 0, "capture_confirmed": False}
-        return False
-    click_panel_primary(cdp, session_id)
+    # The overlay appears only once the server screen shot has arrived.
     reached_frame = wait_panel_stage(cdp, session_id, "frame", 20.0)
     stage = cdp.eval(session_id, _PANEL_STAGE_JS)
     gdm = int(cdp.eval(session_id, _GDM_CALLS_JS) or 0)
     selection_required = False
     direct_image_sent = False
+    full_viewport = False
+    no_old_modal = False
     if reached_frame:
-        # No crop yet: the primary button must be disabled (can't send the whole screen).
-        before_click = cdp.eval(
-            session_id,
-            "(() => { const b=document.querySelector('.capture-actions .capture-primary');"
-            " const wasDisabled=!!b?.disabled; b?.click(); return wasDisabled; })()",
+        full_viewport = bool(
+            cdp.eval(
+                session_id,
+                "(() => { const o=document.querySelector('.capture-overlay'); if(!o) return false;"
+                " const r=o.getBoundingClientRect(); const s=document.querySelector('.capture-shot');"
+                " const de=document.documentElement; const vw=de.clientWidth, vh=de.clientHeight;"
+                " const sr=s?s.getBoundingClientRect():null;"
+                " window.__shotRect = {overlay:[r.width,r.height], viewport:[vw,vh],"
+                " shot: sr?[sr.width,sr.height]:null, css: s?getComputedStyle(s).position:null};"
+                " return r.width>=vw-1 && r.height>=vh-1 && !!sr"
+                "   && (sr.width>=vw*0.95 || sr.height>=vh*0.95); })()",
+            )
         )
-        selection_required = bool(before_click) and cdp.eval(session_id, _PANEL_STAGE_JS) == "frame"
+        evidence["screenshot_rect"] = cdp.eval(session_id, "window.__shotRect")
+        no_old_modal = not bool(
+            cdp.eval(session_id, "!!document.querySelector('.capture-panel, .capture-preview, .capture-frame-wrap')")
+        )
+        # Before any drag there must be no send button at all (cannot send whole page).
+        before_has_send = bool(
+            cdp.eval(session_id, "!!document.querySelector('.capture-bar .capture-send')")
+        )
+        selection_required = (not before_has_send) and cdp.eval(session_id, _PANEL_STAGE_JS) == "frame"
         cdp.eval(session_id, _DRAG_CROP_JS)
         deadline = time.monotonic() + 3.0
         ready = False
@@ -202,6 +212,8 @@ def scene_screenshot(cdp: Any, session_id: str, out_dir: Path, evidence: dict[st
         "gdm_calls": gdm,
         "selection_required": selection_required,
         "direct_image_sent": direct_image_sent,
+        "full_viewport": full_viewport,
+        "no_old_modal": no_old_modal,
         "capture_confirmed": direct_image_sent,
     }
     (out_dir / "p63-screenshot-no-share.png").write_bytes(cdp.screenshot(session_id))

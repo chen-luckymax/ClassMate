@@ -1,106 +1,187 @@
-/* ---------- P2b screen capture modal ---------- */
-.capture-backdrop {
+/* ---------- Full-viewport screenshot crop overlay (click 截图 → drag your own box) ---------- */
+.capture-overlay {
   position: fixed;
   inset: 0;
   z-index: 60;
-  display: grid;
-  place-items: center;
-  background: rgba(20, 24, 22, 0.55);
-  padding: 18px;
+  overflow: hidden;
+  background: #0e1211;
+  cursor: crosshair;
+  user-select: none;
+  touch-action: none;
 }
 
-.capture-panel {
-  width: min(560px, 94vw);
-  max-height: 86vh;
-  overflow-y: auto;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  box-shadow: var(--shadow-1);
-  padding: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
+.capture-overlay.is-dragging {
+  cursor: crosshair;
 }
 
-.capture-head {
+.capture-shot {
+  position: fixed;
+  display: block;
+  z-index: 0;
+  pointer-events: none;
+  user-select: none;
+}
+
+.capture-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: rgba(14, 18, 17, 0.58);
+}
+
+.capture-selbox {
+  position: fixed;
+  z-index: 2;
+  box-sizing: border-box;
+  pointer-events: none;
+  border: 2px solid var(--accent);
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.04);
+  box-shadow: 0 0 0 9999px rgba(14, 18, 17, 0.58);
+}
+
+.capture-top {
+  position: fixed;
+  top: 16px;
+  left: 50%;
+  z-index: 5;
+  transform: translateX(-50%);
   display: flex;
-  justify-content: space-between;
   align-items: center;
+  gap: 10px;
+  max-width: calc(100vw - 24px);
+  padding: 7px 8px 7px 14px;
+  border-radius: 999px;
+  background: rgba(22, 27, 25, 0.88);
+  color: #fff;
+  font-size: 12.5px;
+  line-height: 1.4;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.32);
+  cursor: default;
 }
 
-.capture-head b {
-  font-family: var(--serif);
-  font-size: 15px;
+.capture-top-hint {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.capture-close {
-  display: inline-flex;
+.capture-top-cancel {
+  flex: none;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.capture-top-cancel:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.capture-bar {
+  position: fixed;
+  bottom: 22px;
+  left: 50%;
+  z-index: 5;
+  transform: translateX(-50%);
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 8px;
+  gap: 8px;
+  max-width: calc(100vw - 24px);
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.97);
+  border: 1px solid var(--line);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.3);
+  cursor: default;
+}
+
+.capture-bar-tip {
+  padding: 0 6px;
   color: var(--ink-3);
+  font-size: 12.5px;
+  line-height: 1.5;
 }
 
-.capture-stage {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+.capture-question-input {
+  width: min(340px, 48vw);
+  padding: 8px 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--surface-2);
+  font-size: 13px;
+  line-height: 1.5;
 }
 
-.capture-source {
+.capture-question-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-color: var(--accent);
+}
+
+.capture-send {
+  flex: none;
+  padding: 8px 14px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.capture-tool {
+  flex: none;
+  padding: 8px 11px;
+  border-radius: 9px;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.capture-tool:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.capture-error-layer {
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  cursor: default;
+  background: rgba(14, 18, 17, 0.62);
+}
+
+.capture-error-card {
+  width: min(390px, 92vw);
+  padding: 20px;
+  border-radius: var(--r-md);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-1);
+}
+
+.capture-error-card b {
+  font-family: var(--serif);
+  font-size: 17px;
+}
+
+.capture-error-card p {
+  margin: 8px 0 14px;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.7;
+  word-break: break-word;
+}
+
+.capture-error-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
 }
 
-.capture-hint {
-  color: var(--ink-3);
-  font-size: 12px;
-  line-height: 1.6;
-}
-
-.capture-error {
-  color: #bf4e2b;
-  font-size: 12.5px;
-  line-height: 1.6;
-}
-
-.capture-frame-wrap {
-  position: relative;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: #202724;
-  overflow: hidden;
-  touch-action: none;
-}
-
-.capture-frame-wrap img {
-  display: block;
-  max-width: 100%;
-  height: auto;
-  user-select: none;
-}
-
-.capture-sel {
-  position: absolute;
-  border: 2px solid var(--accent);
-  background: var(--accent-soft);
-  pointer-events: none;
-}
-
-.capture-question {
-  width: 100%;
-  padding: 8px 10px;
-  border: 1px solid var(--line-strong);
-  border-radius: 9px;
-  background: var(--surface-2);
-  font-size: 12.5px;
-  line-height: 1.6;
-}
-
+/* ---------- P2b screen capture modal ---------- */
 .msg-shot {
   display: block;
   max-width: 220px;
@@ -112,61 +193,10 @@
   object-fit: contain;
 }
 
-.capture-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
 .capture-primary {
   border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--accent-deep);
-}
-
-.capture-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.capture-badge {
-  padding: 3px 8px;
-  border-radius: 999px;
-  background: var(--green-soft);
-  color: var(--green);
-  font-size: 11px;
-}
-
-.capture-warnings {
-  margin: 0;
-  padding-left: 16px;
-  color: var(--ink-3);
-  font-size: 11px;
-  line-height: 1.6;
-}
-
-.capture-field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.capture-field span {
-  color: var(--ink-2);
-  font-size: 11.5px;
-}
-
-.capture-field textarea {
-  width: 100%;
-  resize: vertical;
-  padding: 9px 10px;
-  border: 1px solid var(--line-strong);
-  border-radius: 9px;
-  background: var(--surface-2);
-  font-size: 12.5px;
-  line-height: 1.6;
 }
 
 .focus-edit-bar {
@@ -194,14 +224,12 @@
 }
 
 /* tokens.css removes the default textarea outline; keep a visible keyboard focus ring here. */
-.capture-field textarea:focus-visible,
 .focus-edit-bar textarea:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
   border-color: var(--accent);
 }
 
-.capture-field:focus-within,
 .focus-edit-bar:focus-within {
   border-radius: 9px;
 }

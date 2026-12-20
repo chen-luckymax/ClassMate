@@ -32,6 +32,8 @@ _CHAT_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
     (("在干嘛", "在干什么", "干嘛呢", "干什么呢", "干啥呢"), "我在陪你上课呀，顺便等你随时叫我。怎么啦？"),
     (("好饿", "饿了"), "饿了就先垫两口，别硬撑～"),
     (("好无聊", "无聊", "好烦", "烦死", "崩溃了", "服了", "无语"), "怎么啦？想吐槽就吐槽，我听着。"),
+    (("表演", "才艺", "唱首歌", "唱个歌", "唱一首", "跳个舞", "讲个故事", "卖个萌", "撒个娇", "整活", "逗我"),
+     "那我给你表演个「秒懂」：你一指，我就答～ 还想看什么才艺？"),
 )
 
 # Summons with no keyword match, e.g. "小夜 小夜".
@@ -66,14 +68,19 @@ def fallback_chat_reply(question: str) -> str:
 
 
 def build_chat_messages(question: str, *, course_title: str = "") -> list[dict[str, str]]:
-    """Short system + user messages for the lightweight model call."""
-    title = str(course_title or "").strip()
-    title_line = f"当前课程：《{title}》。" if title else ""
+    """Short system + user messages for the lightweight model call.
+
+    Deliberately excludes the current course title: injecting it made small
+    talk ("表演一个才艺") snap back to the Go lesson and read notes aloud.
+    """
+    _ = course_title  # kept in the signature for callers; never prompt the course here
     system = (
         "你是陪用户上课的一对一学习小助手，叫小页。"
         "当前是课间闲聊或普通对话：回复 1–2 句，最多 45 个字，简短自然、口语化；"
-        "不要主动讲课程、不要背笔记、不要长篇大论；除非对方明确问课程内容，才谈课程。"
-        "不要一上来解释这句话和课程无关，直接回应对方。" + title_line
+        "不要提当前课程、不要背笔记、不要讲专业术语；"
+        "用户让你表演才艺、聊天、吐槽或调侃时，就顺着接住，可以俏皮一点，"
+        "不要拒绝，也不要说自己只负责讲课程。"
+        "不要一上来解释这句话和课程无关，直接回应对方。"
     )
     return [
         {"role": "system", "content": system},

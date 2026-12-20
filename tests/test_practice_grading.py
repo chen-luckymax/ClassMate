@@ -133,8 +133,10 @@ def test_deterministic_expected_output_match_skips_teacher(archive):
     assert teacher.calls == 0
 
 
-def test_deterministic_expected_output_mismatch_is_incorrect_without_teacher(archive):
-    teacher = FakeTeacher('{"verdict":"correct"}')
+def test_deterministic_expected_output_mismatch_asks_teacher_for_explanation_but_stays_incorrect(archive):
+    teacher = FakeTeacher(
+        '{"verdict":"correct","feedback":"实际打印了 99，题目要 42，把 main 里的打印值改回 42。","error_kind":"logic_error","cause":"常量写错"}'
+    )
     profile = FakeProfile()
     grader = PracticeGrader(
         archive=archive,
@@ -147,7 +149,25 @@ def test_deterministic_expected_output_mismatch_is_incorrect_without_teacher(arc
 
     assert result["verdict"] == "incorrect"
     assert result["correct"] is False
-    assert teacher.calls == 0
+    assert teacher.calls == 1
+    assert result["error_kind"] == "wrong_output"
+    assert "把 main 里的打印值改回 42" in result["feedback"]
+
+
+def test_deterministic_expected_output_mismatch_without_teacher_still_explains_diff(archive):
+    profile = FakeProfile()
+    grader = PracticeGrader(
+        archive=archive,
+        profile=profile,
+        teacher=None,
+        executor=make_run("ok", stdout="99\n"),
+    )
+
+    result = grader.submit(code=CODE, question=QUESTION, expected_output="42")
+
+    assert result["verdict"] == "incorrect"
+    assert result["correct"] is False
+    assert "99" in result["feedback"] and "42" in result["feedback"]
 
 
 def test_llm_correct_verdict_marks_passed_without_pitfall(archive):
@@ -426,7 +446,7 @@ def test_service_submit_exercise_judges_once_with_capped_tokens(tmp_path, monkey
     assert len(instances) == 1
     assert instances[0].chat_calls == 1
     kwargs = instances[0].kwargs
-    assert kwargs["max_tokens"] <= 220
+    assert kwargs["max_tokens"] <= 260
     assert kwargs["timeout"] <= 30
     assert kwargs["retries"] == 0
     assert stages == ["running", "grading"]

@@ -109,13 +109,13 @@ def test_grade_exercise_caps_tokens_uses_short_timeout_and_grading_prompt(tmp_pa
     assert result.startswith('{"verdict":"correct"')
     kwargs = client.kwargs
     assert kwargs["max_tokens"] == min(GRADE_MAX_TOKENS_CAP, settings.teacher_max_tokens)
-    assert kwargs["max_tokens"] <= 220
+    assert kwargs["max_tokens"] <= 260
     assert kwargs["timeout"] == GRADE_TIMEOUT
     assert kwargs["timeout"] <= 30
     assert kwargs["retries"] == 0
     system_content = client.messages[0]["content"]
     assert system_content == EXERCISE_GRADE_SYSTEM
     assert "只输出一个 JSON 对象" in system_content
-    assert "80 字" in system_content
-    assert "40 字" in system_content
+    assert "120 字" in system_content
+    assert "50 字" in system_content
 

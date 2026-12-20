@@ -192,10 +192,27 @@ def test_casual_wake_word_streams_chat_not_note_explanation(monkeypatch):
 
 
 def test_intent_wake_words_and_casual_statements_are_chat():
-    for text in ("小页小页", "小页", "小夜小夜", "我只是教一下你并没有干什么", "别背笔记"):
+    for text in (
+        "小页小页",
+        "小页",
+        "小夜小夜",
+        "我只是教一下你并没有干什么",
+        "别背笔记",
+        "表演一个才艺",
+        "唱首歌",
+    ):
         assert intent.classify_intent(text, has_run=True, settings=None, allow_llm=False) == "chat"
     for text in ("结构体 tag 是干嘛的", "这段代码为什么报错"):
         assert intent.classify_intent(text, has_run=True, settings=None, allow_llm=False) == "study"
+
+
+def test_perform_request_falls_back_to_a_short_non_course_reply():
+    reply = chat_reply.fallback_chat_reply("表演一个才艺")
+    assert reply
+    assert "笔记" not in reply and "结构体" not in reply and "JSON" not in reply
+    messages = chat_reply.build_chat_messages("表演一个才艺", course_title="Go 结构体")
+    system = messages[0]["content"]
+    assert "Go 结构体" not in system
 
 
 def test_profile_store_skips_down_local_service_fast(tmp_path, monkeypatch):
@@ -213,17 +230,25 @@ def test_profile_store_skips_down_local_service_fast(tmp_path, monkeypatch):
     store.close()
 
 
-def test_web_capture_sends_crop_directly_and_requires_selection():
+def test_web_capture_is_full_viewport_overlay_not_small_preview_modal():
     hook = (ROOT / "web/src/features/classroom/hooks/useFocusCapture.ts").read_text(encoding="utf-8")
-    frame = (ROOT / "web/src/features/classroom/components/CaptureFrameStage.tsx").read_text(encoding="utf-8")
+    overlay = (ROOT / "web/src/features/classroom/components/CaptureOverlay.tsx").read_text(encoding="utf-8")
+    selection_hook = (ROOT / "web/src/features/classroom/hooks/useCaptureSelection.ts").read_text(encoding="utf-8")
     panel = (ROOT / "web/src/features/classroom/components/FocusCapturePanel.tsx").read_text(encoding="utf-8")
     chat_hook = (ROOT / "web/src/features/classroom/hooks/useClassroomChat.ts").read_text(encoding="utf-8")
     runner = (ROOT / "web/src/features/classroom/services/explainRunner.ts").read_text(encoding="utf-8")
+    css = (ROOT / "web/src/styles/capture.css").read_text(encoding="utf-8")
     assert "postFocusCapture" not in hook
-    assert "CaptureResultStage" not in panel
-    assert "识别整张画面" not in frame
-    assert "先拖框圈出不懂的一块" in frame
-    assert "disabled={busy || !hasSelection}" in frame
-    assert "onSend(crop.toDataURL" in frame
+    # Opening the panel grabs the screen immediately; there is no "pick source" step.
+    assert "void pickDisplay()" in hook
+    assert "CaptureSourceStage" not in panel
+    assert "capture-panel" not in panel
+    assert "capture-overlay" in overlay and "capture-shot" in overlay
+    assert "capture-selbox" in overlay
+    assert "position: fixed" in css and "inset: 0" in css
+    assert "就这块问小页" in overlay
+    assert "selected && boxStyle" in overlay  # selection box only exists after the user draws
+    assert "selected && !busy && !disabled" in overlay
+    assert "onSend(cropped.toDataURL" in selection_hook
     assert "image?: string" in chat_hook
     assert "image: input.image" in runner

@@ -103,6 +103,27 @@ _CHAT_PATTERNS: tuple[str, ...] = (
     "今天天气怎么样",
     "加油",
     "我累了",
+    # Social / playful asks should never be routed to the course-note tutor
+    # just because they do not mention a study keyword.
+    "表演",
+    "才艺",
+    "唱首歌",
+    "唱个歌",
+    "唱一首",
+    "跳个舞",
+    "讲个故事",
+    "夸夸我",
+    "卖个萌",
+    "撒个娇",
+    "逗逗我",
+    "逗我",
+    "整活",
+    "来个节目",
+    "你会什么",
+    "你会干嘛",
+    "你能干嘛",
+    "你能做什么",
+    "你会干什么",
 )
 
 # Short wake-words / conversational statements. Checked after study-weak cues

@@ -12,6 +12,7 @@ from ..core import ConflictError, Database, NotFoundError, ValidationError, appe
 from ..desktop_runs import load_runs
 from ..exercises import question_for_display
 from ..learner import LearnerRepository
+from ..learner.concepts import clean_concept_name, is_clean_concept
 from ..pet_review import build_review_queue
 from ..study_stats import aggregate, focus_minutes_by_date, study_rows_window
 from .. import review_bank as bank
@@ -89,7 +90,7 @@ def _item_payload(
         "item_key": item_key,
         "question": str(data.get("question") or ""),
         "answer": str(data.get("answer") or ""),
-        "concept": str(data.get("concept") or ""),
+        "concept": clean_concept_name(str(data.get("concept") or "")),
         "due_at": due_value,
         "interval_days": finite_float(data.get("interval_days"), 1.0),
         "ease": finite_float(data.get("ease"), 2.5),
@@ -298,7 +299,7 @@ def _weak_concepts(conn: sqlite3.Connection, runs: dict[str, dict[str, str]]) ->
     out: list[dict[str, Any]] = []
     for row in concepts:
         name = str(row["name"] or "")
-        if not name:
+        if not name or not is_clean_concept(name):
             continue
         mastery = finite_float(row["mastery"], 0.0)
         seen = int(row["seen_count"] or 0)
@@ -357,6 +358,7 @@ def _misconceptions(conn: sqlite3.Connection, runs: dict[str, dict[str, str]]) -
             "source_href": _media_href(str(row["media_id"] or ""), runs),
         }
         for row in rows
+        if is_clean_concept(str(row["concept"] or ""))
     ]
 
 
@@ -476,7 +478,7 @@ class ReviewService:
                 },
                 source="review",
             )
-        if concept and concept not in _GENERIC_CONCEPTS:
+        if is_clean_concept(concept):
             try:
                 LearnerRepository(self.db).record_signal(
                     concept,

@@ -3,50 +3,31 @@ import { ApiError } from "../../../shared/api/http";
 import { postScreenShot } from "../services/capture";
 import { dataUrlToCanvas, fileToCanvas } from "../services/captureImage";
 
-export type CaptureStage = "source" | "capturing" | "frame" | "error";
+export type CaptureStage = "capturing" | "frame" | "error";
 
-/** State and actions for the screenshot modal: pick source, crop, send the crop. */
+/**
+ * State and actions for screenshot-to-ask.
+ *
+ * Opening the panel immediately grabs the real screen (the panel stays hidden
+ * while grabbing) and shows the shot full-viewport so the learner drags the
+ * exact region they care about. There is no intermediate "pick source" modal.
+ */
 export function useFocusCapture(open: boolean, onSend: (image: string, question: string) => void) {
   const [frame, setFrame] = useState<HTMLCanvasElement | null>(null);
-  const [stage, setStage] = useState<CaptureStage>("source");
+  const [stage, setStage] = useState<CaptureStage>("capturing");
   const [question, setQuestion] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const requestRef = useRef(0);
-
-  useEffect(() => {
-    if (open) setError("");
-  }, [open]);
-
-  const reset = () => {
-    requestRef.current += 1;
-    setFrame(null);
-    setStage("source");
-    setQuestion("");
-    setError("");
-    setBusy(false);
-  };
-
-  const loadFrame = (canvas: HTMLCanvasElement) => {
-    setFrame(canvas);
-    setError("");
-    setStage("frame");
-  };
-
-  const reshoot = () => {
-    requestRef.current += 1;
-    setFrame(null);
-    setError("");
-    setBusy(false);
-    setStage("source");
-  };
+  const autoStartedRef = useRef(false);
 
   const pickDisplay = async () => {
     const requestId = ++requestRef.current;
     setBusy(true);
     setError("");
-    // Hide the modal/backdrop *before* grabbing: the server captures the real
-    // physical screen, so leaving the dialog up would photograph the dialog.
+    setFrame(null);
+    // Hide the overlay *before* grabbing: the server captures the real
+    // physical screen, so leaving the overlay up would photograph itself.
     setStage("capturing");
     try {
       await new Promise<void>((resolve) => {
@@ -63,7 +44,9 @@ export function useFocusCapture(open: boolean, onSend: (image: string, question:
       }
       const canvas = await dataUrlToCanvas(result.image);
       if (requestId !== requestRef.current) return;
-      loadFrame(canvas);
+      setFrame(canvas);
+      setError("");
+      setStage("frame");
     } catch (err) {
       if (requestId !== requestRef.current) return;
       setFrame(null);
@@ -74,12 +57,47 @@ export function useFocusCapture(open: boolean, onSend: (image: string, question:
     }
   };
 
+  useEffect(() => {
+    if (!open) {
+      autoStartedRef.current = false;
+      requestRef.current += 1;
+      setFrame(null);
+      setStage("capturing");
+      setQuestion("");
+      setError("");
+      setBusy(false);
+      return;
+    }
+    if (autoStartedRef.current) return;
+    autoStartedRef.current = true;
+    setQuestion("");
+    void pickDisplay();
+    // pickDisplay only touches refs/state setters; starting once per open is intended.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  const reset = () => {
+    requestRef.current += 1;
+    autoStartedRef.current = false;
+    setFrame(null);
+    setStage("capturing");
+    setQuestion("");
+    setError("");
+    setBusy(false);
+  };
+
+  const reshoot = () => {
+    void pickDisplay();
+  };
+
   const pickFile = async (file: File) => {
     const requestId = ++requestRef.current;
     try {
       const canvas = await fileToCanvas(file);
       if (requestId !== requestRef.current) return;
-      loadFrame(canvas);
+      setFrame(canvas);
+      setError("");
+      setStage("frame");
     } catch {
       if (requestId !== requestRef.current) return;
       setError("这张图读不出来，换一张截图试试");
