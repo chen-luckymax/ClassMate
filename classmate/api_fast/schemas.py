@@ -280,6 +280,11 @@ class IngestionRequest(BaseModel):
     source: str = Field(min_length=1, max_length=2048, description="视频链接或本地路径")
     mode: str = Field(default="run", pattern="^(run|quick)$")
     idempotency_key: str | None = Field(default=None, max_length=128)
+    scenario: str | None = Field(
+        default=None,
+        pattern="^(course|general|meeting|training)$",
+        description="内容类型：general=通用课程，course=Go 编程课，meeting=会议纪要，training=培训手册",
+    )
 
 
 class SourceResolveRequest(BaseModel):

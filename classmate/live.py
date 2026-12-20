@@ -317,7 +317,7 @@ def build_note(
     atomic_write_text(note_path, note)
 
     figures: list[Path] = []
-    if getattr(settings, "render_figures", False):
+    if scenario.wants_code and getattr(settings, "render_figures", False):
         try:
             figures = render_note_figures(note_path, out_dir)
         except Exception as exc:

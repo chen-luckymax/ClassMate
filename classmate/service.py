@@ -256,7 +256,7 @@ class TaskService:
 
         code = str(payload.get("code") or "")
         if not code.strip():
-            raise ServiceError("提交的代码为空")
+            raise ServiceError("提交的作答为空")
 
         archive = Archive(self.settings)
         profile = ProfileStore(self.settings)
@@ -276,6 +276,7 @@ class TaskService:
             section_id = raw_section if isinstance(raw_section, int) else None
             reference = payload.get("reference") if isinstance(payload.get("reference"), dict) else {}
             expected_output = str(payload.get("expected_output") or reference.get("expected_output") or "") or None
+            reference_answer = str(payload.get("reference_answer") or reference.get("reference_answer") or "")
             grader = PracticeGrader(archive=archive, profile=profile, teacher=teacher)
             result = grader.submit(
                 code=code,
@@ -286,6 +287,7 @@ class TaskService:
                 use_llm=bool(payload.get("use_llm", True)),
                 progress=progress,
                 expected_output=expected_output,
+                reference_answer=reference_answer,
             )
             return {"ok": True, **result}
         except ValueError as exc:

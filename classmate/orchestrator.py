@@ -41,7 +41,7 @@ from .scanner import (
     probe_duration,
     save_scanner_outputs,
 )
-from .scenarios import COURSE, scenario_for
+from .scenarios import scenario_for
 from .teacher import Teacher
 from .utils import atomic_write_json, atomic_write_text, format_timestamp, run_command, safe_filename, safe_slug, sha256_file, short_course_title
 from .visual import OCRRunner
@@ -266,7 +266,7 @@ class Orchestrator:
                 # Long content falls back to one section at a time. Every scenario
                 # now carries its own per-section skeleton, so this is a change of
                 # granularity, not a change of document shape.
-                if scenario is not COURSE:
+                if scenario.warns_on_section_fallback:
                     warnings.append(
                         f"这次内容 {duration / 60:.0f} 分钟，超过紧凑模式上限 "
                         f"{self.settings.compact_note_max_seconds / 60:.0f} 分钟，按逐节生成。"

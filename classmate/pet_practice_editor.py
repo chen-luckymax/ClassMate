@@ -24,9 +24,16 @@ ZOOM_SIZE = (900, 650)
 class CodeZoomDialog(QDialog):
     """Full-height code editor opened from the practice card's zoom button."""
 
-    def __init__(self, code: str, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        code: str,
+        parent: QWidget | None = None,
+        *,
+        title: str = "放大写代码",
+        wrap: bool = False,
+    ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("放大写代码")
+        self.setWindowTitle(title)
         self.setObjectName("codeZoomDialog")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 12, 12, 12)
@@ -39,7 +46,9 @@ class CodeZoomDialog(QDialog):
         font.setPointSize(11)
         self.editor.setFont(font)
         self.editor.setTabStopDistance(32)
-        self.editor.setLineWrapMode(QPlainTextEdit.NoWrap)
+        self.editor.setLineWrapMode(
+            QPlainTextEdit.WidgetWidth if wrap else QPlainTextEdit.NoWrap
+        )
         self.editor.setPlainText(str(code or ""))
         layout.addWidget(self.editor, 1)
 

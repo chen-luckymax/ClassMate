@@ -27,6 +27,8 @@ _RESULT_LABEL = re.compile(r"^\s*(?:(?:改后|修改后)\s*)?(?:运行\s*)?(?:�
 
 EXERCISE_KEYWORDS = ("试一试", "上手练习", "动手练习", "课后练习", "综合练习", "练习")
 _GO_LANG_PREFIX = "go"
+_QUESTION_PREFIX = re.compile(r"^\s*(?:[-*]\s*)?题目\s*[:：]\s*(.*)$")
+_REFERENCE_LINE = re.compile(r"^\s*(?:[-*]\s*)?(?:参考答案|参考要点|答案)\s*[:：]\s*(.*)$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +40,9 @@ class ExerciseStarter:
     code: str
     language: str = "go"
     index: int = 0
+    # Non-code (text/application) exercises carry the reference answer here so
+    # the model grader can compare against it; Go exercises keep it empty.
+    reference_answer: str = ""
 
     @property
     def label(self) -> str:
@@ -92,6 +97,46 @@ def _clean_question(lines: list[str]) -> str:
     return text[:4000]
 
 
+def _split_text_exercise(lines: list[str]) -> tuple[str, str] | None:
+    """Split a non-code exercise block into (question, reference answer).
+
+    Only sections that explicitly declare a reference answer are extracted, so
+    a conceptual paragraph under ``试一试`` without an answer is not mistaken
+    for a gradeable question. The question keeps everything before the answer
+    marker; the answer keeps everything from that marker onward (including any
+    ``评分要点`` lines) so the grader can compare against the full key.
+    """
+    cleaned = [line for line in lines if not _SOURCE_LINE.match(line)]
+    answer_at = next(
+        (i for i, line in enumerate(cleaned) if _REFERENCE_LINE.match(line)),
+        None,
+    )
+    if answer_at is None:
+        return None
+    question_lines: list[str] = []
+    for line in cleaned[:answer_at]:
+        match = _QUESTION_PREFIX.match(line)
+        if match:
+            if match.group(1).strip():
+                question_lines.append(match.group(1).strip())
+            continue
+        question_lines.append(line)
+    question = _MULTI_BLANK.sub("\n\n", "\n".join(question_lines).strip())[:4000]
+    answer_lines: list[str] = []
+    for index, line in enumerate(cleaned[answer_at:]):
+        if index == 0:
+            match = _REFERENCE_LINE.match(line)
+            assert match is not None
+            if match.group(1).strip():
+                answer_lines.append(match.group(1).strip())
+            continue
+        answer_lines.append(line)
+    reference = _MULTI_BLANK.sub("\n\n", "\n".join(answer_lines).strip())[:4000]
+    if not question or not reference:
+        return None
+    return question, reference
+
+
 def _is_go_fence(info: str) -> bool:
     lang = (info or "").strip().lower().split()[0] if (info or "").strip() else ""
     # ```go, ```golang and the note pipeline's ```go-change variants are all Go.
@@ -138,6 +183,28 @@ def extract_exercises(markdown: str) -> list[ExerciseStarter]:
     def flush() -> None:
         nonlocal cap_title, cap_source, cap_boundary_level, cap_prose, cap_codes
         if not cap_title:
+            return
+        if not cap_codes:
+            split = _split_text_exercise(cap_prose)
+            if split is not None:
+                text_question, reference = split
+                exercises.append(
+                    ExerciseStarter(
+                        key=exercise_key_for(text_question),
+                        title=cap_title,
+                        source=cap_source,
+                        question=text_question,
+                        code="",
+                        language="text",
+                        index=0,
+                        reference_answer=reference,
+                    )
+                )
+            cap_title = ""
+            cap_source = ""
+            cap_boundary_level = None
+            cap_prose = []
+            cap_codes = []
             return
         question = _clean_question(cap_prose)
         for index, (lang, code) in enumerate(cap_codes):

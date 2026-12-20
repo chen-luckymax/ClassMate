@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, createIngestion, fetchJob, type Job } from "../../../shared/api/client";
+import { ApiError, createIngestion, fetchJob, type IngestionScenario, type Job } from "../../../shared/api/client";
 
 const ACTIVE_STATUSES = new Set(["queued", "pending", "running"]);
 
@@ -24,6 +24,7 @@ interface UseIngestionOptions {
 export function useIngestionJob({ onDone, onClose }: UseIngestionOptions) {
   const [source, setSource] = useState("");
   const [mode, setMode] = useState<"run" | "quick">("quick");
+  const [scenario, setScenario] = useState<IngestionScenario>("general");
   const [job, setJob] = useState<Job | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -78,7 +79,7 @@ export function useIngestionJob({ onDone, onClose }: UseIngestionOptions) {
     failuresRef.current = 0;
     setBusy(true);
     try {
-      const created = await createIngestion({ source: value, mode });
+      const created = await createIngestion({ source: value, mode, scenario });
       setJob(created);
       if (ACTIVE_STATUSES.has(created.status)) {
         timerRef.current = window.setTimeout(() => void poll(created.id), 600);
@@ -90,7 +91,7 @@ export function useIngestionJob({ onDone, onClose }: UseIngestionOptions) {
       setBusy(false);
       setError(errorText(err));
     }
-  }, [mode, onDone, poll, source]);
+  }, [mode, onDone, poll, scenario, source]);
 
   const reset = useCallback(() => {
     stopPolling();
@@ -101,5 +102,5 @@ export function useIngestionJob({ onDone, onClose }: UseIngestionOptions) {
     onClose();
   }, [onClose, stopPolling]);
 
-  return { source, setSource, mode, setMode, job, error, busy, submit, reset };
+  return { source, setSource, mode, setMode, scenario, setScenario, job, error, busy, submit, reset };
 }

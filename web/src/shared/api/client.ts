@@ -88,9 +88,12 @@ export function fetchHealth(signal?: AbortSignal): Promise<Health> {
   return request<Health>("/api/v1/health", { signal });
 }
 
+export type IngestionScenario = "general" | "course" | "meeting" | "training";
+
 export interface IngestionPayload {
   source: string;
   mode: "run" | "quick";
+  scenario?: IngestionScenario;
   idempotency_key?: string;
 }
 

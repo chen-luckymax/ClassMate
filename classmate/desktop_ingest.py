@@ -519,9 +519,13 @@ def submit_auto_ingest(
     url: str,
     *,
     mode: str | None = None,
+    scenario: str = "general",
 ) -> dict[str, Any]:
     """Spawn/reuse the hidden API and enqueue one idempotent ingestion job.
 
+    Auto-ingest cannot know the video's subject, so it defaults to ``general``
+    (subject-neutral notes/practice) instead of forcing the Go course template.
+    The web import drawer lets the learner pick ``Go 编程课`` explicitly.
     The idempotency key is derived from the canonical source so a repeated
     foreground check never creates a duplicate job. The returned dict keeps the
     legacy ``job_id`` / ``status`` / ``base`` keys and adds ``mode`` / ``kind`` /
@@ -544,6 +548,7 @@ def submit_auto_ingest(
         payload={
             "source": canonical,
             "mode": plan["mode"],
+            "scenario": scenario,
             "idempotency_key": key,
         },
         timeout=15.0,
@@ -554,6 +559,7 @@ def submit_auto_ingest(
         "base": base,
         "mode": plan["mode"],
         "kind": plan["kind"],
+        "scenario": scenario,
         "url": canonical,
         "reason": plan["reason"],
     }

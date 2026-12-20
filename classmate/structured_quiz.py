@@ -74,8 +74,11 @@ def _valid_token(token: str) -> bool:
     token = (token or "").strip()
     if not (2 <= len(token) <= 24) or any(ch.isspace() for ch in token):
         return False
-    # Must look like code or a quoted code value, not stray Chinese prose.
-    return bool(re.search(r"[A-Za-z0-9]", token))
+    if re.search(r"[A-Za-z0-9]", token):
+        return True
+    # Non-code subjects quote key terms like `边际成本` or `贡献毛益` in
+    # backticks too; accept a short pure-Chinese term, not stray punctuation.
+    return bool(re.search(r"[\u4e00-\u9fff]{2,}", token))
 
 
 def _concept_from_heading(heading: str) -> str:

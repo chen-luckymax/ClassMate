@@ -471,9 +471,9 @@ class AskCard(PracticePageMixin, QWidget):
         self.practice_statement.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         layout.addWidget(self.practice_statement)
 
-        code_label = QLabel("你的代码（可直接修改）")
-        code_label.setObjectName("practiceLabel")
-        layout.addWidget(code_label)
+        self.practice_code_label = QLabel("你的代码（可直接修改）")
+        self.practice_code_label.setObjectName("practiceLabel")
+        layout.addWidget(self.practice_code_label)
         self.practice_code = QPlainTextEdit()
         self.practice_code.setObjectName("practiceCode")
         self.practice_code.setLineWrapMode(QPlainTextEdit.NoWrap)

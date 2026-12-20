@@ -15,8 +15,8 @@ from .exercises import question_for_display
 from .pet_card_input import elide_text
 from .pet_practice_editor import CodeZoomDialog
 from .pet_practice_state import (
-    STAGE_TEXT,
     fit_practice_result,
+    stage_text,
     sync_result_toggle,
 )
 from .practice_bank import (
@@ -35,6 +35,9 @@ from .pet_review import (
 
 class PracticePageMixin:
     """Practice tab behaviour: exercise loading, drafts, submit and grading."""
+
+    def _is_text_exercise(self, exercise) -> bool:
+        return str(getattr(exercise, "language", "go") or "go") == "text"
 
     def refresh_practice(self, *, force: bool = False) -> None:
         run = self.controller.run
@@ -96,7 +99,7 @@ class PracticePageMixin:
             self.practice_statement.setPlainText("还没有接上课程。先点右上角「打开网页」导入或生成一节课，再回来做练习。")
             self._fit_practice_statement()
             self.practice_code.setPlainText("")
-            self.practice_result.setPlainText("小页只批改当前课程笔记里真实的 Go 练习题。")
+            self.practice_result.setPlainText("小页只批改当前课程笔记里的练习题。")
             self._practice_result_expanded = True
             self._sync_result_toggle()
             self._fit_practice_result()
@@ -107,12 +110,12 @@ class PracticePageMixin:
             return
         if exercise is None:
             self.practice_statement.setPlainText(
-                "这节课的笔记里还没有可运行的 Go 练习题。\n"
+                "这节课的笔记里还没有可提交的练习题。\n"
                 "可以先去网页里听完/重新生成练习，或者切回「问课伴」让小页讲讲这一段。"
             )
             self._fit_practice_statement()
             self.practice_code.setPlainText("")
-            self.practice_result.setPlainText("有题时这里会显示真实运行输出、报错的大白话解释和下一步怎么改。")
+            self.practice_result.setPlainText("有题时这里会显示批改结果和下一步怎么改。")
             self._practice_result_expanded = True
             self._sync_result_toggle()
             self._fit_practice_result()
@@ -121,6 +124,11 @@ class PracticePageMixin:
             self._sync_practice_title()
             self._update_practice_controls()
             return
+        is_text = self._is_text_exercise(exercise)
+        self.practice_code_label.setText("你的答案（可直接修改）" if is_text else "你的代码（可直接修改）")
+        self.practice_reset_btn.setText("清空作答" if is_text else "重置代码")
+        self.practice_zoom_btn.setText("放大写答案" if is_text else "放大写代码")
+        self.practice_code.setPlaceholderText("在这里写下你的答案…" if is_text else "")
         statement = question_for_display(exercise.question) or exercise.label
         self.practice_statement.setPlainText(statement.replace("`", ""))
         self._fit_practice_statement()
@@ -134,7 +142,11 @@ class PracticePageMixin:
             self.set_status(headline, color)
         elif is_wrong:
             self.practice_result.setPlainText("🔁 这是错题复习：上次没通过。再做对一次，就能从错题本里划掉并记进已掌握概念。")
-            self.set_status(f"🔁 错题复习：{exercise.label}。改完点「提交批改」。")
+            action = "写完后点「提交批改」" if is_text else "改完点「提交批改」"
+            self.set_status(f"🔁 错题复习：{exercise.label}。{action}。")
+        elif is_text:
+            self.practice_result.setPlainText("写完答案点「提交批改」：小页会对照题目和参考答案批改，不靠猜。")
+            self.set_status(f"已加载：{exercise.label}。写完后点「提交批改」。")
         else:
             self.practice_result.setPlainText("改完代码点「提交批改」：本机沙箱真实运行并对照题面批改，不靠猜。")
             self.set_status(f"已加载：{exercise.label}。改完代码点「提交批改」。")
@@ -198,11 +210,21 @@ class PracticePageMixin:
         self.practice_prev_btn.setEnabled(has and not busy and self._practice_index > 0)
         self.practice_next_btn.setEnabled(has and not busy and self._practice_index < total - 1)
         self.practice_submit_btn.setEnabled(has and not busy)
-        self.practice_submit_btn.setText("运行并批改…" if busy else "提交批改")
+        is_text = self._is_text_exercise(self._current_practice()) if has else False
+        if busy:
+            self.practice_submit_btn.setText("批改中…" if is_text else "运行并批改…")
+        else:
+            self.practice_submit_btn.setText("提交批改")
 
     def _open_code_zoom(self) -> None:
-        """Open the large code editor; sync any edit back to the card draft."""
-        dialog = CodeZoomDialog(self.practice_code.toPlainText(), self)
+        """Open the large editor; sync any edit back to the card draft."""
+        is_text = self._is_text_exercise(self._current_practice())
+        dialog = CodeZoomDialog(
+            self.practice_code.toPlainText(),
+            self,
+            title="放大写答案" if is_text else "放大写代码",
+            wrap=is_text,
+        )
         dialog.exec()
         self.practice_code.setPlainText(dialog.code())
         self._save_current_draft()
@@ -211,9 +233,10 @@ class PracticePageMixin:
         exercise = self._current_practice()
         if exercise is None or self._practice_busy:
             return
+        is_text = self._is_text_exercise(exercise)
         self.practice_code.setPlainText(exercise.code)
         self._save_current_draft()
-        self.set_status("已恢复为初始代码。")
+        self.set_status("已清空作答。" if is_text else "已恢复为初始代码。")
 
     def _next_practice(self) -> None:
         if self._practice_busy or self._practice_index >= len(self._practice_exercises) - 1:
@@ -238,15 +261,16 @@ class PracticePageMixin:
             self.set_status("这节课还没有可提交的练习题。")
             return
         code = self.practice_code.toPlainText()
+        is_text = self._is_text_exercise(exercise)
         if not code.strip():
-            self.set_status("代码是空的，先写点东西再提交。")
+            self.set_status("答案还是空的，先写点东西再提交。" if is_text else "代码是空的，先写点东西再提交。")
             return
         self._save_current_draft()
         token = self._practice_token + 1
         self._practice_token = token
         self._practice_busy = True
         self._update_practice_controls()
-        running_text = STAGE_TEXT["running"]
+        running_text = stage_text("running", is_text=is_text)
         self.set_status(running_text)
         self.practice_result.setPlainText(running_text)
         self._practice_result_expanded = True
@@ -321,7 +345,8 @@ class PracticePageMixin:
         """Worker stage update; ignore stale tokens from an earlier submission."""
         if token != self._practice_token:
             return
-        text = STAGE_TEXT.get(str(stage), STAGE_TEXT["running"])
+        is_text = self._is_text_exercise(self._current_practice())
+        text = stage_text(stage, is_text=is_text)
         self.set_status(text)
         self.practice_result.setPlainText(text)
         self._sync_result_toggle()

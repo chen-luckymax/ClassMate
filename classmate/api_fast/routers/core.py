@@ -163,6 +163,7 @@ def register_core_routes(app: FastAPI, resolve_runtime) -> None:
             source=source,
             mode=payload.mode,
             idempotency_key=key,
+            scenario=payload.scenario,
         )
         response.headers["Location"] = f"/api/v1/jobs/{job.id}"
         return job.to_dict()

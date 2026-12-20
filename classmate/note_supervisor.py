@@ -85,7 +85,7 @@ def validate_compact_note(
         # read: a meeting whose model pasted a Go block was still run and rendered.
         code_ok = not go_blocks
         if go_blocks:
-            issues.append(f"这份产出（{scenario.label}）不该出现代码块：删掉，或改成一句说明")
+            issues.append(f"这份产出（{scenario.label}）不该出现 Go 代码块：删掉，或改成一句说明")
     # The note kept using Info() in 易错点 even when no section defined it, which
     # leaves the reader hunting for a method that does not exist. Only a code
     # course can be graded on this at all.

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from classmate.note_supervisor import validate_compact_note
-from classmate.scenarios import COURSE, MEETING, SCENARIOS, TRAINING, get_scenario, scenario_for
+from classmate.scenarios import COURSE, GENERAL, MEETING, SCENARIOS, TRAINING, get_scenario, scenario_for
 from classmate.config import Settings
 from classmate.profile import DEFAULT_PROFILE
 
@@ -86,6 +86,67 @@ def test_training_scenario_passes_without_go_code():
     assert report["verdict"] == "pass", report
 
 
+GENERAL_NOTE = """# 管理会计入门：成本按性态分类
+
+一句话：学完能分清固定成本、变动成本和混合成本，并能用高低点法估算成本。
+
+开头把整节课串起来：先讲成本按性态怎么分，再用例子看不同成本随业务量怎么变，最后用高低点法做一次估算。
+
+## 1. 成本按性态分类
+
+是什么：成本按性态分成 `固定成本`、`变动成本` 和 `混合成本`。
+
+怎么理解 / 怎么用：固定成本在相关范围内总额不变；变动成本总额随业务量正比例变化；混合成本两部分都有。判断时先看总额，再看单位成本。
+
+举个例子：厂房月租金 2 万元，不管生产多少件都固定；每件产品的直接材料 30 元，产量翻倍材料总额也翻倍。
+
+关键点：固定成本的单位成本会随产量增加而下降，变动成本的单位成本基本不变。
+
+## 2. 混合成本分解
+
+是什么：把混合成本拆成固定部分和变动部分，常用 `高低点法`。
+
+怎么理解 / 怎么用：取业务量最高和最低两期的数据，先算单位变动成本，再代入求固定成本。
+
+举个例子：最高产量 1000 件时总成本 5 万元，最低产量 500 件时总成本 3.5 万元；单位变动成本是 30 元，固定成本是 2 万元。
+
+## 3. 本量利关系
+
+是什么：用 `贡献毛益` 看每卖一件能覆盖多少固定成本。
+
+怎么理解 / 怎么用：贡献毛益等于售价减单位变动成本；用它算盈亏平衡点销量，能判断接单底线。
+
+## 易错点
+
+- 把单位固定成本当成固定不变 → 产量增加时单位固定成本其实会下降 → 算单位成本时先分清总额和单位额。
+- 高低点法按成本高低选点 → 应该按业务量高低选点 → 先挑最高和最低业务量再算差额。
+
+## 练习
+
+题目：某产品售价 80 元，单位变动成本 50 元，月固定成本 3 万元，求盈亏平衡点销量。
+参考答案：单位贡献毛益为 30 元，盈亏平衡点销量 = 30000 ÷ 30 = 1000 件。
+评分要点：写出单位贡献毛益 30 元；用固定成本除以单位贡献毛益得到 1000 件。
+"""
+
+
+def test_general_scenario_passes_without_go_templates():
+    report = validate_compact_note(GENERAL_NOTE, [], DEFAULT_PROFILE, scenario=GENERAL)
+    assert report["verdict"] == "pass", report
+    for key in ("go_example", "code_compact", "error_claims_grounded", "respects_learner_profile"):
+        assert key not in report["checks"]
+    assert len(report["checks"]) == 6
+
+
+def test_general_scenario_rejects_go_code():
+    note = GENERAL_NOTE.replace(
+        "## 易错点",
+        "## 易错点\n\n```go\npackage main\n\nfunc main() {}\n```",
+    )
+    report = validate_compact_note(note, [], DEFAULT_PROFILE, scenario=GENERAL)
+    assert report["verdict"] == "revise"
+    assert any("不该出现 Go 代码块" in item for item in report["issues"])
+
+
 def test_course_scenario_rejects_a_meeting_note():
     """The old validator would have demanded 易错/练习 from a meeting."""
     report = validate_compact_note(MEETING_NOTE, [], DEFAULT_PROFILE, scenario=COURSE)
@@ -117,9 +178,9 @@ def test_scenario_for_reads_settings():
 
 def test_all_scenarios_have_distinct_keys_and_prompts():
     keys = {item.key for item in SCENARIOS.values()}
-    assert keys == {"course", "meeting", "training"}
+    assert keys == {"course", "general", "meeting", "training"}
     prompts = {item.system_prompt for item in SCENARIOS.values()}
-    assert len(prompts) == 3
+    assert len(prompts) == 4
     for item in SCENARIOS.values():
         assert "{这节课在讲什么}" in item.system_prompt
 
@@ -147,7 +208,7 @@ def test_meeting_note_with_go_code_is_rejected():
     )
     report = validate_compact_note(note, [], DEFAULT_PROFILE, scenario=MEETING)
     assert report["verdict"] == "revise"
-    assert any("不该出现代码块" in item for item in report["issues"])
+    assert any("不该出现 Go 代码块" in item for item in report["issues"])
     assert "go_example" not in report["checks"]
 
 
@@ -284,6 +345,21 @@ def test_course_skeleton_keeps_the_lecture_shape():
         assert label in COURSE.section_headings
     assert "{学生会语言}" in COURSE.section_system_prompt
     assert COURSE.section_comparison is True
+
+
+def test_general_skeleton_is_subject_neutral():
+    prompt = GENERAL.section_system_prompt
+    for label in ("这一节解决什么问题", "核心内容", "举个例子", "会踩的坑", "试一试"):
+        assert label in prompt
+        assert label in GENERAL.section_headings
+    for banned in ("package main", "go run", "go-change", "{学生会语言}", "逐行拆解", "先跑起来"):
+        assert banned not in prompt
+    assert "{学生会语言}" not in GENERAL.system_prompt
+    assert GENERAL.wants_code is False
+    assert GENERAL.section_comparison is False
+    assert GENERAL.warns_on_section_fallback is False
+    assert GENERAL.closing is not None
+    assert GENERAL.closing.synthesize_kind == "general_exercise"
 
 
 def test_meeting_skeleton_is_not_a_lecture():

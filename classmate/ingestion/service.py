@@ -11,6 +11,7 @@ from typing import Any
 
 from ..core import ClassMateError, Database, ValidationError
 from ..jobs import Job, JobRepository
+from ..scenarios import SCENARIOS
 
 INGESTION_JOB_KIND = "ingestion"
 MAX_SOURCE_LENGTH = 2048
@@ -67,12 +68,30 @@ def resolve_idempotency_key(header_value: Any, body_value: Any) -> str | None:
     return header if header is not None else body
 
 
+def normalize_scenario(value: Any) -> str | None:
+    """Validate an optional scenario key; omitted keeps legacy worker default."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValidationError("scenario 必须是字符串", details={"field": "scenario"})
+    key = value.strip().lower()
+    if not key:
+        return None
+    if key not in SCENARIOS:
+        raise ValidationError(
+            "scenario 不合法",
+            details={"field": "scenario", "allowed": sorted(SCENARIOS)},
+        )
+    return key
+
+
 def create_ingestion_job(
     db: Database,
     *,
     source: str,
     mode: str = "run",
     idempotency_key: str | None = None,
+    scenario: str | None = None,
 ) -> Job:
     """Create (or idempotently return) an ``ingestion`` job."""
     clean_source = validate_source(source)
@@ -82,7 +101,10 @@ def create_ingestion_job(
             "mode 不合法", details={"field": "mode", "allowed": sorted(_ALLOWED_MODES)}
         )
     clean_key = normalize_idempotency_key(idempotency_key)
+    clean_scenario = normalize_scenario(scenario)
     payload: dict[str, Any] = {"source": clean_source, "mode": clean_mode}
+    if clean_scenario is not None:
+        payload["scenario"] = clean_scenario
     job = JobRepository(db).create(INGESTION_JOB_KIND, payload, idempotency_key=clean_key)
     if clean_key is not None and job.payload != payload:
         raise ClassMateError(

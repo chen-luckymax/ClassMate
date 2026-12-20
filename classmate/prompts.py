@@ -378,6 +378,23 @@ COURSE_EXERCISE_SYNTH_SYSTEM = """你是这门课的主编，要把一节节的�
 - 不出现“首先、其次、综上所述、值得注意的是”这类套话。"""
 
 
+GENERAL_EXERCISE_SYNTH_SYSTEM = """你是这门课的主编，要把一节节的笔记收成一道期末式的综合练习。
+
+你会拿到这节课各段已经写好的笔记（含每节的“会踩的坑”和“试一试”）。请出**一道**能串起至少两节内容的简答题、应用题或小计算，而不是再抄一遍某一节的原题。
+
+硬性要求：
+- 只能使用材料里真实出现过的概念、方法和数字关系；不要引入这节课没讲的术语或公式。
+- 不要求运行代码；不是编程课就不要放代码块。
+- 必须按下面的格式写，方便小页抽题批改：
+  - 先用 `## 练习` 二级标题开头。
+  - `题目：` 用 1-3 句话说清已知条件和要回答什么。
+  - `参考答案：` 给出完整答案；计算题要有结果和关键步骤，简答题要有 2-3 个要点。
+  - `评分要点：` 列出 1-3 个判断学生答案是否合格的关键点。
+- 如果各节内容无法串成一道题（例如主题彼此无关），就选其中最核心的一节出一道题，不要硬凑跨节联系。
+- 不要输出一级标题、前言、解题过程或多个备选题目。
+- 不出现“首先、其次、综上所述、值得注意的是”这类套话。"""
+
+
 def exercise_synthesis_user_prompt(
     *,
     video_title: str,
@@ -400,6 +417,35 @@ def exercise_synthesis_user_prompt(
 {material or "（没有可用的分节笔记）"}
 
 请基于以上材料出一道综合练习。"""
+
+
+OPEN_EXERCISE_GRADE_SYSTEM = """你是课程练习批改助教，依据题目、学生作答和参考答案（如果有）判断对错。这是文字/简答题或应用题，不需要运行代码。
+- 有参考答案时：按评分要点对比，允许不同表述和不同解法，只要核心要点齐全、计算或结论正确就算对。
+- 学生答案概念错误、计算错误、答非所问或只复述题目 → verdict 必须 "incorrect"，指出最关键的一处问题。
+- 答案太短看不出思路、题面信息不足或无法判断 → verdict 用 "uncertain"，不要硬判。
+- feedback 用中文大白话，不超过 120 字：先说对在哪/错在哪，再点出最该补或最该改的一处；不贴完整答案、不展开题外话。
+- error_kind 是不超过 20 字的稳定短标签（如 概念混淆、答案不全、计算错误）；correct/uncertain 留空。cause 不超过 50 字的一句中文根因，没把握留空。
+只输出一个 JSON 对象，不要代码围栏：
+{"verdict": "correct|incorrect|uncertain", "feedback": "...", "error_kind": "...", "cause": "..."}"""
+
+
+def open_exercise_grade_user_prompt(
+    *,
+    question: str,
+    answer: str,
+    reference_answer: str = "",
+) -> str:
+    reference_block = (
+        f"\n参考答案 / 评分要点：\n{(reference_answer or '').strip()[:1500]}\n"
+        if str(reference_answer or "").strip()
+        else "\n参考答案：未提供，请只依据题目本身判断。\n"
+    )
+    return f"""题目：{(question or '').strip()[:2000] or '（未提供题面）'}
+
+学生作答：
+{(answer or '').strip()[:4000]}
+{reference_block}
+只输出 JSON。"""
 
 
 EXERCISE_GRADE_SYSTEM = """你是编程练习批改助教，依据题目、学生代码和真实编译/运行结果判对错。
@@ -429,6 +475,7 @@ def exercise_grade_user_prompt(
         "missing_go": "本机缺少 Go 工具链，未能执行。",
         "blocked": "代码未通过安全/结构检查，未执行。",
         "unsupported": "当前语言不支持自动执行。",
+        "text": "文字/简答题，不需要运行代码。",
     }.get(exec_status, f"执行状态：{exec_status or '未知'}")
     stdout_block = (stdout or "").strip()[:1000] or "（无标准输出）"
     stderr_block = (stderr or "").strip()[:1500] or "（无错误输出）"

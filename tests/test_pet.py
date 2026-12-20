@@ -1251,7 +1251,7 @@ def test_card_practice_tab_empty_state_and_enter_shortcut(pa):
     assert not pa.card.practice_next_btn.isEnabled()
     assert not pa.card.practice_submit_btn.isEnabled()
     assert not pa.card.practice_code.isEnabled()
-    assert "还没有可运行" in pa.card.practice_statement.toPlainText()
+    assert "还没有可提交的练习题" in pa.card.practice_statement.toPlainText()
     # Empty-state result stays a compact hint line, not a stretched blank block.
     assert pa.card.practice_result.height() >= 28
     assert pa.card.practice_result.verticalScrollBar().maximum() == 0

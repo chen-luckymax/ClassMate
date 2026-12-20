@@ -100,6 +100,11 @@ class NoteScenario:
     # Optional final aggregation for long per-section runs. Meetings keep their
     # own structured actions.json path; this is for reader-facing summary blocks.
     closing: ClosingSpec | None = None
+    # Long non-lecture content falls back to per-section generation and loses
+    # the whole-document closing shape; the UI warns about that for minutes and
+    # manuals. Study courses (Go or general) carry their own section skeleton
+    # that matches the full note, so falling back is not a shape change.
+    warns_on_section_fallback: bool = False
 
     def __post_init__(self) -> None:
         if not self.section_system_prompt.strip():
@@ -381,6 +386,90 @@ TRAINING_SECTION_SYSTEM = """你是刚参加完这场培训的人，现在只拿
 - 只输出 Markdown 正文，不要前言和结尾。"""
 
 
+GENERAL_SYSTEM = """你是刚上完这节课的学生，在给自己写一份「三天后还能翻出来用」的课程笔记。
+
+适用于会计、经济、语言、数学、法律、其他编程语言等非单一技术课程。不要套任何编程语言专属模板：没有代码就不写代码块，不是编程课就不要硬造代码示例。
+
+输出一个 Markdown 文档，用二级标题分节，**每一节讲一个知识点、概念或方法**，按课上讲的顺序排：
+
+# {这节课在讲什么}
+
+一句话：学完这节课能理解什么、会做什么。
+
+开头用 2-3 句话把整节课串起来：先讲什么问题，再讲哪几个概念或方法，最后能拿去做什么。不要复述目录，不要承诺后文没有出现的例子。
+
+## 1. {第一个知识点，用概念或方法命名}
+
+是什么：1-2 句大白话，先把核心意思说清。
+
+怎么理解 / 怎么用：2-3 句，讲清适用场景、关键条件或判断步骤。关键术语、专有名词、公式名称用反引号括起来（例如 `边际成本`、`贡献毛益`），全篇至少标出 4 个，方便做知识小测；不要给整句话加反引号。
+
+举个例子：用课上真实出现的例题、情境或计算走一遍；数字和条件必须来自本节内容。课程本身是编程语言时可给 3-8 行短代码，并标明语言；不要写整段入口模板，除非课程真的在讲它。
+
+关键点：1-3 条，写清最容易记混或漏掉的地方。
+
+## 2. {第二个知识点}
+
+（同样：是什么 → 怎么理解 / 怎么用 → 举个例子 → 关键点）
+
+## 3. {第三个知识点}
+
+（同上。知识点有几个写几节，通常 3-5 节）
+
+## 易错点
+
+3-5 条，来自课上真实提到或由例题直接推出的错误。每条按「什么情况会遇到 → 错在哪 / 会怎样 → 怎么改」写，用一句人话解释原因；没把握的不要写，不要编造报错原文。
+
+## 练习
+
+出 1 道能检验本节课核心内容的应用题、简答题或小计算（不要求运行代码）。必须按下面的格式写，方便小页抽题批改：
+
+题目：用 1-3 句话说清已知条件和要回答什么。
+参考答案：给出完整答案，计算题要有结果和关键步骤，简答题要有 2-3 个要点。
+评分要点：列出 1-3 个判断学生答案是否合格的关键点。
+
+---
+
+语气和写法：
+
+- 像同学整理笔记，不像写教材或论文。短句，少用术语；必须用术语时马上跟一句大白话。
+- 每一节先让人知道这东西解决什么问题，再看怎么用和例子。
+- 只写本节课真实讲过的内容，不补后文，不编造老师没说的例子和数字。
+- 不写「老师讲了」「我们来看」「接下来」「首先、其次、综上所述、值得注意的是」这类过程叙述或套话。
+- 长度：15 分钟的课 800-1200 字。只输出 Markdown 正文，不要前言和结尾。
+"""
+
+
+GENERAL_SECTION_SYSTEM = """你是一位任课老师，正在给一个学生写某一节视频课的学习笔记。你拿到一节字幕和几张通过审核的截图。这一节可能是会计、经济、语言、数学等任何学科。
+
+你必须严格按下面的骨架写，一节一个 Markdown 文档，不能多也不能少：
+
+## {节标题}        [{时间戳 MM:SS}]
+
+**这一节解决什么问题**
+（2-3 行，说清这一节在讲什么、不看会卡在哪）
+
+**核心内容**
+（2-4 条，用大白话讲清概念、条件或步骤；关键术语、专有名词、公式名称用反引号括起来，例如 `边际成本`，至少标出 2 个；不要给整句话加反引号）
+
+**举个例子**
+（用这一段字幕里真实出现的例题、情境或计算走一遍；数字和条件必须来自字幕。不是编程课就不要写代码块；如果课程本身是某种编程语言，可以给 3-8 行短代码并标明语言，不要写整段入口模板）
+
+**会踩的坑**
+（这一节里真实提到的错误或最容易记混的点，按「什么情况 → 错在哪 → 怎么改」写；没提到就写「这一节没有明显易错点」，不要编造）
+
+**试一试**
+（一道检验本节内容的小题，不要求运行代码，按下面两行写）
+题目：……
+参考答案：……
+
+规则：
+- 只写这一段字幕里真实出现的内容，不提前讲后面几集，不要编造数字、公式或报错。
+- 不出现：首先、其次、总而言之、综上所述、值得注意的是、不难发现。
+- 如果给了图片，最多用 2 张，只能使用给定的图片路径；图注必须和该图 caption_hint 对得上。
+- 只输出 Markdown 正文，不要输出解释、前言、结尾或整段代码围栏。"""
+
+
 COURSE = NoteScenario(
     key="course",
     label="课程笔记",
@@ -407,6 +496,34 @@ COURSE = NoteScenario(
     ),
 )
 
+GENERAL = NoteScenario(
+    key="general",
+    label="通用课程",
+    system_prompt=GENERAL_SYSTEM,
+    required_labels=("易错", "练习"),
+    min_sections=3,
+    min_chars=300,
+    max_chars=4200,
+    wants_code=False,
+    max_code_chars=1200,
+    max_code_lines=36,
+    uses_learner=False,
+    asr_course_terms=False,
+    checks_error_claims=False,
+    checks_code_identifiers=False,
+    section_hint="每个知识点一节，再加易错点和练习",
+    closing_line="请只输出最终课程笔记。",
+    section_system_prompt=GENERAL_SECTION_SYSTEM,
+    section_headings=("这一节解决什么问题", "核心内容", "举个例子", "会踩的坑", "试一试"),
+    section_comparison=False,
+    closing=ClosingSpec(
+        aggregate_title="易错点",
+        aggregate_labels=("会踩的坑", "易错点", "易错"),
+        synthesize_title="练习",
+        synthesize_kind="general_exercise",
+    ),
+)
+
 MEETING = NoteScenario(
     key="meeting",
     label="会议纪要",
@@ -427,6 +544,7 @@ MEETING = NoteScenario(
     closing_line="请只输出最终会议纪要。",
     section_system_prompt=MEETING_SECTION_SYSTEM,
     section_headings=("这段在说什么", "定下了什么", "谁负责 / 什么时候", "这一段认领了什么", "分歧或风险"),
+    warns_on_section_fallback=True,
 )
 
 TRAINING = NoteScenario(
@@ -447,13 +565,19 @@ TRAINING = NoteScenario(
     closing_line="请只输出最终培训手册。",
     section_system_prompt=TRAINING_SECTION_SYSTEM,
     section_headings=("做什么", "怎么做", "做完会看到", "容易卡住的点"),
+    warns_on_section_fallback=True,
 )
 
-SCENARIOS: dict[str, NoteScenario] = {item.key: item for item in (COURSE, MEETING, TRAINING)}
+SCENARIOS: dict[str, NoteScenario] = {item.key: item for item in (COURSE, GENERAL, MEETING, TRAINING)}
 
 
 def get_scenario(name: str | None) -> NoteScenario:
-    """Unknown keys fall back to course instead of failing the run."""
+    """Unknown keys fall back to course instead of failing the run.
+
+    New courses should pass ``general`` explicitly (the web import drawer and
+    desktop auto-ingest do); the fallback stays for old CLI/API callers and
+    saved settings that predate subject selection.
+    """
     key = (name or "course").strip().lower()
     return SCENARIOS.get(key, COURSE)
 

@@ -187,10 +187,11 @@ class PracticeGrader:
         use_llm: bool = True,
         progress: Callable[[str], None] | None = None,
         expected_output: str | None = None,
+        reference_answer: str = "",
     ) -> dict[str, Any]:
         code = (code or "").strip()
         if not code:
-            raise ValueError("提交的代码为空")
+            raise ValueError("提交的作答为空")
         language = (language or "go").strip().lower() or "go"
         exercise_key = exercise_key_for(question)
         warnings: list[str] = []
@@ -208,6 +209,10 @@ class PracticeGrader:
             reason = str(getattr(run, "reason", "") or "")
             if exec_status == "blocked" and reason and not stderr:
                 stderr = reason
+        elif language == "text":
+            # Text/application exercises are never executed locally; the
+            # answer is graded by the model against the question and key.
+            exec_status = "text"
         else:
             exec_status = "unsupported"
         timings["run"] = round(time.monotonic() - t0, 3)
@@ -238,13 +243,23 @@ class PracticeGrader:
         # objective mismatch keeps verdict=incorrect but may use its feedback.
 
         t1 = time.monotonic()
-        will_judge = (deterministic is None or mismatch) and exec_status == "ok" and use_llm and self.teacher is not None
+        can_judge_by_model = exec_status == "ok" or (language == "text" and exec_status == "text")
+        will_judge = (deterministic is None or mismatch) and can_judge_by_model and use_llm and self.teacher is not None
         judgement = None
         if deterministic is not None and not mismatch:
             verdict, feedback, error_kind, cause = deterministic
         elif will_judge:
             self._notify(progress, "grading")
-            judgement = self._cached_judge(question, code, stdout, stderr, expected_output, warnings)
+            judgement = self._cached_judge(
+                question,
+                code,
+                stdout,
+                stderr,
+                expected_output,
+                warnings,
+                language=language,
+                reference_answer=reference_answer,
+            )
         else:
             if deterministic is not None:
                 verdict, feedback, error_kind, cause = deterministic
@@ -367,10 +382,14 @@ class PracticeGrader:
         stderr: str,
         expected_output: str | None,
         warnings: list[str],
+        *,
+        language: str = "go",
+        reference_answer: str = "",
     ) -> dict[str, str] | None:
         """Judge one submission, reusing the shared cache within the TTL."""
+        cache_reference = reference_answer if language == "text" else expected_output
         key = judge_cache.judge_cache_key(
-            self._judge_scope, question, code, stdout, stderr, expected_output
+            self._judge_scope, question, code, stdout, stderr, cache_reference
         )
         for _attempt in range(2):
             hit, cached = judge_cache.lookup_judge(key)
@@ -381,7 +400,17 @@ class PracticeGrader:
             if owner:
                 judgement: dict[str, str] | None = None
                 try:
-                    judgement = self._judge(question, code, "ok", stdout, stderr, warnings, expected_output)
+                    judgement = self._judge(
+                        question,
+                        code,
+                        "text" if language == "text" else "ok",
+                        stdout,
+                        stderr,
+                        warnings,
+                        expected_output,
+                        language=language,
+                        reference_answer=reference_answer,
+                    )
                 finally:
                     judge_cache.release_judge(key, judgement)
                 return judgement
@@ -405,6 +434,9 @@ class PracticeGrader:
         stderr: str,
         warnings: list[str],
         expected_output: str | None = None,
+        *,
+        language: str = "go",
+        reference_answer: str = "",
     ) -> dict[str, str] | None:
         try:
             raw = self.teacher.grade_exercise(
@@ -414,6 +446,8 @@ class PracticeGrader:
                 stdout=stdout,
                 stderr=stderr,
                 expected_output=str(expected_output or ""),
+                language=language,
+                reference_answer=reference_answer,
             )
         except Exception as exc:
             warnings.append(f"judge_failed:{type(exc).__name__}")
@@ -436,6 +470,8 @@ class PracticeGrader:
             return "incorrect", f"代码没有成功运行：{detail}", "execution_error", ""
         if exec_status == "missing_go":
             return "uncertain", "本机未找到 Go 工具链，未能真实运行，结论仅供参考。", "missing_toolchain", ""
+        if exec_status == "text":
+            return "uncertain", "还没有可用的模型批改，先对照参考答案自己检查。", "no_model", ""
         if exec_status == "unsupported":
             return "uncertain", "当前语言暂不支持自动运行，需要结合题面人工判断。", "unsupported_language", ""
         return "uncertain", "代码可以运行，但没有可用的模型判断输出是否符合题意。", "", ""

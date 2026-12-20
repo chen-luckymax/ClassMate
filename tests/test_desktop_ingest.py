@@ -308,6 +308,7 @@ def test_submit_short_video_uses_quick_and_idempotency_key(monkeypatch: pytest.M
     payload = captured[0]["payload"]
     assert payload["mode"] == "quick"
     assert payload["source"] == "https://www.douyin.com/video/7412345678901234567"
+    assert payload["scenario"] == "general"
     assert payload["idempotency_key"].startswith("auto:")
     # Repeated submission reuses the same idempotency key.
     desktop_ingest.submit_auto_ingest(object(), "https://www.douyin.com/video/7412345678901234567")

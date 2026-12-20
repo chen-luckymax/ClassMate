@@ -167,7 +167,7 @@ def test_zoom_editor_syncs_back_to_card_draft(pa, monkeypatch) -> None:
     card.practice_code.setPlainText("package main\n// starter")
 
     class FakeDialog:
-        def __init__(self, code: str, parent=None) -> None:
+        def __init__(self, code: str, parent=None, **_kwargs) -> None:
             self._code = code
 
         def exec(self) -> None:

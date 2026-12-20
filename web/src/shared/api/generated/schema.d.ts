@@ -809,6 +809,12 @@ export interface components {
             source_kind: string;
             /** History */
             history?: components["schemas"]["ExplanationHistoryTurn"][] | null;
+            /**
+             * Image
+             * @description 网页圈选裁剪图的 data URL 或 base64；直接交给视觉模型，不做 OCR
+             * @default
+             */
+            image: string;
         };
         /** FocusCaptureOut */
         FocusCaptureOut: {
@@ -930,6 +936,11 @@ export interface components {
             mode: string;
             /** Idempotency Key */
             idempotency_key?: string | null;
+            /**
+             * Scenario
+             * @description 内容类型：general=通用课程，course=Go 编程课，meeting=会议纪要，training=培训手册
+             */
+            scenario?: string | null;
         };
         /** JobOut */
         JobOut: {

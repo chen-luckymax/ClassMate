@@ -39,15 +39,16 @@ def submit_exercise(
     """One submission through the same service the HTTP API and the web UI use."""
     from .service import TaskService
 
-    return TaskService(settings).submit_exercise(
-        {
-            "code": code,
-            "question": exercise.question,
-            "language": exercise.language,
-            "run_id": run_id,
-        },
-        progress=progress,
-    )
+    payload = {
+        "code": code,
+        "question": exercise.question,
+        "language": exercise.language,
+        "run_id": run_id,
+    }
+    reference_answer = str(getattr(exercise, "reference_answer", "") or "")
+    if reference_answer:
+        payload["reference_answer"] = reference_answer
+    return TaskService(settings).submit_exercise(payload, progress=progress)
 
 
 def describe_result(result: dict[str, Any]) -> tuple[str, str]:

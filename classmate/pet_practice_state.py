@@ -23,6 +23,17 @@ STAGE_TEXT: dict[str, str] = {
     "formatting": "已运行，正在整理批改结果…",
 }
 
+STAGE_TEXT_ANSWER: dict[str, str] = {
+    "running": "正在提交你的答案…",
+    "grading": "正在对照题目和参考答案批改…",
+    "formatting": "正在整理批改结果…",
+}
+
+
+def stage_text(stage: str, *, is_text: bool = False) -> str:
+    table = STAGE_TEXT_ANSWER if is_text else STAGE_TEXT
+    return table.get(str(stage), table["running"])
+
 # Result box minimum height for a one-line hint. The result now grows to its
 # natural height instead of being capped by an internal scrolling box.
 RESULT_MIN_HEIGHT = 28

@@ -104,6 +104,18 @@ def test_course_report_still_says_course(tmp_path):
     assert data["actions"] is None
 
 
+def test_general_course_report_is_subject_neutral(tmp_path):
+    drafts = [
+        _section_draft("s1", 1, "**会踩的坑**\n- 把单位固定成本当成不变 → 产量增加会下降 → 先分清总额和单位额"),
+        _section_draft("s2", 2, "**会踩的坑**\n- 高低点法按成本选点 → 应改按业务量选点 → 先挑最高最低业务量"),
+    ]
+    data = _finalize_once(tmp_path, "general", drafts=drafts)
+    assert data["scenario"] == "general"
+    assert data["scenario_label"] == "通用课程"
+    assert data["actions"] is None
+    assert data["note_mode"] == "sections"
+
+
 def test_sectioned_meeting_merges_actions_into_note_and_json(tmp_path):
     drafts = [
         _section_draft("s1", 1, "**这一段认领了什么**\n- [ ] 灰度切流 — 张伟 — 12/20"),

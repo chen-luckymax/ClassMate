@@ -2762,6 +2762,19 @@
               }
             ],
             "title": "Idempotency Key"
+          },
+          "scenario": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(course|general|meeting|training)$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scenario",
+            "description": "内容类型：general=通用课程，course=Go 编程课，meeting=会议纪要，training=培训手册"
           }
         },
         "type": "object",

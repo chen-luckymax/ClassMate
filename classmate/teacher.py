@@ -10,9 +10,12 @@ from .models import CurationDecision, SectionDraft, SectionSpec
 from .prompts import (
     COURSE_EXERCISE_SYNTH_SYSTEM,
     EXERCISE_GRADE_SYSTEM,
+    GENERAL_EXERCISE_SYNTH_SYSTEM,
+    OPEN_EXERCISE_GRADE_SYSTEM,
     compact_teacher_user_prompt,
     exercise_grade_user_prompt,
     exercise_synthesis_user_prompt,
+    open_exercise_grade_user_prompt,
     teacher_user_prompt,
 )
 from .scenarios import NoteScenario, scenario_for
@@ -138,8 +141,9 @@ class Teacher:
             temperature=0.2,
         )
         markdown, title = normalize_compact_note(text, video_title, approved_frames)
-        markdown = apply_term_fixes(markdown, self.settings.term_fixes)
-        title = apply_term_fixes(title, self.settings.term_fixes)
+        if scenario.asr_course_terms:
+            markdown = apply_term_fixes(markdown, self.settings.term_fixes)
+            title = apply_term_fixes(title, self.settings.term_fixes)
         used_paths = set(re.findall(r"!\[.*?\]\(([^)\n]+)\)", markdown))
         used_frames = [f for f in approved_frames if str(f.get("markdown_path", "")) in used_paths]
         return SectionDraft(
@@ -232,8 +236,14 @@ class Teacher:
             learner=learner,
             style_context=style_context,
         )
+        synth_kind = getattr(getattr(scenario, "closing", None), "synthesize_kind", "")
+        system_prompt = (
+            GENERAL_EXERCISE_SYNTH_SYSTEM
+            if synth_kind == "general_exercise"
+            else COURSE_EXERCISE_SYNTH_SYSTEM
+        )
         text = self._chat(
-            COURSE_EXERCISE_SYNTH_SYSTEM,
+            system_prompt,
             {"role": "user", "content": prompt},
             used_images=0,
             max_tokens=int(self.settings.teacher_max_tokens),
@@ -254,6 +264,8 @@ class Teacher:
         stdout: str = "",
         stderr: str = "",
         expected_output: str = "",
+        language: str = "go",
+        reference_answer: str = "",
     ) -> str:
         """Return the raw grading JSON for one submission.
 
@@ -262,17 +274,26 @@ class Teacher:
         """
         if not self.llm or not self.llm.available():
             raise LLMError("练习批改需要文本模型。")
-        prompt = exercise_grade_user_prompt(
-            question=question,
-            code=code,
-            exec_status=exec_status,
-            stdout=stdout,
-            stderr=stderr,
-            expected_output=expected_output,
-        )
+        if language.strip().lower() == "text":
+            system = OPEN_EXERCISE_GRADE_SYSTEM
+            prompt = open_exercise_grade_user_prompt(
+                question=question,
+                answer=code,
+                reference_answer=reference_answer or expected_output,
+            )
+        else:
+            system = EXERCISE_GRADE_SYSTEM
+            prompt = exercise_grade_user_prompt(
+                question=question,
+                code=code,
+                exec_status=exec_status,
+                stdout=stdout,
+                stderr=stderr,
+                expected_output=expected_output,
+            )
         max_tokens = min(GRADE_MAX_TOKENS_CAP, int(self.settings.teacher_max_tokens))
         return self._chat(
-            EXERCISE_GRADE_SYSTEM,
+            system,
             {"role": "user", "content": prompt},
             used_images=0,
             max_tokens=max_tokens,

@@ -1,5 +1,13 @@
 import { useEffect } from "react";
+import type { IngestionScenario } from "../../../shared/api/client";
 import { useIngestionJob } from "../hooks/useIngestionJob";
+
+const SCENARIO_OPTIONS: Array<{ value: IngestionScenario; title: string; hint: string }> = [
+  { value: "general", title: "其他科目", hint: "会计、经济、语言等通用课程，按知识点整理" },
+  { value: "course", title: "Go 编程课", hint: "保留 Go 代码运行、改错和判分" },
+  { value: "meeting", title: "会议纪要", hint: "议题、结论、待办和风险" },
+  { value: "training", title: "培训手册", hint: "按步骤操作，带常见问题和练习" },
+];
 
 interface ImportDrawerProps {
   onClose: () => void;
@@ -22,7 +30,7 @@ export function ImportDrawer({ onClose, onDone, onToast }: ImportDrawerProps) {
     onToast("视频已导入，正在整理课堂笔记");
     onClose();
   };
-  const { source, setSource, mode, setMode, job, error, busy, submit } = useIngestionJob({
+  const { source, setSource, mode, setMode, scenario, setScenario, job, error, busy, submit } = useIngestionJob({
     onDone: done,
     onClose,
   });
@@ -62,15 +70,35 @@ export function ImportDrawer({ onClose, onDone, onToast }: ImportDrawerProps) {
               placeholder="https://www.bilibili.com/video/... 或 D:\\videos\\lesson.mp4"
             />
           </label>
-          <div className="import-modes" role="group" aria-label="导入方式">
-            <button type="button" className={mode === "quick" ? "active" : ""} disabled={busy} onClick={() => setMode("quick")}>
-              <b>快速整理</b>
-              <small>先出时间线和重点，适合马上要问</small>
-            </button>
-            <button type="button" className={mode === "run" ? "active" : ""} disabled={busy} onClick={() => setMode("run")}>
-              <b>完整课堂</b>
-              <small>转录、笔记、习题全部走完</small>
-            </button>
+          <div className="import-group">
+            <span className="import-group-label">这是什么内容？</span>
+            <div className="import-modes" role="group" aria-label="内容类型">
+              {SCENARIO_OPTIONS.map((option) => (
+                <button
+                  key={option.value}
+                  type="button"
+                  className={scenario === option.value ? "active" : ""}
+                  disabled={busy}
+                  onClick={() => setScenario(option.value)}
+                >
+                  <b>{option.title}</b>
+                  <small>{option.hint}</small>
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="import-group">
+            <span className="import-group-label">整理方式</span>
+            <div className="import-modes" role="group" aria-label="导入方式">
+              <button type="button" className={mode === "quick" ? "active" : ""} disabled={busy} onClick={() => setMode("quick")}>
+                <b>快速整理</b>
+                <small>先出时间线和重点，适合马上要问</small>
+              </button>
+              <button type="button" className={mode === "run" ? "active" : ""} disabled={busy} onClick={() => setMode("run")}>
+                <b>完整课堂</b>
+                <small>转录、笔记、习题全部走完</small>
+              </button>
+            </div>
           </div>
           {error && <p className="import-error" role="alert">{error}</p>}
           {job && (

@@ -60,6 +60,32 @@ def test_ingestion_post_returns_202_and_creates_queued_job(ingestion_ctx):
     assert events == ["job.created"]
 
 
+def test_ingestion_accepts_general_scenario_and_rejects_unknown(ingestion_ctx):
+    app, db, _ = ingestion_ctx
+    with TestClient(app) as client:
+        res = client.post(
+            "/api/v1/ingestions",
+            headers=_auth(),
+            json={
+                "source": "https://www.bilibili.com/video/BVaccounting",
+                "mode": "run",
+                "scenario": "general",
+            },
+        )
+        bad = client.post(
+            "/api/v1/ingestions",
+            headers=_auth(),
+            json={"source": "https://www.bilibili.com/video/BVx", "scenario": "history"},
+        )
+    assert res.status_code == 202
+    assert res.json()["payload"] == {
+        "source": "https://www.bilibili.com/video/BVaccounting",
+        "mode": "run",
+        "scenario": "general",
+    }
+    assert bad.status_code == 422
+
+
 def test_ingestion_idempotency_header_body_and_conflict(ingestion_ctx):
     app, db, _ = ingestion_ctx
     payload = {"source": "https://youtu.be/abc", "mode": "run"}
@@ -158,6 +184,10 @@ def test_create_ingestion_job_direct_validation(tmp_path: Path):
     job = create_ingestion_job(db, source="  https://b23.tv/x  ", mode="run")
     assert job.kind == INGESTION_JOB_KIND
     assert job.payload == {"source": "https://b23.tv/x", "mode": "run"}
+    with pytest.raises(ValidationError):
+        create_ingestion_job(db, source="https://x", scenario="nonsense")
+    general = create_ingestion_job(db, source="https://x", mode="quick", scenario=" General ")
+    assert general.payload["scenario"] == "general"
 
 
 def test_fake_runner_completes_ingestion_job_with_stages_and_events(ingestion_ctx):
