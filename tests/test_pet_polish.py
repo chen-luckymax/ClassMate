@@ -623,8 +623,9 @@ def test_daily_review_reminder_respects_dnd_and_focus(pa):
     pa._stop_focus()
     QApplication.processEvents()
     assert pa._maybe_review_reminder() is True
-    state = json.loads((pa.settings.data_dir / "pet_review.json").read_text(encoding="utf-8"))
+    state = load_review_state(pa.settings)
     assert state["last_ping"] == pa._today()
+    assert not (pa.settings.data_dir / "pet_review.json").exists()
     assert pa._maybe_review_reminder() is False, "only one reminder per day"
 
 

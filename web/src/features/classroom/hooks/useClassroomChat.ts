@@ -1,26 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import type { Note, NoteCue } from "../../../shared/api/client";
 import { appendPendingExchange, applyStopped, greetingMessage, type ChatMessage, type LevelAction } from "../services/chat";
-import { buildHistory } from "../services/chatHistory";
+import { buildHistory, loadRestoredChat } from "../services/chatHistory";
+import type { AskOptions, ChatOptions } from "../services/chatSessionTypes";
 import { runExplanation } from "../services/explainRunner";
 import { resolveAskContext, type AskContext } from "../services/askContext";
 import { DEFAULT_SOURCE_ID, sourceKindFor, type SourceKindId } from "../services/focusPick";
 import { makeFocusActions } from "../services/focusActions";
 import { buildHereFocus } from "../services/hereFocus";
 import { addExcerpt, clearExcerpts, removeExcerpt, type Excerpt } from "../services/multiFocus";
-import type { ClassroomSection } from "../services/noteModel";
-
-interface ChatOptions {
-  runId: string | null; note: Note | null; concept: string;
-  playhead: number | null; activeSection: ClassroomSection | null; cues: NoteCue[];
-}
-
-interface AskOptions {
-  level?: string; strategy?: string; focusText?: string; concept?: string;
-  playhead?: number | null; term?: string; anchor?: ChatMessage | null; bubbleLabel?: string;
-  /** Cropped screenshot chosen by the learner; sent straight to the vision model. */
-  image?: string;
-}
 
 export function useClassroomChat({ runId, note, concept, playhead, activeSection, cues }: ChatOptions) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -47,7 +34,18 @@ export function useClassroomChat({ runId, note, concept, playhead, activeSection
     setAsking(false); setInput(""); setLevel(""); setStrategy("");
     setFocusText(""); setSourceId(DEFAULT_SOURCE_ID);
     setCaptureOpen(false); setExcerpts([]); setPendingTerm("");
-    return () => askAbort.current?.abort();
+    let cancelled = false;
+    if (runId && note) {
+      void loadRestoredChat(runId, () => cancelled).then((restored) => {
+        if (!restored) return;
+        messageId.current = Math.max(messageId.current + 1, restored.nextId + 1);
+        setMessages((prev) => (prev.some((item) => !item.greeting) ? prev : restored.messages));
+      });
+    }
+    return () => {
+      cancelled = true;
+      askAbort.current?.abort();
+    };
   }, [runId, note]);
   useEffect(() => { chatEndRef.current?.scrollIntoView({ block: "end" }); }, [messages]);
 

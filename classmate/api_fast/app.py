@@ -25,6 +25,7 @@ from .http import (  # re-exported for tests and callers that inspect SSE helper
     resolve_after as _resolve_after,
     resolve_cursor as _resolve_cursor,
 )
+from .routers.chat import register_chat_routes
 from .routers.core import register_core_routes
 from .routers.focus import register_focus_routes
 from .routers.presence import register_presence_routes
@@ -118,6 +119,7 @@ def create_app(
     install_guards(app, _resolve_runtime)
     install_error_handlers(app)
     register_core_routes(app, _resolve_runtime)
+    register_chat_routes(app, _resolve_runtime)
     register_focus_routes(app, _resolve_runtime)
     register_presence_routes(app, _resolve_runtime)
     register_tutor_routes(app, _resolve_runtime, build_llm_generator)

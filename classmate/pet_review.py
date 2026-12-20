@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable
 
-from .utils import atomic_write_json, read_json
+from .core import Database, append_event, now_iso
+from .core.migrations import LATEST_VERSION
+from .utils import read_json
 
 REVIEW_STATE_FILE = "pet_review.json"
+_REVIEW_PREF_KEY = "pet_review_state"
 
 
 @dataclass(frozen=True)
@@ -113,8 +118,25 @@ def _state_path(settings: Any) -> Path:
     return Path(settings.data_dir) / REVIEW_STATE_FILE
 
 
-def load_review_state(settings: Any) -> dict[str, Any]:
-    data = read_json(_state_path(settings), {}) or {}
+def _rev_id(key: str) -> str:
+    return f"rev_{hashlib.sha1(key.encode('utf-8')).hexdigest()[:12]}"
+
+
+def _review_db(settings: Any, *, create: bool) -> Database | None:
+    db = Database.from_settings(settings)
+    try:
+        if not db.path.is_file():
+            if not create:
+                return None
+            db.initialize()
+        elif db.version() < LATEST_VERSION:
+            db.initialize()
+        return db
+    except Exception:
+        return None
+
+
+def _normalize_state(data: Any) -> dict[str, Any]:
     if not isinstance(data, dict):
         data = {}
     reminded = data.get("reminded")
@@ -131,9 +153,157 @@ def load_review_state(settings: Any) -> dict[str, Any]:
     }
 
 
-def save_review_state(settings: Any, state: dict[str, Any]) -> None:
+def _state_without_mastered(state: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "version": 1,
+        "last_ping": str(state.get("last_ping") or ""),
+        "reminded": {
+            str(k): [str(x) for x in v]
+            for k, v in (state.get("reminded") or {}).items()
+            if isinstance(v, list)
+        },
+    }
+
+
+def _mastered_ts(when: Any) -> str:
+    text = str(when or "").strip()
+    if len(text) == 10 and text[4] == "-" and text[7] == "-":
+        return f"{text}T00:00:00"
+    return text or now_iso()
+
+
+def _mastered_date(value: Any) -> str:
+    text = str(value or "").strip()
+    return text[:10] if len(text) >= 10 else text
+
+
+def _upsert_mastered(conn: Any, key: str, when: str, *, source: str = "pet_review") -> None:
+    when_ts = _mastered_ts(when)
+    row = conn.execute("SELECT 1 FROM review_items WHERE item_key = ?", (key,)).fetchone()
+    if row is not None:
+        conn.execute(
+            "UPDATE review_items SET last_result='mastered', due_at=NULL, updated_at=? WHERE item_key=?",
+            (when_ts, key),
+        )
+        return
+    question = ""
+    sub = conn.execute(
+        "SELECT question FROM submissions WHERE exercise_key = ? ORDER BY id DESC LIMIT 1",
+        (key,),
+    ).fetchone()
+    if sub is not None:
+        question = str(sub["question"] or "")
+    conn.execute(
+        "INSERT OR IGNORE INTO review_items "
+        "(id, item_key, question, answer, concept, due_at, interval_days, ease, last_result, "
+        "source_ref, created_at, updated_at) VALUES (?,?,?,?,?,NULL,1.0,2.5,'mastered',?,?,?)",
+        (_rev_id(key), key, question, "", "", source, when_ts, when_ts),
+    )
+
+
+def _import_legacy_state(conn: Any, settings: Any) -> dict[str, Any] | None:
+    path = _state_path(settings)
+    if not path.is_file():
+        return None
     try:
-        atomic_write_json(_state_path(settings), state)
+        state = _normalize_state(read_json(path, {}))
+    except Exception:
+        return None
+    for key, when in state["mastered"].items():
+        if key:
+            _upsert_mastered(conn, key, when, source="pet_review.json")
+    stored = json.dumps(_state_without_mastered(state), ensure_ascii=False)
+    conn.execute(
+        "INSERT INTO learner_prefs (key, value_json, updated_at) VALUES (?, ?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at",
+        (_REVIEW_PREF_KEY, stored, now_iso()),
+    )
+    return state
+
+
+def load_review_state(settings: Any) -> dict[str, Any]:
+    db = _review_db(settings, create=_state_path(settings).is_file())
+    if db is None:
+        return _normalize_state(read_json(_state_path(settings), {}) if _state_path(settings).is_file() else {})
+    try:
+        with db.transaction() as conn:
+            pref = conn.execute(
+                "SELECT value_json FROM learner_prefs WHERE key = ?", (_REVIEW_PREF_KEY,)
+            ).fetchone()
+            if pref is None:
+                imported = _import_legacy_state(conn, settings)
+                if imported is not None:
+                    return imported
+                base: dict[str, Any] = {}
+            else:
+                try:
+                    parsed = json.loads(pref["value_json"] or "{}")
+                except (TypeError, ValueError):
+                    parsed = {}
+                base = _normalize_state(parsed)
+                # Existing rows from the legacy importer still carry a mastered
+                # map. Fold it into review_items once, then keep only reminder
+                # bookkeeping in learner_prefs.
+                legacy_mastered = base.get("mastered") or {}
+                if legacy_mastered:
+                    for key, when in legacy_mastered.items():
+                        if key:
+                            _upsert_mastered(conn, key, when, source="pet_review.json")
+                    conn.execute(
+                        "UPDATE learner_prefs SET value_json=?, updated_at=? WHERE key=?",
+                        (
+                            json.dumps(_state_without_mastered(base), ensure_ascii=False),
+                            now_iso(),
+                            _REVIEW_PREF_KEY,
+                        ),
+                    )
+            mastered_rows = conn.execute(
+                "SELECT item_key, updated_at FROM review_items WHERE last_result = 'mastered'"
+            ).fetchall()
+        mastered = {
+            str(row["item_key"]): _mastered_date(row["updated_at"])
+            for row in mastered_rows
+            if str(row["item_key"] or "").strip()
+        }
+        return {
+            "version": 1,
+            "last_ping": str(base.get("last_ping") or ""),
+            "reminded": base.get("reminded", {}),
+            "mastered": mastered,
+        }
+    except Exception:
+        if _state_path(settings).is_file():
+            return _normalize_state(read_json(_state_path(settings), {}))
+        return _normalize_state({})
+
+
+def save_review_state(settings: Any, state: dict[str, Any]) -> None:
+    normalized = _normalize_state(state)
+    db = _review_db(settings, create=True)
+    if db is None:
+        return
+    try:
+        with db.transaction() as conn:
+            if "mastered" in state:
+                wanted = {str(k): str(v) for k, v in (state.get("mastered") or {}).items() if str(k).strip()} if isinstance(state.get("mastered"), dict) else {}
+                current_rows = conn.execute(
+                    "SELECT item_key, updated_at FROM review_items WHERE last_result='mastered'"
+                ).fetchall()
+                current = {str(row["item_key"]): str(row["updated_at"] or "") for row in current_rows}
+                for key, when in wanted.items():
+                    if key not in current or _mastered_date(current[key]) != _mastered_date(when):
+                        _upsert_mastered(conn, key, when, source="pet_review")
+                for key in sorted(set(current) - set(wanted)):
+                    conn.execute(
+                        "UPDATE review_items SET last_result='wrong', due_at=COALESCE(due_at, ?), updated_at=? "
+                        "WHERE item_key=? AND last_result='mastered'",
+                        (now_iso(), now_iso(), key),
+                    )
+            conn.execute(
+                "INSERT INTO learner_prefs (key, value_json, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at",
+                (_REVIEW_PREF_KEY, json.dumps(_state_without_mastered(normalized), ensure_ascii=False), now_iso()),
+            )
     except Exception:
         pass
 
@@ -168,7 +338,7 @@ def mark_reminder(settings: Any, state: dict[str, Any]) -> None:
 
 
 def record_review_pass(settings: Any, exercise_key: str, concept: str = "", *, today: str | None = None) -> bool:
-    """Write a passed redo back to learned concepts and the local review log."""
+    """Write a passed redo back to learned concepts and the unified review DB."""
     key = (exercise_key or "").strip()
     if not key:
         return False
@@ -186,9 +356,22 @@ def record_review_pass(settings: Any, exercise_key: str, concept: str = "", *, t
                 store.close()
         except Exception:
             mastered = False
-    state = load_review_state(settings)
-    state["mastered"][key] = today or datetime.now().date().isoformat()
-    save_review_state(settings, state)
+    db = _review_db(settings, create=True)
+    if db is not None:
+        when = (today or datetime.now().date().isoformat()).strip()[:32]
+        try:
+            with db.transaction() as conn:
+                _upsert_mastered(conn, key, when, source="pet_review")
+                append_event(
+                    conn,
+                    "review.item_mastered",
+                    "review_item",
+                    key,
+                    {"item_key": key, "mastered": True, "source": "pet_review"},
+                    source="pet_review",
+                )
+        except Exception:
+            pass
     return mastered
 
 

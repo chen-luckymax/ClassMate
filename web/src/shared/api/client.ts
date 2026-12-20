@@ -1,5 +1,6 @@
 import { ApiError, request } from "./http";
 import type {
+  ChatHistory,
   Course,
   ExplanationPreferences,
   ExplanationPreferencesPatch,
@@ -114,6 +115,12 @@ export function fetchJob(jobId: string, signal?: AbortSignal): Promise<Job> {
 
 export function fetchNote(runId: string, signal?: AbortSignal): Promise<Note> {
   return request<Note>(`/api/v1/notes/${encodeURIComponent(runId)}`, { signal });
+}
+
+/** Shared chat transcript persisted in SQLite (same history as the desktop pet). */
+export function fetchChatHistory(runId: string, limit = 200, signal?: AbortSignal): Promise<ChatHistory> {
+  const query = new URLSearchParams({ run_id: runId, limit: String(limit) });
+  return request<ChatHistory>(`/api/v1/chat?${query.toString()}`, { signal });
 }
 
 export function fetchLearnerMe(signal?: AbortSignal): Promise<LearnerMe> {

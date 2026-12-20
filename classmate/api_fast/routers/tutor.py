@@ -9,6 +9,7 @@ from typing import Any, Callable
 from fastapi import FastAPI, Request
 
 from ... import chat_reply
+from ...chat_store import ChatStore
 from ...core import ClassMateError, Database
 from ...learner import LearnerRepository
 from ...tutor import TutorService, answer_image_data_url
@@ -146,6 +147,71 @@ def _chat_result(payload: ExplanationRequest, reply: chat_reply.ChatReply) -> di
     }
 
 
+def _persist_chat(
+    db: Database | None,
+    run_id: str,
+    role: str,
+    content: str,
+    *,
+    source: str = "",
+    meta: dict[str, Any] | None = None,
+) -> None:
+    if db is None:
+        return
+    try:
+        ChatStore(db).append(run_id, role, content, source=source, meta=meta)
+    except Exception:
+        LOGGER.debug("persist chat message failed", exc_info=True)
+
+
+def _user_chat_meta(payload: ExplanationRequest) -> dict[str, Any]:
+    return {
+        "concept": payload.concept,
+        "level": payload.level,
+        "strategy": payload.strategy,
+        "source_kind": payload.source_kind,
+        "focus_text": payload.focus_text,
+        "focus_context": payload.focus_context,
+        "playhead": payload.playhead,
+        "has_image": bool(payload.image),
+    }
+
+
+def _assistant_chat_meta(
+    result: dict[str, Any],
+    payload: ExplanationRequest,
+    *,
+    error: bool = False,
+    stopped: bool = False,
+) -> dict[str, Any]:
+    return {
+        "anchors": result.get("anchors", [])[:12],
+        "grounded": bool(result.get("grounded")),
+        "mode": str(result.get("mode") or "scaffold"),
+        "degraded": bool(result.get("degraded")),
+        "explanation_id": str(result.get("id") or ""),
+        "concept": str(result.get("concept") or payload.concept),
+        "level": str(result.get("level") or payload.level),
+        "strategy": str(result.get("strategy") or payload.strategy),
+        "source_kind": str(result.get("source_kind") or payload.source_kind),
+        "playhead": payload.playhead,
+        "focus_text": payload.focus_text,
+        "focus_context": payload.focus_context,
+        "error": bool(error),
+        "stopped": bool(stopped),
+    }
+
+
+def _result_chat_source(payload: ExplanationRequest, result: dict[str, Any]) -> str:
+    if payload.image and result.get("mode") == "vision":
+        return "依据截图"
+    if result.get("grounded"):
+        return "依据课程"
+    if result.get("mode") in {"chat", "model", "vision"}:
+        return "通用"
+    return ""
+
+
 async def explanation_events(
     request: Request,
     tutor: TutorService,
@@ -160,6 +226,33 @@ async def explanation_events(
     yield ": waiting\n\n"
     if await request.is_disconnected():
         return
+    run_id = str(payload.media_id or "")
+    _persist_chat(db, run_id, "user", payload.question, meta=_user_chat_meta(payload))
+    finished = False
+
+    def save_answer(
+        content: str,
+        *,
+        source: str = "",
+        result: dict[str, Any] | None = None,
+        error: bool = False,
+        stopped: bool = False,
+    ) -> None:
+        nonlocal finished
+        if finished:
+            return
+        finished = True
+        if db is None:
+            return
+        _persist_chat(
+            db,
+            run_id,
+            "assistant",
+            content,
+            source=source,
+            meta=_assistant_chat_meta(result or {}, payload, error=error, stopped=stopped),
+        )
+
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[str] = asyncio.Queue()
 
@@ -174,7 +267,9 @@ async def explanation_events(
         return
     if is_image:
         if settings is None:
-            yield sse("error", {"code": "internal_error", "message": "缺少运行配置，无法看图"})
+            message = "缺少运行配置，无法看图"
+            save_answer(message, error=True)
+            yield sse("error", {"code": "internal_error", "message": message})
             return
         coro = asyncio.to_thread(
             answer_image_data_url,
@@ -186,7 +281,9 @@ async def explanation_events(
         )
     elif is_chat:
         if settings is None:
-            yield sse("error", {"code": "internal_error", "message": "缺少运行配置，无法回复"})
+            message = "缺少运行配置，无法回复"
+            save_answer(message, error=True)
+            yield sse("error", {"code": "internal_error", "message": message})
             return
         coro = asyncio.to_thread(
             chat_reply.chat_reply,
@@ -221,17 +318,23 @@ async def explanation_events(
             yield event
         raw = await task
     except asyncio.CancelledError:
+        if pieces:
+            save_answer("".join(pieces), stopped=True)
         return
     except ClassMateError as exc:
+        save_answer(exc.message, error=True)
         yield sse("error", {"code": exc.code, "message": exc.message, "details": exc.details})
         return
     except Exception as exc:
         if is_image or is_chat:
             message = str(exc) if str(exc).strip() else "小页暂时没能回复，请稍后再试"
+            save_answer(message, error=True)
             yield sse("error", {"code": "vision_error" if is_image else "chat_error", "message": message})
             return
         LOGGER.exception("explanation stream failed")
-        yield sse("error", {"code": "internal_error", "message": "讲解生成失败，请稍后再试"})
+        message = "讲解生成失败，请稍后再试"
+        save_answer(message, error=True)
+        yield sse("error", {"code": "internal_error", "message": message})
         return
     if is_image:
         result = raw
@@ -239,6 +342,8 @@ async def explanation_events(
         result = _chat_result(payload, raw)
     else:
         result = _enrich_explanation(db, raw, payload.focus_text)
+    answer = str(result["answer"] or "")
+    save_answer(answer, source=_result_chat_source(payload, result), result=result)
     if await request.is_disconnected():
         return
     yield sse(
@@ -255,7 +360,6 @@ async def explanation_events(
     )
     for anchor in result["anchors"]:
         yield sse("anchor", anchor)
-    answer = str(result["answer"] or "")
     if not pieces:
         # Non-streaming generator/test path keeps the old chunked replay.
         for index in range(0, len(answer), 64):
@@ -324,21 +428,43 @@ def register_tutor_routes(app: FastAPI, resolve_runtime, generator_builder) -> N
     @app.post("/api/v1/explanations", response_model=ExplanationOut, responses=PROTECTED_RESPONSES)
     def explanations(payload: ExplanationRequest):
         active_settings, active_db, _ = resolve_runtime()
-        result = tutor_for(active_settings, active_db, payload.use_model, generator_builder).explain(
-            payload.question,
-            media_id=payload.media_id,
-            playhead=payload.playhead,
-            concept=payload.concept,
-            top_k=payload.top_k,
-            model_requested=payload.use_model,
-            history=_history_turns(payload),
-            focus_text=payload.focus_text,
-            focus_context=payload.focus_context,
-            level=payload.level,
-            strategy=payload.strategy,
-            source_kind=payload.source_kind,
+        run_id = str(payload.media_id or "")
+        _persist_chat(active_db, run_id, "user", payload.question, meta=_user_chat_meta(payload))
+        try:
+            result = tutor_for(active_settings, active_db, payload.use_model, generator_builder).explain(
+                payload.question,
+                media_id=payload.media_id,
+                playhead=payload.playhead,
+                concept=payload.concept,
+                top_k=payload.top_k,
+                model_requested=payload.use_model,
+                history=_history_turns(payload),
+                focus_text=payload.focus_text,
+                focus_context=payload.focus_context,
+                level=payload.level,
+                strategy=payload.strategy,
+                source_kind=payload.source_kind,
+            )
+            result = _enrich_explanation(active_db, result, payload.focus_text)
+        except Exception as exc:
+            message = exc.message if isinstance(exc, ClassMateError) else "讲解生成失败，请稍后再试"
+            _persist_chat(
+                active_db,
+                run_id,
+                "assistant",
+                message,
+                meta=_assistant_chat_meta({}, payload, error=True),
+            )
+            raise
+        _persist_chat(
+            active_db,
+            run_id,
+            "assistant",
+            str(result.get("answer") or ""),
+            source=_result_chat_source(payload, result),
+            meta=_assistant_chat_meta(result, payload),
         )
-        return _enrich_explanation(active_db, result, payload.focus_text)
+        return result
 
     @app.post(
         "/api/v1/explanations/stream",

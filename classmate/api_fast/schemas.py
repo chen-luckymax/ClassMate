@@ -258,6 +258,22 @@ class ExplanationOut(BaseModel):
     focus_text: str = ""
 
 
+class ChatMessageOut(BaseModel):
+    id: int
+    run_id: str = ""
+    role: Literal["user", "assistant"] = "assistant"
+    content: str = ""
+    source: str = ""
+    meta: dict[str, Any] = Field(default_factory=dict)
+    created_at: str = ""
+    updated_at: str = ""
+
+
+class ChatHistoryOut(BaseModel):
+    run_id: str = ""
+    messages: list[ChatMessageOut] = Field(default_factory=list)
+
+
 class LearnerSignalOut(BaseModel):
     concept: str
     signal: str

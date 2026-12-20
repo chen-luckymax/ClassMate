@@ -145,13 +145,13 @@ def test_migration_v6_to_v7_keeps_old_rows_and_adds_columns(tmp_path: Path):
     )
     conn.commit()
 
-    assert apply_migrations(conn) == 7
+    assert apply_migrations(conn) == Database.supported_version()
     row = conn.execute("SELECT item_key, last_result FROM review_items WHERE item_key='old_key'").fetchone()
     assert row is not None and row[1] == "wrong"
     columns = {str(r[1]) for r in conn.execute("PRAGMA table_info(review_items)")}
     assert {"starred", "needs_work", "times_reviewed", "correct_count", "last_reviewed_at", "source_title"} <= columns
     tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert {"study_sessions", "review_answers"} <= tables
+    assert {"study_sessions", "review_answers", "chat_messages"} <= tables
     focus = conn.execute("SELECT minutes FROM focus_sessions WHERE id='f_old'").fetchone()
     assert float(focus[0]) == 20.0
     conn.close()

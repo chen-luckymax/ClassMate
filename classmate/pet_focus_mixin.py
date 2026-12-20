@@ -70,6 +70,7 @@ class PetFocusMixin:
                 message["error"] = True
             else:
                 message.pop("error", None)
+            self._update_chat_message(run_id, message)
             return
         if not append_if_missing:
             return

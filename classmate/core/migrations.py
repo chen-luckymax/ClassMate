@@ -587,6 +587,31 @@ def migration_7(conn: sqlite3.Connection) -> None:
         conn.execute(statement)
 
 
+V8_TABLES: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS chat_messages (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      run_id     TEXT NOT NULL DEFAULT '',
+      role       TEXT NOT NULL DEFAULT 'assistant',
+      content    TEXT NOT NULL DEFAULT '',
+      source     TEXT NOT NULL DEFAULT '',
+      meta_json  TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_chat_messages_run ON chat_messages(run_id, id)",
+)
+
+
+def migration_8(conn: sqlite3.Connection) -> None:
+    # Local memory base: shared chat transcript for the web classroom and the
+    # desktop pet. Additive only; existing legacy JSON stays readable by the
+    # one-time import path, but runtime reads/writes go through SQLite.
+    for statement in V8_TABLES:
+        conn.execute(statement)
+
+
 def migration_5(conn: sqlite3.Connection) -> None:
     # B2 step 4: unified learner evidence + tutor anchors (FTS5 trigram).
     _add_missing_columns(conn, "concepts", CONCEPT_V5_COLUMNS)
@@ -609,6 +634,7 @@ MIGRATIONS: tuple[tuple[int, str, Callable[[sqlite3.Connection], None]], ...] = 
     (5, "learner_tutor_v5", migration_5),
     (6, "explanation_focus_flow_v6", migration_6),
     (7, "study_sessions_review_history_v7", migration_7),
+    (8, "chat_memory_v8", migration_8),
 )
 LATEST_VERSION = MIGRATIONS[-1][0]
 

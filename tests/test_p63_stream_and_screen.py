@@ -236,6 +236,7 @@ def test_web_capture_is_full_viewport_overlay_not_small_preview_modal():
     selection_hook = (ROOT / "web/src/features/classroom/hooks/useCaptureSelection.ts").read_text(encoding="utf-8")
     panel = (ROOT / "web/src/features/classroom/components/FocusCapturePanel.tsx").read_text(encoding="utf-8")
     chat_hook = (ROOT / "web/src/features/classroom/hooks/useClassroomChat.ts").read_text(encoding="utf-8")
+    session_types = (ROOT / "web/src/features/classroom/services/chatSessionTypes.ts").read_text(encoding="utf-8")
     runner = (ROOT / "web/src/features/classroom/services/explainRunner.ts").read_text(encoding="utf-8")
     css = (ROOT / "web/src/styles/capture.css").read_text(encoding="utf-8")
     assert "postFocusCapture" not in hook
@@ -250,5 +251,6 @@ def test_web_capture_is_full_viewport_overlay_not_small_preview_modal():
     assert "selected && boxStyle" in overlay  # selection box only exists after the user draws
     assert "selected && !busy && !disabled" in overlay
     assert "onSend(cropped.toDataURL" in selection_hook
-    assert "image?: string" in chat_hook
+    assert "image?: string" in session_types
+    assert "image?: string" not in chat_hook  # hook stays within the code-audit line budget
     assert "image: input.image" in runner

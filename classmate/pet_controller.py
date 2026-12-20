@@ -33,6 +33,7 @@ from .desktop_runs import (
 )
 from .pet_auto_focus import AutoFocusTracker
 from .pet_chat_html import persist_chat_image
+from .pet_chat_store_mixin import MAX_HISTORY_MESSAGES, PetChatStoreMixin
 from .pet_focus import FocusTimer
 from .pet_focus_mixin import PetFocusMixin
 from .pet_prefs import auto_focus_enabled
@@ -51,8 +52,6 @@ from .voice_warmup import WarmupTracker, run_load
 
 LOGGER = logging.getLogger(__name__)
 
-MAX_HISTORY_MESSAGES = 40
-
 # Recording preview timer tick interval (ms). Preview decode cadence and slice
 # limits live in :mod:`classmate.pet_voice_mixin`.
 _VOICE_PREVIEW_MS = 800
@@ -65,7 +64,7 @@ QUICK_PROMPTS = {
 }
 
 
-class PetController(PetVoiceMixin, PetFocusMixin, QObject):
+class PetController(PetChatStoreMixin, PetVoiceMixin, PetFocusMixin, QObject):
     stateChanged = Signal(str)
     statusChanged = Signal(str)
     contextChanged = Signal()
@@ -121,6 +120,10 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
         self.busy = False
         self.last_answer = ""
         self.conversations: dict[str, list[dict[str, Any]]] = {}
+        self._chat_store: Any = None
+        self._chat_loaded: set[str] = set()
+        self._chat_last_id: dict[str, int] = {}
+        self._chat_synced_at: dict[str, float] = {}
         self.pet_state = "idle"
         self.status = "正在找正在看的课…"
         self.recorder: Any = None
@@ -269,18 +272,6 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
         self._set_state(target, hold_ms=hold_ms)
     def _note_affect(self, fact: str) -> None:
         self.affect = pet_affect.update(self.affect, fact, now=time.monotonic())
-    def _chat(self, run_id: str) -> list[dict[str, Any]]:
-        return self.conversations.setdefault(run_id, [])
-    def _append_chat(self, run_id: str, message: dict[str, Any]) -> None:
-        history = self._chat(run_id)
-        history.append(message)
-        overflow = len(history) - MAX_HISTORY_MESSAGES
-        if overflow > 0:
-            del history[:overflow]
-    def current_chat(self) -> list[dict[str, Any]]:
-        if not self.run:
-            return []
-        return self._chat(str(self.run["run_id"]))
     def _read_watching(self) -> dict[str, Any] | None:
         """Last real-browser watching snapshot; ``None`` when unavailable."""
         try:
