@@ -21,8 +21,9 @@ from .utils import apply_term_fixes, format_timestamp, short_course_title
 # A grading answer is one short JSON object, not a lecture note. Cap the output
 # budget and give the call a short timeout with no retry: a judge that fails
 # once falls back to the deterministic execution signal instead of doubling
-# latency.
-GRADE_MAX_TOKENS_CAP = 300
+# latency. The JSON carries a short feedback (≤80 字), a short error_kind and a
+# ≤40 字 cause, so 200 tokens leaves headroom without truncating the object.
+GRADE_MAX_TOKENS_CAP = 200
 GRADE_TIMEOUT = 30.0
 
 

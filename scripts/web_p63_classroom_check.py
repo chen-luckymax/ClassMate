@@ -13,6 +13,9 @@ untouched. The script drives a real Chrome over CDP against the built SPA
 - ``artifacts/self-check/latest/p63-practice-figure.png``
 - ``artifacts/self-check/latest/p63-concept-help-bottom.png``
 - ``artifacts/self-check/latest/p63-web-multi-focus.png``
+- ``artifacts/self-check/latest/p63-focus-popover.png``
+- ``artifacts/self-check/latest/p63-screenshot-no-share.png``
+- ``artifacts/self-check/latest/p63-focus-coexist.png``
 - ``artifacts/self-check/latest/p63-here-unsure-followup.png``
 - ``artifacts/self-check/latest/p63-classroom.json``
 
@@ -43,6 +46,7 @@ sys.path.insert(0, str(ROOT))
 from classmate.api_fast.app import create_app
 from classmate.config import Settings
 from classmate.core import Database
+from p63_focus_scenes import scene_coexist, scene_focus_popover, scene_screenshot
 
 RUN_ID = "p63_web_classroom"
 TOKEN = "p63-classroom-check-token"
@@ -308,25 +312,17 @@ def _close_browser(cdp: _Cdp, proc: subprocess.Popen[Any]) -> None:
 
 # -- DOM probes ------------------------------------------------------------------
 
-_FIGURES_JS = """
-(() => [...document.querySelectorAll('.note-figure img')].map(img => ({
-  src: img.getAttribute('src') || '',
-  naturalWidth: img.naturalWidth,
-  complete: img.complete,
-})))()
-"""
+_FIGURES_JS = "(() => [...document.querySelectorAll('.note-figure img')].map(i => ({src: i.getAttribute('src') || '', naturalWidth: i.naturalWidth})))()"
 
 _RAIL_JS = """
 (() => {
   const heads = [...document.querySelectorAll('.rail-head')];
-  const target = heads.find(h => h.querySelector('b')?.textContent?.trim() === '本节术语');
-  if (!target) return null;
-  return {
-    title: target.querySelector('b')?.textContent?.trim() || '',
-    subtitle: target.querySelector('span')?.textContent?.trim() || '',
+  const t = heads.find(h => h.querySelector('b')?.textContent?.trim() === '本节术语');
+  if (!t) return null;
+  return {title: t.querySelector('b')?.textContent?.trim() || '',
+    subtitle: t.querySelector('span')?.textContent?.trim() || '',
     chips: document.querySelectorAll('.concept-chip').length,
-    hasMastery: !!document.querySelector('.concept-mastery'),
-  };
+    hasMastery: !!document.querySelector('.concept-mastery')};
 })()
 """
 
@@ -335,61 +331,19 @@ _POPOVER_BBOX_JS = """
   const p = document.querySelector('.term-help-popover');
   if (!p) return null;
   const r = p.getBoundingClientRect();
-  return {
-    text: p.textContent.trim(),
-    top: r.top, bottom: r.bottom, left: r.left, right: r.right,
-    innerWidth: window.innerWidth, innerHeight: window.innerHeight,
-  };
+  return {text: p.textContent.trim(), top: r.top, bottom: r.bottom, left: r.left, right: r.right,
+    innerWidth: window.innerWidth, innerHeight: window.innerHeight};
 })()
 """
 
-_QUICK_ACTION_JS = """
-(() => [...document.querySelectorAll('.quick-actions .quick-btn')].map(b => (b.textContent || '').trim()))()
-"""
+_QUICK_ACTION_JS = "(() => [...document.querySelectorAll('.quick-actions .quick-btn')].map(b => (b.textContent || '').trim()))()"
 
-_CHIP_JS = """
+_LAST_MSG_JS = """
 (() => {
-  const chip = document.querySelector('.focus-chip');
-  if (!chip) return null;
-  return {
-    preview: chip.querySelector('.focus-chip-text')?.textContent?.trim() || '',
-    more: chip.querySelector('.focus-more')?.textContent?.trim() || '',
-  };
-})()
-"""
-
-_MENU_ITEMS_JS = """
-(() => [...document.querySelectorAll('.focus-menu-item:not(.focus-menu-clear)')].map(i => ({
-  text: i.querySelector('.focus-menu-text')?.textContent?.trim() || '',
-  removable: !!i.querySelector('.focus-menu-remove'),
-})))()
-"""
-
-def _select_js(selector: str) -> str:
-    sel = json.dumps(selector)
-    return (
-        "(() => { const el = document.querySelector(" + sel + ");"
-        " if (!el) return '';"
-        " const range = document.createRange(); range.selectNodeContents(el);"
-        " const s = window.getSelection(); s.removeAllRanges(); s.addRange(range);"
-        " document.dispatchEvent(new MouseEvent('mouseup', {bubbles: true}));"
-        " return s.toString(); })()"
-    )
-
-
-_LAST_PET_TEXT_JS = """
-(() => {
-  const nodes = [...document.querySelectorAll('.msg.pet .msg-text')];
-  const last = nodes[nodes.length - 1];
-  return last ? last.textContent.trim() : '';
-})()
-"""
-
-_LAST_USER_BUBBLE_JS = """
-(() => {
-  const nodes = [...document.querySelectorAll('.msg.user .msg-text')];
-  const last = nodes[nodes.length - 1];
-  return last ? last.textContent.trim() : '';
+  const last = sel => [...document.querySelectorAll(sel)].pop();
+  const pet = last('.msg.pet .msg-text');
+  const user = last('.msg.user .msg-text');
+  return {pet: pet ? pet.textContent.trim() : '', user: user ? user.textContent.trim() : ''};
 })()
 """
 
@@ -463,27 +417,13 @@ def _walk(base_url: str, hits: list[dict[str, Any]], out_dir: Path) -> dict[str,
         cdp.eval(session_id, "(() => { document.querySelector('.concept-help')?.click(); return true; })()")
         time.sleep(0.2)
 
-        # Scene 3: multi-select excerpts, +N list, single delete, merged focus text.
-        cdp.eval(session_id, "(() => { const b=[...document.querySelectorAll('.capture-entry')].find(x=>(x.textContent||'').trim()==='划词'); if(b) b.click(); return true; })()")
-        time.sleep(0.3)
-        for selector in [".note-markdown p", ".note-markdown li"]:
-            cdp.eval(session_id, _select_js(selector))
-            time.sleep(0.2)
-        # Esc exits picking mode but must keep the already circled excerpts.
-        cdp.eval(session_id, "(() => { document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true})); return true; })()")
-        time.sleep(0.2)
-        chip = cdp.eval(session_id, _CHIP_JS) or {}
-        evidence["focus_chip"] = chip
-        cdp.eval(session_id, "(() => { document.querySelector('.focus-more')?.click(); return true; })()")
-        time.sleep(0.3)
-        menu = cdp.eval(session_id, _MENU_ITEMS_JS) or []
-        evidence["excerpt_list"] = menu
+        # Scene 3: multi-select excerpts + popover viewport; server screenshot;
+        # circled excerpts and screenshot text coexist in one focus list.
+        scene_focus_popover(cdp, session_id, out_dir, evidence, _wait_for)
         (out_dir / "p63-web-multi-focus.png").write_bytes(cdp.screenshot(session_id))
-        if menu:
-            cdp.eval(session_id, "(() => { document.querySelector('.focus-menu-remove')?.click(); return true; })()")
-            time.sleep(0.2)
-        menu_after = cdp.eval(session_id, _MENU_ITEMS_JS) or []
-        evidence["excerpt_list_after_delete"] = menu_after
+        capture_confirmed = scene_screenshot(cdp, session_id, out_dir, evidence)
+        scene_coexist(cdp, session_id, out_dir, evidence)
+        evidence["capture_confirmed"] = capture_confirmed
 
         # Submit a plain question; focus_text must carry the merged excerpts.
         before = len(hits)
@@ -519,11 +459,13 @@ def _walk(base_url: str, hits: list[dict[str, Any]], out_dir: Path) -> dict[str,
         answer_text = ""
         while time.monotonic() < deadline:
             stop = cdp.eval(session_id, "!!document.querySelector('.stop-btn')")
-            answer_text = cdp.eval(session_id, _LAST_PET_TEXT_JS) or ""
+            msg = cdp.eval(session_id, _LAST_MSG_JS) or {}
+            answer_text = msg.get("pet") or ""
             if answer_text and not stop:
                 break
             time.sleep(0.3)
-        evidence["here_unsure"] = {"body": body_here, "answer": answer_text, "bubble": cdp.eval(session_id, _LAST_USER_BUBBLE_JS) or ""}
+        here_msg = cdp.eval(session_id, _LAST_MSG_JS) or {}
+        evidence["here_unsure"] = {"body": body_here, "answer": answer_text, "bubble": here_msg.get("user") or ""}
 
         before = len(hits)
         cdp.eval(session_id, "(() => { const b=[...document.querySelectorAll('.quick-btn')].find(x=>(x.textContent||'').trim()==='举个例子'); if(b) b.click(); return true; })()")
@@ -532,61 +474,26 @@ def _walk(base_url: str, hits: list[dict[str, Any]], out_dir: Path) -> dict[str,
         follow_answer = ""
         while time.monotonic() < deadline:
             stop = cdp.eval(session_id, "!!document.querySelector('.stop-btn')")
-            follow_answer = cdp.eval(session_id, _LAST_PET_TEXT_JS) or ""
+            msg = cdp.eval(session_id, _LAST_MSG_JS) or {}
+            follow_answer = msg.get("pet") or ""
             if follow_answer and not stop:
                 break
             time.sleep(0.3)
-        evidence["follow_up"] = {"body": body_follow, "answer": follow_answer, "bubble": cdp.eval(session_id, _LAST_USER_BUBBLE_JS) or ""}
+        follow_msg = cdp.eval(session_id, _LAST_MSG_JS) or {}
+        evidence["follow_up"] = {"body": body_follow, "answer": follow_answer, "bubble": follow_msg.get("user") or ""}
         (out_dir / "p63-here-unsure-followup.png").write_bytes(cdp.screenshot(session_id))
 
-        evidence["uncovered"].append("真实 getDisplayMedia 屏幕分享未在脚本中完成授权（headless 下走取消/兜底路径）。")
         evidence["uncovered"].append("划词选区由脚本按段落注入；未模拟人手拖拽轨迹。")
-        evidence["uncovered"].append("多条摘录合并 focus_text 的拼接在脚本中只验证到单条（先删除一条再提交）；两条以上拼接走纯函数逻辑，无 JS 单测 runner。")
         evidence["uncovered"].append("网页端无真实播放器实时播放头；playhead 取自当前小节起止。")
+        if not capture_confirmed:
+            evidence["uncovered"].append("截图识别未确认落库（OCR 未返回文字）；并存断言仅覆盖划词分块。")
     finally:
         if cdp is not None and proc is not None:
             _close_browser(cdp, proc)
     return evidence
 
 
-def main() -> int:
-    out_dir = ROOT / "artifacts" / "self-check" / "latest"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    tmp = Path(tempfile.mkdtemp(prefix="p63-classroom-api-"))
-    settings = _make_settings(tmp)
-    _seed_run(settings)
-    _app, server, hits = _start_api(settings, TOKEN)
-    base_url = f"http://127.0.0.1:{server.config.port}"
-
-    evidence = _walk(base_url, hits, out_dir)
-
-    report: dict[str, Any] = {
-        "run_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "base_url": base_url,
-        "run_id": RUN_ID,
-        "figures": evidence.get("figures"),
-        "asset_status": evidence.get("asset_status"),
-        "rail": evidence.get("rail"),
-        "quick_actions": evidence.get("quick_actions"),
-        "term_popover": evidence.get("term_popover"),
-        "focus_chip": evidence.get("focus_chip"),
-        "excerpt_list": evidence.get("excerpt_list"),
-        "excerpt_list_after_delete": evidence.get("excerpt_list_after_delete"),
-        "merged_body": evidence.get("merged_body"),
-        "here_unsure": evidence.get("here_unsure"),
-        "follow_up": evidence.get("follow_up"),
-        "screenshots": {
-            "practice_figure": str(out_dir / "p63-practice-figure.png"),
-            "concept_help_bottom": str(out_dir / "p63-concept-help-bottom.png"),
-            "web_multi_focus": str(out_dir / "p63-web-multi-focus.png"),
-            "here_unsure_followup": str(out_dir / "p63-here-unsure-followup.png"),
-        },
-        "steps": evidence.get("steps"),
-        "uncovered": evidence.get("uncovered"),
-    }
-
-    failures: list[str] = []
-
+def _check_assets_and_rail(report: dict[str, Any], failures: list[str]) -> None:
     figures = report["figures"] or []
     if not figures:
         failures.append("笔记正文没有渲染任何配图")
@@ -628,12 +535,53 @@ def main() -> int:
     if len((report["excerpt_list_after_delete"] or [])) != max(0, len(menu) - 1):
         failures.append("单条删除后摘录数量未减少")
 
+
+def _check_focus_flow(report: dict[str, Any], failures: list[str]) -> None:
+    # P0-2: the popover first item must sit fully inside the viewport and be
+    # hit-testable at its center (not clipped by a scrolling parent).
+    first = report["popover_first"] or {}
+    if not first.get("count"):
+        failures.append("摘录浮层未展开或首条为空")
+    else:
+        if first["top"] < 0 or first["bottom"] > first["vh"]:
+            failures.append(f"浮层首条纵向超出视口：{first['top']}–{first['bottom']} / {first['vh']}")
+        if first["left"] < 0 or first["right"] > first["vw"]:
+            failures.append(f"浮层首条横向超出视口：{first['left']}–{first['right']} / {first['vw']}")
+        if not first.get("hitInItem"):
+            failures.append("浮层首条中心未命中该条目（疑似被父级裁剪或遮挡）")
+        if float(first.get("visibleRatio", 0)) < 0.9:
+            failures.append(f"浮层首条可见高度不足：{first.get('visibleRatio')}")
+        if first["count"] < 3:
+            failures.append(f"多选摘录不足 3 条：{first['count']}")
+
+    tools = report["focus_tools"] or []
+    if "截图" not in tools:
+        failures.append(f"焦点区缺少「截图」按钮：{tools}")
+    if "换图" in tools:
+        failures.append(f"焦点区按钮仍出现「换图」文案：{tools}")
+
+    shot = report["screenshot"] or {}
+    if not shot.get("reached_frame"):
+        failures.append(f"服务端截屏未进入框选阶段：stage={shot.get('stage')}")
+    if int(shot.get("gdm_calls", 0)) != 0:
+        failures.append(f"截图流程调用了 getDisplayMedia {shot.get('gdm_calls')} 次")
+
+    coexist = report["coexist_items"] or []
+    coexist_text = "\n".join(item.get("text", "") for item in coexist)
+    if report.get("capture_confirmed"):
+        if "【划词1】" not in coexist_text:
+            failures.append("并存列表缺少划词分块")
+        if "【截图】" not in coexist_text:
+            failures.append("并存列表缺少截图分块")
+
     merged = report["merged_body"] or {}
     merged_text = str(merged.get("focus_text") or "")
     if not merged_text.startswith("【划词1】"):
         failures.append(f"合并 focus_text 未按【划词1】…格式：{merged_text!r}")
     if len(merged_text) > 1200:
         failures.append(f"合并 focus_text 超过 1200 字：{len(merged_text)}")
+    if report.get("capture_confirmed") and "【截图】" not in merged_text:
+        failures.append("提交 focus_text 缺少截图分块，截图与划词可能互相覆盖")
     failures.extend(_check_body_contract(merged, "合并摘录请求体"))
 
     here = report["here_unsure"] or {}
@@ -659,6 +607,59 @@ def main() -> int:
         failures.append("follow-up 没有返回讲解")
     if follow.get("bubble") != "举个例子":
         failures.append(f"follow-up 气泡未保持简洁标签：{follow.get('bubble')!r}")
+
+
+def main() -> int:
+    out_dir = ROOT / "artifacts" / "self-check" / "latest"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(prefix="p63-classroom-api-"))
+    settings = _make_settings(tmp)
+    _seed_run(settings)
+    _app, server, hits = _start_api(settings, TOKEN)
+    base_url = f"http://127.0.0.1:{server.config.port}"
+
+    evidence = _walk(base_url, hits, out_dir)
+
+    report: dict[str, Any] = {
+        "run_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "base_url": base_url,
+        "run_id": RUN_ID,
+        "figures": evidence.get("figures"),
+        "asset_status": evidence.get("asset_status"),
+        "rail": evidence.get("rail"),
+        "quick_actions": evidence.get("quick_actions"),
+        "term_popover": evidence.get("term_popover"),
+        "focus_chip": evidence.get("focus_chip"),
+        "focus_tools": evidence.get("focus_tools"),
+        "popover_first": evidence.get("popover_first"),
+        "excerpt_list": evidence.get("excerpt_list"),
+        "excerpt_list_after_delete": evidence.get("excerpt_list_after_delete"),
+        "screenshot": evidence.get("screenshot"),
+        "coexist_items": evidence.get("coexist_items"),
+        "capture_confirmed": evidence.get("capture_confirmed"),
+        "merged_body": evidence.get("merged_body"),
+        "here_unsure": evidence.get("here_unsure"),
+        "follow_up": evidence.get("follow_up"),
+        "screenshots": {
+            "practice_figure": str(out_dir / "p63-practice-figure.png"),
+            "concept_help_bottom": str(out_dir / "p63-concept-help-bottom.png"),
+            "web_multi_focus": str(out_dir / "p63-web-multi-focus.png"),
+            "focus_popover": str(out_dir / "p63-focus-popover.png"),
+            "screenshot_no_share": str(out_dir / "p63-screenshot-no-share.png"),
+            "focus_coexist": str(out_dir / "p63-focus-coexist.png"),
+            "here_unsure_followup": str(out_dir / "p63-here-unsure-followup.png"),
+        },
+        "steps": evidence.get("steps"),
+        "uncovered": evidence.get("uncovered"),
+    }
+
+    failures: list[str] = []
+    _check_assets_and_rail(report, failures)
+    _check_focus_flow(report, failures)
+
+    figures = report["figures"] or []
+    quick = report["quick_actions"] or []
+    menu = report["excerpt_list"] or []
 
     (out_dir / "p63-classroom.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2),

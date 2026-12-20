@@ -74,10 +74,10 @@ def build_chat_messages(question: str, *, course_title: str = "") -> list[dict[s
 
 
 def _default_client(settings: Any) -> Any:
-    """Build the shared OpenAI-compatible client. Split out for monkeypatch."""
-    from .llm import OpenAICompatibleClient
+    """Return the shared OpenAI-compatible client. Split out for monkeypatch."""
+    from .llm import get_shared_client
 
-    return OpenAICompatibleClient(settings)
+    return get_shared_client(settings)
 
 
 def _trim_model_reply(text: str) -> str:
@@ -105,11 +105,9 @@ def chat_reply(
         return ChatReply(fallback_chat_reply(question), "通用", False)
 
     messages = build_chat_messages(question, course_title=course_title)
-    own_client: Any = None
     try:
         if client is None:
-            own_client = _default_client(settings)
-            client = own_client
+            client = _default_client(settings)
         text = client.chat(
             messages,
             max_tokens=CHAT_MAX_TOKENS,
@@ -123,9 +121,3 @@ def chat_reply(
         return ChatReply(reply, "通用", True)
     except Exception:
         return ChatReply(fallback_chat_reply(question), "通用", False)
-    finally:
-        if own_client is not None:
-            try:
-                own_client.close()
-            except Exception:
-                pass

@@ -43,6 +43,7 @@ from .pet_state_table import (
     can_sleep,
 )
 from .utils import format_timestamp, read_json
+from .voice_keepalive import VoiceKeepAlive
 from .voice_warmup import WarmupTracker, run_load
 
 LOGGER = logging.getLogger(__name__)
@@ -82,6 +83,7 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
     _focusOcrReady = Signal(str, str, object)
     _ingestArrived = Signal(dict)
     _warmupResult = Signal(bool, str)
+    _keepaliveEvent = Signal(dict)
     _chatArrived = Signal(str, str, str, bool)
 
     def __init__(self, settings: Settings, *, hotkey_spec: str = "ctrl+alt+c") -> None:
@@ -126,6 +128,11 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
         self._preview_lock = threading.Lock()
         self._preview_last_run = 0.0
         self.warmup = WarmupTracker()
+        self.last_voice_timing: dict[str, Any] = {}
+        self.keepalive = VoiceKeepAlive(
+            self.settings,
+            on_event=lambda snap: self._keepaliveEvent.emit(snap),
+        )
         self._warmup_lock = threading.Lock()
         self._warmup_timer = QTimer(self)
         self._warmup_timer.setInterval(200)
@@ -156,6 +163,7 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
         self._focusOcrReady.connect(self._on_focus_ocr)
         self._ingestArrived.connect(self._on_ingest_result)
         self._warmupResult.connect(self._on_warmup_result)
+        self._keepaliveEvent.connect(self._on_keepalive_event)
         self._chatArrived.connect(self._on_chat_answer)
 
     def prewarm_voice(self) -> None:
@@ -186,6 +194,32 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
     def _on_warmup_result(self, ok: bool, reason: str) -> None:
         self._warmup_timer.stop()
         self.voiceWarmupChanged.emit(self.warmup.mark_ready() if ok else self.warmup.mark_failed(reason))
+        # Keep the worker alive only after a successful warm-up; a failed warm-up
+        # retries on the next voice press, which starts the keepalive again.
+        if ok:
+            self.keepalive.start()
+
+    def _on_keepalive_event(self, snapshot: dict[str, Any]) -> None:
+        """Map a keepalive probe result onto the warm-up tracker (UI thread)."""
+        status = str(snapshot.get("status") or "")
+        if status == "healthy":
+            if not self.warmup.ready:
+                self.warmup.mark_ready()
+            self.voiceWarmupChanged.emit(self.warmup.snapshot())
+        elif status == "failed":
+            self.warmup.mark_failed(snapshot.get("last_reason") or "语音模型没准备好")
+            self.voiceWarmupChanged.emit(self.warmup.snapshot())
+        elif status in {"missing", "warming"}:
+            with self._warmup_lock:
+                self.warmup.begin(has_model=(Path(self.settings.data_dir) / "models").is_dir())
+            self.voiceWarmupChanged.emit(self.warmup.snapshot())
+
+    def stop_keepalive(self) -> None:
+        """Stop the keepalive probe thread on app exit; never leak it."""
+        try:
+            self.keepalive.stop()
+        except Exception:
+            LOGGER.debug("keepalive stop failed", exc_info=True)
 
     # -- state / helpers ------------------------------------------------
 
@@ -406,6 +440,7 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
                     "section": "",
                     "watching": watching,
                     "voice_warmup": self.voice_warmup(),
+                    "voice_timing": self.last_voice_timing,
                     "auto_focus_active": self.auto_focus_active,
                     "auto_focus_enabled": self.auto_focus_enabled(),
                 }
@@ -419,6 +454,7 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
                 "live": False,
                 "section": "",
                 "voice_warmup": self.voice_warmup(),
+                "voice_timing": self.last_voice_timing,
                 "auto_focus_active": self.auto_focus_active,
                 "auto_focus_enabled": self.auto_focus_enabled(),
             }
@@ -456,6 +492,7 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
             "section": section,
             "run_id": str(self.run.get("run_id") or ""),
             "voice_warmup": self.voice_warmup(),
+            "voice_timing": self.last_voice_timing,
             "auto_focus_active": self.auto_focus_active,
             "auto_focus_enabled": self.auto_focus_enabled(),
         }
@@ -795,6 +832,7 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
         level: str = "",
         strategy: str = "",
         source_kind: str = "",
+        images: list[str] | None = None,
     ) -> bool:
         self.touch()
         if self.busy:
@@ -803,20 +841,21 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
         if at_t is not None:
             self.t = max(0.0, float(at_t))
         question = (question or "").strip()
+        image_paths, focus_context, source_kind = self._resolve_ask_images(images, focus_context, source_kind)
         if not question:
-            from .tutor import DEFAULT_ASK
+            from .tutor import DEFAULT_ASK, DEFAULT_IMAGE_ASK
 
-            question = DEFAULT_ASK
+            question = DEFAULT_IMAGE_ASK if image_paths else DEFAULT_ASK
         focus_text = str(focus_text or "").strip()
 
-        # Focus-driven turns skip intent routing: a strategy / ladder follow-up
-        # always goes to the tutor, never to a meta/action/chat shortcut.
-        if focus_context:
+        # Focus-driven and screenshot turns skip intent routing: they always go
+        # to the tutor, never to a meta/action/chat shortcut.
+        if focus_context or image_paths:
             intent_key = "study"
         else:
             from .tutor import intent
 
-            intent_key = intent.classify_intent(question, has_run=bool(self.run), settings=self.settings)
+            intent_key = intent.classify_intent(question, has_run=bool(self.run), settings=self.settings, allow_llm=False)
 
         # Meta questions answer from run state; with no run they still get a
         # friendly nudge instead of being swallowed. Action/chat/study turns
@@ -835,7 +874,7 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
         t = float(self.t)
         history = list(self._chat(run["run_id"]))
         shown = str(display_text or "").strip() or question
-        if not focus_context:
+        if not focus_context and not image_paths:
             # A plain study turn must not leave an old focus panel hanging.
             self._release_pending_preview()
             self.pending_focus = None
@@ -845,14 +884,27 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
         self.feedback_recorded = ""
         self.busy = True
         self._apply_event(["working"])
-        if focus_text:
+        if image_paths:
+            self._set_status("小页正在看你发的截图…")
+        elif focus_text:
             self._set_status("小页正在看你圈出来的这一段…")
         else:
             self._set_status(f"小页正在看 {format_timestamp(t)} 附近的字幕和笔记…")
         self.conversationChanged.emit()
         threading.Thread(
             target=self._explain_worker,
-            args=(run, t, question, history, focus_text, focus_context, level, strategy, source_kind),
+            args=(
+                run,
+                t,
+                question,
+                history,
+                focus_text,
+                focus_context,
+                level,
+                strategy,
+                source_kind,
+                image_paths,
+            ),
             name="classmate-pet-ask",
             daemon=True,
         ).start()
@@ -868,6 +920,7 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
         section: str = "",
         before_after: dict[str, Any] | None = None,
         source_label: str = "",
+        preview_path: str = "",
     ) -> bool:
         """Resolve a pointed-at snippet into pending focus context (no tutor call)."""
         snippet = " ".join(str(text or "").split())[:1200]
@@ -902,6 +955,9 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
             self._set_status(f"这段内容没读清楚：{desktop_theme.brief(str(exc), 80)}")
             return False
         self._release_pending_preview()
+        kept_preview = str(preview_path or "")
+        if kept_preview and not Path(kept_preview).is_file():
+            kept_preview = ""
         self.pending_focus = {
             "run_id": str(self.run["run_id"] or ""),
             "context": ctx,
@@ -910,7 +966,9 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
             "status": "ready",
             "focus_error": "",
             "source_label": str(source_label or ""),
-            "preview_path": "",
+            "preview_path": kept_preview,
+            "image_paths": [],
+            "image_only": False,
         }
         self.pending_action = None
         self.focusUiChanged.emit()
@@ -949,6 +1007,9 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
         pending = self.pending_focus
         if not pending or pending.get("status") == "error":
             return False
+        if pending.get("image_only"):
+            # Screenshot focus has no OCR text to edit; it stays an image.
+            return False
         cleaned = str(text or "").strip()
         if not cleaned:
             return False
@@ -977,6 +1038,8 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
             "focus_error": str(message or "").strip(),
             "source_label": "",
             "preview_path": "",
+            "image_paths": [],
+            "image_only": False,
         }
         self._set_status(f"没认出来：{desktop_theme.brief(message, 80)}")
         self.focusUiChanged.emit()
@@ -990,6 +1053,7 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
             self._set_status("圈出的内容没认出来，点「重圈」再选讲法。")
             return False
         if str(self.pending_focus.get("run_id") or "") != str(self.run["run_id"] or ""):
+            self._release_pending_preview()
             self.pending_focus = None
             self._set_status("已经换课了，重新指一次吧。")
             return False
@@ -998,6 +1062,8 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
             return False
         from .tutor import focus_flow
 
+        if self.pending_focus.get("image_only"):
+            return self._ask_image_strategy(strategy)
         ctx = self.pending_focus["context"]
         try:
             question = focus_flow.build_strategy_question(strategy, ctx["kind"])
@@ -1068,8 +1134,10 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
         level: str = "",
         strategy: str = "",
         source_kind: str = "",
+        images: list[str] | None = None,
     ) -> None:
         result: dict[str, Any]
+        image_paths = [str(item) for item in (images or []) if str(item).strip()]
         try:
             from . import segment_help, tutor
 
@@ -1094,9 +1162,12 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
                 level=level,
                 strategy=strategy,
                 source_kind=source_kind,
+                images=image_paths,
             )
             grounded = bool(meta.get("grounded", False))
-            if focus_context or grounded:
+            if image_paths:
+                source = "依据截图"
+            elif focus_context or grounded:
                 source = "依据课程"
             else:
                 source = "通用"
@@ -1106,13 +1177,14 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
                 "question": question,
                 "answer": answer,
                 "t": t,
-                "focus": bool(focus_text),
+                "focus": bool(focus_text or image_paths),
                 "intent": "study",
                 "source": source,
                 "level": level,
                 "strategy": str(strategy or ""),
                 "source_kind": str(source_kind or ""),
                 "focus_context": focus_context,
+                "image_count": len(image_paths),
                 "feedback": {
                     "concept": str(meta.get("concept") or concept)[:80],
                     "explanation_id": str(meta.get("explanation_id") or ""),
@@ -1156,7 +1228,7 @@ class PetController(PetVoiceMixin, PetFocusMixin, QObject):
                 self.feedback_recorded = ""
             self._apply_event(["success"], hold_ms=1400)
             self._note_affect(pet_affect.FACT_ANSWERED)
-            self._set_status("小页看完这一段，回答好啦。")
+            self._set_status("小页看完截图，回答好啦。" if result.get("image_count") else "小页看完这一段，回答好啦。")
         else:
             self.last_feedback = None
             self.feedback_recorded = ""

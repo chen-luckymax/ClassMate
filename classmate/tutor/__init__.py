@@ -20,11 +20,22 @@ from ..utils import format_timestamp, truncate_text
 LOGGER = logging.getLogger(__name__)
 
 DEFAULT_ASK = "这一段我没太听懂，用大白话讲讲在说什么、为什么。"
+DEFAULT_IMAGE_ASK = (
+    "请看看这张截图：画面里在讲什么？如果是一道题、代码或报错，"
+    "请指出关键内容、可能的问题，以及我最该先弄懂哪里。"
+)
 QUICK_QUESTIONS: tuple[tuple[str, str], ...] = (
     ("说人话再讲一遍", "这里讲得太绕了，请用大白话再讲一遍，并配一个生活化的例子。"),
     ("举个例子", "请给一个最小、能照着敲的例子，帮我理解当前这一段。"),
     ("为什么这样？", "当前这一段为什么要这样做？不这样做会怎样？"),
     ("这里有什么坑？", "当前这一段里新手最容易踩什么坑？怎么避开？"),
+)
+
+IMAGE_PROMPT_GUIDE = (
+    "【截图说明】学生发来的是屏幕截图原图（没有做 OCR，图片已附在这条消息里）。请直接看图回答：\n"
+    "1. 先用一两句话描述图里实际能看到的内容（代码/报错/题目/字幕/界面），只写看得清的部分，看不清就直说看不清，不要猜着补全；\n"
+    "2. 再围绕学生的问题指出关键点、可能的问题或最该先弄懂的地方；\n"
+    "3. 上面的课程字幕和笔记只在和截图明显相关时作参考，绝不要把课程里的文字当成截图里的文字或冒充图里的内容。"
 )
 
 
@@ -182,18 +193,31 @@ def answer_question(
     level: str = "",
     strategy: str = "",
     source_kind: str = "",
+    images: list[str] | None = None,
 ) -> str:
     """Answer one follow-up at the current playhead without touching note.md.
 
     ``meta_out`` (optional) is filled with ``core``, ``explanation_id``,
     ``concept`` and ``media_id`` when the answer is available, so the pet card
     can record a later "got it / not yet" signal against the right concept.
-    """
-    from ..llm import LLMError, OpenAICompatibleClient
 
-    asked = question.strip() or DEFAULT_ASK
+    When ``images`` is non-empty the screenshot is sent to the vision model as
+    an image (never OCR'd into text, which turned desktop overlays into mojibake),
+    and the core grounded tutor is bypassed because anchors/timecodes cannot be
+    verified against an arbitrary screenshot.
+    """
+    from ..llm import LLMError, get_shared_client, get_shared_vision_client, vision_user_message
+
+    asked = question.strip() or (DEFAULT_IMAGE_ASK if images else DEFAULT_ASK)
+    image_paths = [str(item) for item in (images or []) if str(item).strip()]
     clean_concept = str(concept or "").strip()[:80]
-    if client is None:
+    history_messages: list[dict[str, Any]] = [{"role": "system", "content": CHAT_SYSTEM}]
+    for message in (history or [])[-8:]:
+        role = str(message.get("role") or "")
+        content = str(message.get("content") or "")
+        if role in {"user", "assistant"} and content.strip():
+            history_messages.append({"role": role, "content": truncate_text(content, 1200)})
+    if not image_paths and client is None:
         core = _answer_with_core(
             settings,
             work_dir=work_dir,
@@ -222,27 +246,54 @@ def answer_question(
                     }
                 )
             return str(core["answer"])
+    prompt_text = build_prompt(
+        work_dir, timeline, playhead, note_text, asked,
+        learner_excerpt=learner_excerpt, focus_text=focus_text,
+        focus_context=focus_context,
+    )
+    if image_paths:
+        prompt_text = prompt_text + "\n\n" + IMAGE_PROMPT_GUIDE
+        if client is None:
+            if not bool(getattr(settings, "vision_configured", False)):
+                raise RuntimeError(
+                    "还没配置视觉模型，小页没法直接看图。请在 .env 里启用 "
+                    "CLASSMATE_ENABLE_VISION=true 并填写 CLASSMATE_VISION_MODEL。"
+                )
+            vision_client = get_shared_vision_client(settings)
+            vision_model = str(getattr(settings, "vision_model", "") or "") or None
+        else:
+            vision_client = client
+            vision_model = None
+        payload = history_messages + [vision_user_message(prompt_text, image_paths)]
+        answer = vision_client.chat(
+            payload,
+            model=vision_model,
+            max_tokens=1000,
+            temperature=0.2,
+            timeout=60,
+            retries=1,
+        )
+        if isinstance(meta_out, dict):
+            meta_out.update(
+                {
+                    "core": False,
+                    "explanation_id": "",
+                    "concept": clean_concept,
+                    "media_id": "",
+                    "grounded": False,
+                    "level": "",
+                    "strategy": "",
+                    "source_kind": "screen_image",
+                    "vision": True,
+                    "images": len(image_paths),
+                }
+            )
+        return answer
     if not getattr(settings, "llm_configured", True):
         raise RuntimeError("还没配置文本模型，请先到「设置」检查模型地址和密钥。")
-    payload: list[dict[str, str]] = [{"role": "system", "content": CHAT_SYSTEM}]
-    for message in (history or [])[-8:]:
-        role = str(message.get("role") or "")
-        content = str(message.get("content") or "")
-        if role in {"user", "assistant"} and content.strip():
-            payload.append({"role": role, "content": truncate_text(content, 1200)})
-    payload.append(
-        {
-            "role": "user",
-            "content": build_prompt(
-                work_dir, timeline, playhead, note_text, asked,
-                learner_excerpt=learner_excerpt, focus_text=focus_text,
-                focus_context=focus_context,
-            ),
-        }
-    )
-    owns_client = client is None
+    payload = history_messages + [{"role": "user", "content": prompt_text}]
     if client is None:
-        client = OpenAICompatibleClient(settings)
+        client = get_shared_client(settings)
     try:
         answer = client.chat(payload, max_tokens=1000, temperature=0.2, timeout=120, retries=1)
         if isinstance(meta_out, dict):
@@ -261,12 +312,6 @@ def answer_question(
         return answer
     except LLMError:
         raise
-    finally:
-        if owns_client:
-            try:
-                client.close()
-            except Exception:
-                pass
 
 
 from .anchors import index_cues, load_cues_from_run, search_anchors, sync_media_cues, window_anchor  # noqa: E402
@@ -274,6 +319,7 @@ from .service import TutorService, record_explanation_verdict  # noqa: E402
 
 __all__ = [
     "DEFAULT_ASK",
+    "DEFAULT_IMAGE_ASK",
     "QUICK_QUESTIONS",
     "TutorService",
     "answer_question",

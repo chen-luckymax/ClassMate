@@ -105,6 +105,10 @@
   outline: none;
 }
 
+.palette-input:focus {
+  border-bottom-color: var(--accent);
+}
+
 .palette-list {
   padding: 8px;
   max-height: 320px;

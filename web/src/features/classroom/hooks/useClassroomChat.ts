@@ -123,7 +123,7 @@ export function useClassroomChat({ runId, note, concept, playhead, activeSection
   }, []);
 
   const focus = makeFocusActions(setFocusText, setSourceId, setCaptureOpen, {
-    appendExcerpt: (text: string) => setExcerpts((prev) => addExcerpt(prev, text)),
+    appendExcerpt: (text: string, source) => setExcerpts((prev) => addExcerpt(prev, text, source)),
     removeExcerpt: (id: string) => setExcerpts((prev) => removeExcerpt(prev, id)),
     clearExcerpts: () => setExcerpts(clearExcerpts()),
   });

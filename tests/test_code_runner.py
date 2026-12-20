@@ -1,9 +1,15 @@
+import tempfile
 from pathlib import Path
 import shutil
 
 import pytest
 
-from classmate.code_runner import _can_run, _safe_env, append_go_outputs
+from classmate.code_runner import (
+    _can_run,
+    _persistent_go_cache,
+    _safe_env,
+    append_go_outputs,
+)
 
 
 def test_can_run_rejects_unsafe_imports():
@@ -114,6 +120,28 @@ def test_append_go_outputs_inserts_real_stdout(tmp_path):
     assert warnings == []
     assert "运行结果：" in text
     assert "hello 3" in text
+
+
+def test_persistent_go_cache_respects_env_override(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLASSMATE_GO_CACHE", str(tmp_path / "custom-go-cache"))
+    path = _persistent_go_cache()
+    assert path == tmp_path / "custom-go-cache"
+    assert path.is_dir()
+
+
+def test_persistent_go_cache_default_is_not_temp(monkeypatch):
+    monkeypatch.delenv("CLASSMATE_GO_CACHE", raising=False)
+    path = _persistent_go_cache()
+    # The default location must live outside the wiped temp directory.
+    assert str(path) != tempfile.gettempdir()
+    assert str(path).startswith(tempfile.gettempdir()) is False
+    assert path.is_dir()
+
+
+def test_safe_env_go_cache_points_at_persistent_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLASSMATE_GO_CACHE", str(tmp_path / "go-cache"))
+    env = _safe_env()
+    assert env["GOCACHE"] == str(tmp_path / "go-cache")
 
 
 @pytest.mark.skipif(shutil.which("go") is None, reason="Go is not installed")

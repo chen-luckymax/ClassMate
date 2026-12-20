@@ -7,6 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QPoint, QRect, QTimer, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QFont, QGuiApplication
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QGraphicsDropShadowEffect,
     QHBoxLayout,
@@ -200,6 +201,8 @@ class AskCard(PracticePageMixin, QWidget):
         self._practice_token = 0
         self._practice_entries = PracticeState()
         self._practice_result_expanded = True
+        # Single reused "指哪问" popup; rebuilt only once per card lifetime.
+        self._point_menu: PointMenuPopup | None = None
         self._focus_commit_timer: QTimer | None = None
         self.setWindowTitle("课伴")
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
@@ -319,6 +322,7 @@ class AskCard(PracticePageMixin, QWidget):
         focus_col.setContentsMargins(8, 4, 8, 4)
         focus_col.setSpacing(3)
         focus_title = QLabel("你指的是这段（可改）"); focus_title.setObjectName("focusTitle")
+        self.focus_title = focus_title
         focus_col.addWidget(focus_title)
         self.focus_source_block = FocusSourceBlock()
         focus_col.addWidget(self.focus_source_block)
@@ -733,7 +737,9 @@ class AskCard(PracticePageMixin, QWidget):
             status = str(pending.get("status") or "ready")
             loading = status == "loading"
             error = status == "error"
+            image_only = bool(pending.get("image_only")) and not loading and not error
             content = str(pending.get("content") or "")
+            self.focus_title.setText("你指的是这张截图" if image_only else "你指的是这段（可改）")
             if loading:
                 loading_text = str(pending.get("loading_text") or "").strip() or "正在识别… 请稍等"
                 self.focus_loading_label.setText(loading_text)
@@ -752,6 +758,13 @@ class AskCard(PracticePageMixin, QWidget):
                 self.focus_editor.setEnabled(False)
                 self.focus_editor.show()
                 self.focus_editor.fit_to_content()
+            elif image_only:
+                # Screenshot focus is sent as an image; there is no OCR text to edit.
+                self.focus_loading_label.hide()
+                self.focus_error_label.hide()
+                self.focus_editor.clear()
+                self.focus_editor.setEnabled(False)
+                self.focus_editor.hide()
             else:
                 self.focus_loading_label.hide()
                 self.focus_error_label.hide()
@@ -772,6 +785,7 @@ class AskCard(PracticePageMixin, QWidget):
                 )
             self._add_focus_btn("重圈", "ghost", self.focusRetryRequested, "")
         else:
+            self.focus_title.setText("你指的是这段（可改）")
             self.focus_loading_label.hide()
             self.focus_error_label.hide()
         self.focus_source_block.apply_pending(pending)
@@ -869,6 +883,7 @@ class AskCard(PracticePageMixin, QWidget):
     # -- tabs / practice ------------------------------------------------
 
     def switch_tab(self, name: str = "ask", *, focus: bool = True) -> None:
+        self._close_point_menu()
         index = {"ask": 0, "practice": 1, "quiz": 2}.get(name, 0)
         self._tab_index = index
         # Switch the page first, then resize/reposition in one go from the
@@ -1151,17 +1166,39 @@ class AskCard(PracticePageMixin, QWidget):
         self.runMenuRequested.emit(point)
 
     def _build_point_menu(self) -> PointMenuPopup:
-        """Custom-drawn popup: auto recognize, screen crop, or word drag."""
-        menu = PointMenuPopup(self)
-        menu.autoFocusRequested.connect(self.autoFocusRequested.emit)
-        menu.pointRequested.connect(self.pointRequested.emit)
-        menu.areaFocusRequested.connect(self.areaFocusRequested.emit)
-        return menu
+        """Custom-drawn popup: auto recognize, screen crop, or word drag.
+
+        Built once and reused; signals are connected exactly once. The card
+        keeps the only reference so repeated clicks toggle the same popup
+        instead of stacking a second top-level window.
+        """
+        if self._point_menu is None:
+            menu = PointMenuPopup(self)
+            menu.autoFocusRequested.connect(self.autoFocusRequested.emit)
+            menu.pointRequested.connect(self.pointRequested.emit)
+            menu.areaFocusRequested.connect(self.areaFocusRequested.emit)
+            menu.closed.connect(self._on_point_menu_closed)
+            self._point_menu = menu
+        return self._point_menu
 
     def _show_point_menu(self) -> None:
         menu = self._build_point_menu()
-        point = self.point_btn.mapToGlobal(QPoint(0, self.point_btn.height() + 2))
-        menu.show_at(point)
+        if menu.isVisible():
+            menu.close()
+            return
+        anchor = self.point_btn.mapToGlobal(QPoint(0, self.point_btn.height() + 2))
+        above_anchor = self.point_btn.mapToGlobal(QPoint(0, 0))
+        menu.show_at(anchor, above_anchor=above_anchor)
+
+    def _close_point_menu(self) -> None:
+        """Close the reused popup if it is currently visible."""
+        if self._point_menu is not None and self._point_menu.isVisible():
+            self._point_menu.close()
+
+    def _on_point_menu_closed(self) -> None:
+        # The reference is kept so the popup can be reopened later; nothing
+        # else needs cleanup on close.
+        return None
 
     def _on_anchor(self, url: QUrl) -> None:
         if url.scheme() == "classmate-ts":
@@ -1186,8 +1223,31 @@ class AskCard(PracticePageMixin, QWidget):
 
     def event(self, event) -> bool:
         if event.type() == QEvent.Type.WindowDeactivate and not self._dragging:
+            # Opening our own popup deactivates the card; keep it open in
+            # that case. Any other deactivation (another app/window) closes
+            # the menu with the card. ``activePopupWidget`` may not be set
+            # yet at deactivate time, so also check the active window.
+            active_popup = QApplication.activePopupWidget()
+            active_window = QApplication.activeWindow()
+            if active_popup is not self._point_menu and active_window is not self._point_menu:
+                self._close_point_menu()
             QTimer.singleShot(0, self.focusLost.emit)
         return super().event(event)
+
+    def hideEvent(self, event) -> None:
+        self._close_point_menu()
+        super().hideEvent(event)
+
+    def moveEvent(self, event) -> None:
+        # A dragged / repositioned card must not leave the popup stranded at
+        # the old anchor.
+        self._close_point_menu()
+        super().moveEvent(event)
+
+    def changeEvent(self, event) -> None:
+        if event.type() == QEvent.Type.WindowStateChange and self.isMinimized():
+            self._close_point_menu()
+        super().changeEvent(event)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -1210,6 +1270,7 @@ class AskCard(PracticePageMixin, QWidget):
             self.input.setFocus()
 
     def resizeEvent(self, event) -> None:
+        self._close_point_menu()
         super().resizeEvent(event)
         if not hasattr(self, "status_label") or not hasattr(self, "eyebrow"):
             return

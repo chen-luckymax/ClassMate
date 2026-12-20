@@ -45,12 +45,14 @@ def test_strategy_option_labels_adapt_to_kind():
     code_options = strategy_options("code")
     assert [item["key"] for item in code_options] == ["what", "why", "plain", "example"]
     assert code_options[0]["label"] == "这行在干嘛"
-    for kind in ("text", "video", "screen", "unknown"):
+    for kind in ("text", "video", "unknown"):
         options = strategy_options(kind)
         assert options[0]["label"] == "这段在干嘛"
         assert options[1]["label"] == "为什么这样"
         assert options[2]["label"] == "换个说法"
         assert options[3]["label"] == "举个例子"
+    screen = strategy_options("screen")
+    assert [item["label"] for item in screen] == ["这张图在讲什么", "哪里有问题", "换个说法", "举个例子"]
 
 
 def test_build_strategy_question_covers_every_strategy():

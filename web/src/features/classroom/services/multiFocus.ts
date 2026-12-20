@@ -1,13 +1,20 @@
-/** Multi-select excerpts for the classroom companion.
+/** Multi-select focus items for the classroom companion.
  *
- * A single question can circle several snippets from the note or chat answer.
- * The excerpts are kept in order, capped at five, and merged into the request
- * ``focus_text`` as numbered blocks. This module is pure: no React, no fetch.
+ * A single question can circle several snippets from the note, attach a
+ * screenshot's recognized text, or keep a hand-edited focus line. Each item
+ * keeps its source so the focus chip and popover can show where it came from
+ * and remove it individually. Items are kept in order, capped at five, and
+ * merged into the request ``focus_text`` as labeled blocks. This module is
+ * pure: no React, no fetch.
  */
+
+/** Where a focus item came from: circled text, screenshot OCR, or manual edit. */
+export type FocusSourceKind = "excerpt" | "capture" | "manual";
 
 export interface Excerpt {
   id: string;
   text: string;
+  source: FocusSourceKind;
 }
 
 /** Hard cap on the number of circled excerpts per question. */
@@ -34,11 +41,11 @@ export function normalizeExcerpt(raw: string | null | undefined): string {
 
 /** Append a snippet; duplicates are ignored. When the list is full the
  *  oldest excerpt drops off so the newest selection always stays visible. */
-export function addExcerpt(list: Excerpt[], raw: string): Excerpt[] {
+export function addExcerpt(list: Excerpt[], raw: string, source: FocusSourceKind = "excerpt"): Excerpt[] {
   const text = normalizeExcerpt(raw);
   if (!text) return list;
   if (list.some((item) => item.text === text)) return list;
-  const next = [...list, { id: nextId(), text }];
+  const next = [...list, { id: nextId(), text, source }];
   return next.length > MAX_EXCERPTS ? next.slice(next.length - MAX_EXCERPTS) : next;
 }
 
@@ -52,25 +59,40 @@ export function clearExcerpts(): Excerpt[] {
   return [];
 }
 
-/**
- * Merge excerpts into the request ``focus_text``:
+/** Human label for one item, with a source tag:
  *
  * ```
  * 【划词1】第一段内容
- * 【划词2】第二段内容
+ * 【截图】画面里认出的文字
+ * 【手打】手动改过的一句
  * ```
- *
- * The whole block never exceeds :data:`FOCUS_TEXT_TOTAL_LIMIT`; when the
- * combined text is too long, later excerpts are trimmed first.
  */
-export function mergeFocusText(excerpts: Excerpt[]): string {
-  if (!excerpts.length) return "";
-  const blocks = excerpts.map((item, index) => `【划词${index + 1}】${item.text}`);
+export function excerptLabel(item: Excerpt, index: number): string {
+  switch (item.source) {
+    case "capture":
+      return `【截图】${item.text}`;
+    case "manual":
+      return `【手打】${item.text}`;
+    default:
+      return `【划词${index + 1}】${item.text}`;
+  }
+}
+
+/**
+ * Merge focus items into the request ``focus_text``. Every source keeps its
+ * labeled block so a screenshot and circled excerpts sent to the tutor never
+ * overwrite each other. The whole block never exceeds
+ * :data:`FOCUS_TEXT_TOTAL_LIMIT`; when the combined text is too long, later
+ * items are trimmed first.
+ */
+export function mergeFocusText(items: Excerpt[]): string {
+  if (!items.length) return "";
+  const blocks = items.map((item, index) => excerptLabel(item, index));
   let merged = blocks.join("\n");
   if (merged.length <= FOCUS_TEXT_TOTAL_LIMIT) return merged;
 
-  // Walk from the last excerpt back, trimming its overflow off the end until
-  // the total fits; earlier excerpts keep their full snippet.
+  // Walk from the last item back, trimming its overflow off the end until the
+  // total fits; earlier items keep their full snippet.
   const trimmed = [...blocks];
   for (let i = trimmed.length - 1; i >= 0; i -= 1) {
     merged = trimmed.join("\n");
@@ -81,8 +103,8 @@ export function mergeFocusText(excerpts: Excerpt[]): string {
   return trimmed.join("\n").slice(0, FOCUS_TEXT_TOTAL_LIMIT);
 }
 
-/** Short preview for the focus chip: first excerpt, ellipsis when longer. */
-export function excerptPreview(excerpts: Excerpt[], limit = 60): string {
-  const first = excerpts[0]?.text ?? "";
+/** Short preview for the focus chip: first item, ellipsis when longer. */
+export function excerptPreview(items: Excerpt[], limit = 60): string {
+  const first = items[0]?.text ?? "";
   return first.length > limit ? `${first.slice(0, limit)}…` : first;
 }

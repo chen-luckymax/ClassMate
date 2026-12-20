@@ -16,7 +16,7 @@ Coverage:
      concept filters, 只看重点 / 只看没懂 chips, row badges, expand-more.
   2. PracticeCard: reveal explanation, answer history, flag toggles, the three
      actions (还没掌握 / 记住了 / 已掌握), held state keeps the item in the bank.
-  3. QuizCard: custom picker, progress X/Y, options, graded result, final summary.
+  3. 小测入口卡 + 独立做题页: scope menu, progress X/Y, options, answer card, graded result, final summary.
   4. FocusCard: auto/manual breakdown, by_source chips, 7-day bars and copy.
   5. Heartbeat: review-view heartbeat carries client_id + increasing seq + source.
 
@@ -458,8 +458,8 @@ _BANK_JS = r"""
   }));
   const filters = {
     search: !!document.querySelector('.bank-search input'),
-    course: !!document.querySelector('select[aria-label="按课程筛选"]'),
-    concept: !!document.querySelector('select[aria-label="按概念筛选"]'),
+    course: !!document.querySelector('.select-menu-button[aria-label="按课程筛选"]'),
+    concept: !!document.querySelector('.select-menu-button[aria-label="按概念筛选"]'),
     chips: [...document.querySelectorAll('.bank-chip')].map(c => c.textContent.trim()),
     expand: document.querySelector('.bank-expand')?.textContent.trim() || '',
   };
@@ -493,6 +493,78 @@ _FOCUS_JS = r"""
     chips: [...card.querySelectorAll('.focus-chip')].map(c => c.textContent.trim()),
     bars: card.querySelectorAll('[aria-label="近 7 天专注时长"] > div').length,
   };
+})()
+"""
+
+_QUIZ_SETUP_JS = r"""
+(() => {
+  const card = document.querySelector('article[aria-label="知识小测入口"]');
+  if (!card) return null;
+  return {
+    hasIcon: !!card.querySelector('.quiz-head-icon'),
+    picker: !!card.querySelector('.quiz-entry-scope .select-menu-button'),
+    start: [...card.querySelectorAll('button')].some(b => (b.textContent||'').includes('开始小测')),
+  };
+})()
+"""
+
+_QUIZ_START_JS = r"""
+(() => {
+  const card = document.querySelector('article[aria-label="知识小测入口"]');
+  const btn = [...card.querySelectorAll('button')].find(b => (b.textContent||'').includes('开始小测'));
+  btn?.click();
+})()
+"""
+
+_QUIZ_QUESTION_JS = r"""
+(() => {
+  const body = document.querySelector('.quiz-question-card');
+  const panel = document.querySelector('.quiz-answer-card');
+  if (!body) return null;
+  return {
+    progress: body.querySelector('.quiz-progress-row')?.textContent.trim() || '',
+    options: body.querySelectorAll('.grid.gap-2 button').length,
+    answerCells: panel ? panel.querySelectorAll('.quiz-grid-cell').length : 0,
+    prompt: body.querySelector('p')?.textContent.trim() || '',
+  };
+})()
+"""
+
+_QUIZ_PICK_JS = r"""
+(() => {
+  const option = [...document.querySelectorAll('.quiz-question-card button')]
+    .find(b => /^[ABC]/.test((b.textContent||'').trim()));
+  option?.click();
+})()
+"""
+
+_QUIZ_SUBMIT_JS = r"""
+(() => {
+  const submit = [...document.querySelectorAll('.quiz-question-card button')]
+    .find(b => (b.textContent||'').includes('提交答案'));
+  submit?.click();
+})()
+"""
+
+_QUIZ_RESULT_JS = r"""
+(() => {
+  const r = document.querySelector('.quiz-result');
+  return r ? { text: r.textContent.trim() } : null;
+})()
+"""
+
+_QUIZ_FINISH_JS = r"""
+(() => {
+  const finish = [...document.querySelectorAll('.quiz-answer-card button, .quiz-question-card button')]
+    .find(b => (b.textContent||'').includes('交卷并查看结果'));
+  finish?.click();
+})()
+"""
+
+_QUIZ_SUMMARY_JS = r"""
+(() => {
+  const s = document.querySelector('.quiz-summary-card');
+  return s ? { text: s.textContent.trim() } : null;
 })()
 """
 
@@ -542,16 +614,26 @@ def _set_search(cdp: _Cdp, session_id: str, query: str) -> None:
     )
 
 
-def _set_select(cdp: _Cdp, session_id: str, label: str, value: str) -> None:
+def _set_menu(cdp: _Cdp, session_id: str, label: str, option_label: str) -> None:
+    """打开 SelectMenu 浮层并点选指定选项（空串对应“全部”项）。"""
     cdp.eval(
         session_id,
         f"""
         (() => {{
-          const sel = document.querySelector('select[aria-label={json.dumps(label)}]');
-          if (!sel) return;
-          const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set;
-          setter.call(sel, {json.dumps(value)});
-          sel.dispatchEvent(new Event('change', {{ bubbles: true }}));
+          const btn = [...document.querySelectorAll('.select-menu-button')]
+            .find(b => b.getAttribute('aria-label') === {json.dumps(label)});
+          btn?.click();
+        }})()
+        """,
+    )
+    time.sleep(0.15)
+    cdp.eval(
+        session_id,
+        f"""
+        (() => {{
+          const opt = [...document.querySelectorAll('.select-menu-option')]
+            .find(o => (o.textContent || '').trim() === {json.dumps(option_label)});
+          opt?.click();
         }})()
         """,
     )
@@ -639,16 +721,16 @@ def _walk_bank(cdp: _Cdp, session_id: str, evidence: dict[str, Any]) -> None:
     _set_search(cdp, session_id, "")
     time.sleep(0.2)
 
-    _set_select(cdp, session_id, "按课程筛选", "Go 进阶第2讲")
+    _set_menu(cdp, session_id, "按课程筛选", "Go 进阶第2讲")
     time.sleep(0.2)
     evidence["filter_course"] = _bank_snapshot(cdp, session_id)
-    _set_select(cdp, session_id, "按课程筛选", "")
+    _set_menu(cdp, session_id, "按课程筛选", "全部课程")
     time.sleep(0.2)
 
-    _set_select(cdp, session_id, "按概念筛选", "通道通信")
+    _set_menu(cdp, session_id, "按概念筛选", "通道通信")
     time.sleep(0.2)
     evidence["filter_concept"] = _bank_snapshot(cdp, session_id)
-    _set_select(cdp, session_id, "按概念筛选", "")
+    _set_menu(cdp, session_id, "按概念筛选", "全部概念")
     time.sleep(0.2)
 
     _click_chip(cdp, session_id, "只看重点")
@@ -727,117 +809,227 @@ def _walk_practice(cdp: _Cdp, session_id: str, hits: list[dict[str, Any]], evide
     evidence["tab_mastered_after"] = _bank_snapshot(cdp, session_id)
 
 
+def _quiz_wait(cdp: _Cdp, session_id: str, selector: str, timeout: float = 10.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if cdp.eval(session_id, f"!!document.querySelector('{selector}')"):
+            return
+        time.sleep(0.3)
+
+
+def _click_quiz_start(cdp: _Cdp, session_id: str) -> bool:
+    """Click the visible 开始小测 button (entry card first, then setup card)."""
+    clicked = cdp.eval(
+        session_id,
+        """
+        (() => {
+          const cards = ['article[aria-label="知识小测入口"]', 'section[aria-label="小测准备"]'];
+          for (const sel of cards) {
+            const card = document.querySelector(sel);
+            if (!card) continue;
+            const btn = [...card.querySelectorAll('button')].find(b => (b.textContent||'').includes('开始小测'));
+            if (btn) { btn.click(); return sel; }
+          }
+          return '';
+        })()
+        """,
+    )
+    return bool(clicked)
+
+
+def _back_to_review(cdp: _Cdp, session_id: str) -> None:
+    cdp.eval(
+        session_id,
+        """
+        (() => {
+          const btn = [...document.querySelectorAll('button')]
+            .find(b => (b.textContent||'').includes('返回复盘'));
+          btn?.click();
+        })()
+        """,
+    )
+
+
+_OVERFLOW_JS = r"""
+(() => ({
+  docScrollWidth: document.documentElement.scrollWidth,
+  bodyScrollWidth: document.body.scrollWidth,
+  innerWidth: window.innerWidth,
+  innerHeight: window.innerHeight,
+}))()
+"""
+
+_NARROW_BANK_JS = r"""
+(() => {
+  const visible = (el) => !!el && el.offsetParent !== null;
+  const search = document.querySelector('.bank-search input');
+  const course = [...document.querySelectorAll('.select-menu-button')]
+    .find(b => b.getAttribute('aria-label') === '按课程筛选');
+  const concept = [...document.querySelectorAll('.select-menu-button')]
+    .find(b => b.getAttribute('aria-label') === '按概念筛选');
+  const entry = document.querySelector('article[aria-label="知识小测入口"]');
+  return {
+    searchVisible: visible(search),
+    searchDisabled: !!search && search.disabled,
+    courseVisible: visible(course),
+    courseDisabled: !!course && course.disabled,
+    conceptVisible: visible(concept),
+    conceptDisabled: !!concept && concept.disabled,
+    entryVisible: visible(entry),
+    entryHasStart: !!entry && [...entry.querySelectorAll('button')]
+      .some(b => (b.textContent || '').includes('开始小测')),
+  };
+})()
+"""
+
+_MENU_RECT_JS = r"""
+(() => {
+  const list = document.querySelector('.select-menu-list');
+  if (!list) return null;
+  const rect = list.getBoundingClientRect();
+  const cs = getComputedStyle(list);
+  return {
+    position: cs.position,
+    rect: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom,
+            width: rect.width, height: rect.height },
+    innerWidth: window.innerWidth,
+    innerHeight: window.innerHeight,
+    inViewport: rect.left >= -1 && rect.right <= window.innerWidth + 1 &&
+                rect.top >= -1 && rect.bottom <= window.innerHeight + 1,
+  };
+})()
+"""
+
+_NARROW_QUIZ_JS = r"""
+(() => {
+  const layout = document.querySelector('.quiz-layout');
+  if (!layout) return null;
+  const body = document.querySelector('.quiz-question-card');
+  const panel = document.querySelector('.quiz-answer-card');
+  const rect = layout.getBoundingClientRect();
+  const cols = getComputedStyle(layout).gridTemplateColumns.split(/\s+/).filter(Boolean).length;
+  return {
+    layoutWidth: rect.width,
+    innerWidth: window.innerWidth,
+    cols,
+    singleColumn: cols <= 1,
+    bodyVisible: !!body && body.offsetParent !== null,
+    panelVisible: !!panel && panel.offsetParent !== null,
+    options: body ? body.querySelectorAll('.grid.gap-2 button').length : 0,
+    answerCells: panel ? panel.querySelectorAll('.quiz-grid-cell').length : 0,
+    layoutOverflows: rect.right > window.innerWidth + 1 || rect.left < -1,
+  };
+})()
+"""
+
+
+def _set_viewport(cdp: _Cdp, session_id: str, width: int, height: int, mobile: bool = True) -> None:
+    cdp._call(
+        "Emulation.setDeviceMetricsOverride",
+        {"width": width, "height": height, "deviceScaleFactor": 2, "mobile": mobile, "fitWindow": False},
+        session_id=session_id,
+    )
+
+
+def _open_menu(cdp: _Cdp, session_id: str, aria_label: str) -> None:
+    cdp.eval(
+        session_id,
+        f"""
+        (() => {{
+          const btn = [...document.querySelectorAll('.select-menu-button')]
+            .find(b => b.getAttribute('aria-label') === {json.dumps(aria_label)});
+          btn?.click();
+        }})()
+        """,
+    )
+    time.sleep(0.15)
+
+
+def _close_menu(cdp: _Cdp, session_id: str) -> None:
+    cdp.eval(session_id, "document.body.click();")
+    time.sleep(0.12)
+
+
+def _walk_menu_open(cdp: _Cdp, session_id: str, evidence: dict[str, Any]) -> None:
+    _open_menu(cdp, session_id, "按课程筛选")
+    time.sleep(0.1)
+    evidence["menu_open"] = _as_dict(cdp.eval(session_id, _MENU_RECT_JS))
+    (OUT_DIR / "p63-select-menu-open.png").write_bytes(cdp.screenshot(session_id))
+    _close_menu(cdp, session_id)
+
+
+def _walk_narrow(cdp: _Cdp, session_id: str, evidence: dict[str, Any]) -> None:
+    _set_viewport(cdp, session_id, 390, 844)
+    cdp._call("Page.reload", {"ignoreCache": True}, session_id=session_id)
+    _quiz_wait(cdp, session_id, ".nav button")
+    _click_nav(cdp, session_id, "复盘")
+    _wait_bank(cdp, session_id)
+    time.sleep(1.2)
+
+    evidence["narrow_review_overflow"] = _as_dict(cdp.eval(session_id, _OVERFLOW_JS))
+    evidence["narrow_bank"] = _as_dict(cdp.eval(session_id, _NARROW_BANK_JS))
+
+    _open_menu(cdp, session_id, "按课程筛选")
+    time.sleep(0.1)
+    evidence["narrow_menu_course"] = _as_dict(cdp.eval(session_id, _MENU_RECT_JS))
+    (OUT_DIR / "p63-review-narrow-bank.png").write_bytes(cdp.screenshot(session_id))
+    _close_menu(cdp, session_id)
+
+    _open_menu(cdp, session_id, "按概念筛选")
+    time.sleep(0.1)
+    evidence["narrow_menu_concept"] = _as_dict(cdp.eval(session_id, _MENU_RECT_JS))
+    _close_menu(cdp, session_id)
+
+    _click_quiz_start(cdp, session_id)
+    _quiz_wait(cdp, session_id, 'section[aria-label="小测准备"]')
+    _click_quiz_start(cdp, session_id)
+    _quiz_wait(cdp, session_id, ".quiz-question-card")
+    time.sleep(0.4)
+    evidence["narrow_quiz"] = _as_dict(cdp.eval(session_id, _NARROW_QUIZ_JS))
+    cdp.eval(session_id, _QUIZ_PICK_JS)
+    time.sleep(0.2)
+    (OUT_DIR / "p63-review-narrow-quiz.png").write_bytes(cdp.screenshot(session_id))
+
+    _back_to_review(cdp, session_id)
+    _quiz_wait(cdp, session_id, 'article[aria-label="还没掌握牢的概念"]')
+    cdp.eval(
+        session_id,
+        "document.querySelector('article[aria-label=\"还没掌握牢的概念\"]')?.scrollIntoView()",
+    )
+    time.sleep(0.3)
+    (OUT_DIR / "p63-review-narrow-review.png").write_bytes(cdp.screenshot(session_id))
+
+
 def _walk_quiz(cdp: _Cdp, session_id: str, evidence: dict[str, Any]) -> None:
-    evidence["quiz_setup"] = _as_dict(
-        cdp.eval(
-            session_id,
-            """
-            (() => {
-              const card = document.querySelector('article[aria-label="知识小测"]');
-              if (!card) return null;
-              return {
-                hasIcon: !!card.querySelector('.quiz-head-icon'),
-                picker: !!card.querySelector('.quiz-picker-button'),
-                start: [...card.querySelectorAll('button')].some(b => (b.textContent||'').includes('开始小测')),
-              };
-            })()
-            """,
-        )
-    )
-    cdp.eval(
-        session_id,
-        """
-        (() => {
-          const card = document.querySelector('article[aria-label="知识小测"]');
-          const btn = [...card.querySelectorAll('button')].find(b => (b.textContent||'').includes('开始小测'));
-          btn?.click();
-        })()
-        """,
-    )
-    deadline = time.monotonic() + 10.0
-    while time.monotonic() < deadline:
-        if cdp.eval(session_id, "!!document.querySelector('.quiz-body')"):
-            break
-        time.sleep(0.3)
-    evidence["quiz_question"] = _as_dict(
-        cdp.eval(
-            session_id,
-            """
-            (() => {
-              const body = document.querySelector('.quiz-body');
-              if (!body) return null;
-              return {
-                progress: body.querySelector('.quiz-progress-row')?.textContent.trim() || '',
-                options: body.querySelectorAll('.quiz-options button, .grid.gap-2 button').length,
-                prompt: body.querySelector('p')?.textContent.trim() || '',
-              };
-            })()
-            """,
-        )
-    )
-    cdp.eval(
-        session_id,
-        """
-        (() => {
-          const option = [...document.querySelectorAll('.quiz-body button')]
-            .find(b => /^[ABC]/.test((b.textContent||'').trim()));
-          option?.click();
-        })()
-        """,
-    )
+    # 1. 复盘页上的精简入口卡：标题、范围选择、开始按钮。
+    evidence["quiz_setup"] = _as_dict(cdp.eval(session_id, _QUIZ_SETUP_JS))
+    (OUT_DIR / "p63-quiz-entry.png").write_bytes(cdp.screenshot(session_id))
+
+    # 入口卡 → 独立小测页（准备卡）→ 开始出题。
+    _click_quiz_start(cdp, session_id)
+    _quiz_wait(cdp, session_id, 'section[aria-label="小测准备"]')
+    _click_quiz_start(cdp, session_id)
+    _quiz_wait(cdp, session_id, ".quiz-question-card")
+
+    # 2. 独立做题页：做题区 + 答题卡分栏，进度与选项。
+    evidence["quiz_question"] = _as_dict(cdp.eval(session_id, _QUIZ_QUESTION_JS))
+    cdp.eval(session_id, _QUIZ_PICK_JS)
     time.sleep(0.3)
-    cdp.eval(
-        session_id,
-        """
-        (() => {
-          const submit = [...document.querySelectorAll('.quiz-body button')]
-            .find(b => (b.textContent||'').includes('提交答案'));
-          submit?.click();
-        })()
-        """,
-    )
-    deadline = time.monotonic() + 10.0
-    while time.monotonic() < deadline:
-        if cdp.eval(session_id, "!!document.querySelector('.quiz-result')"):
-            break
-        time.sleep(0.3)
-    evidence["quiz_result"] = _as_dict(
-        cdp.eval(
-            session_id,
-            """
-            (() => {
-              const r = document.querySelector('.quiz-result');
-              if (!r) return null;
-              return { text: r.textContent.trim() };
-            })()
-            """,
-        )
-    )
-    cdp.eval(session_id, "document.querySelector('article[aria-label=\"知识小测\"]')?.scrollIntoView()")
+    cdp.eval(session_id, _QUIZ_SUBMIT_JS)
+    _quiz_wait(cdp, session_id, ".quiz-result")
+    evidence["quiz_result"] = _as_dict(cdp.eval(session_id, _QUIZ_RESULT_JS))
     time.sleep(0.3)
-    (OUT_DIR / "p63-quiz-card.png").write_bytes(cdp.screenshot(session_id))
-    cdp.eval(
-        session_id,
-        """
-        (() => {
-          const btn = [...document.querySelectorAll('.quiz-result button')]
-            .find(b => (b.textContent||'').includes('完成这组'));
-          btn?.click();
-        })()
-        """,
-    )
-    time.sleep(0.5)
-    evidence["quiz_summary"] = _as_dict(
-        cdp.eval(
-            session_id,
-            """
-            (() => {
-              const s = document.querySelector('.quiz-summary');
-              return s ? { text: s.textContent.trim() } : null;
-            })()
-            """,
-        )
-    )
+    (OUT_DIR / "p63-quiz-page.png").write_bytes(cdp.screenshot(session_id))
+
+    # 3. 交卷 → 结果汇总（得分 / 正确率 / 错题数）。
+    cdp.eval(session_id, _QUIZ_FINISH_JS)
+    _quiz_wait(cdp, session_id, ".quiz-summary-card")
+    evidence["quiz_summary"] = _as_dict(cdp.eval(session_id, _QUIZ_SUMMARY_JS))
+    (OUT_DIR / "p63-quiz-summary.png").write_bytes(cdp.screenshot(session_id))
+
+    # 返回复盘，后续专注统计检查仍在复盘页上。
+    _back_to_review(cdp, session_id)
+    _quiz_wait(cdp, session_id, 'article[aria-label="专注统计"]')
 
 
 def _walk_focus(cdp: _Cdp, session_id: str, evidence: dict[str, Any]) -> None:
@@ -862,9 +1054,16 @@ def _walk(base_url: str, hits: list[dict[str, Any]], db: Database) -> dict[str, 
         _walk_practice(cdp, session_id, hits, evidence)
         _walk_quiz(cdp, session_id, evidence)
         _walk_focus(cdp, session_id, evidence)
+        _walk_menu_open(cdp, session_id, evidence)
+        # 窄屏流程会重载页面，客户端心跳 seq 会随之重置；心跳契约只对
+        # 重载前的 1440 会话断言，避免把一次正常的页面刷新误判为 seq 回退。
+        evidence["pre_narrow_heartbeat_hits"] = [
+            h for h in hits if "/study/heartbeat" in h["path"]
+        ]
+        _walk_narrow(cdp, session_id, evidence)
 
         time.sleep(2.0)
-        evidence["heartbeat_hits"] = [h for h in hits if "/study/heartbeat" in h["path"]]
+        evidence["heartbeat_hits"] = evidence["pre_narrow_heartbeat_hits"]
         evidence["study_rows"] = _study_rows(db)
     finally:
         if cdp is not None and proc is not None:
@@ -874,6 +1073,63 @@ def _walk(base_url: str, hits: list[dict[str, Any]], db: Database) -> dict[str, 
 
 def _counts(snapshot: dict[str, Any]) -> dict[str, int]:
     return {t["label"]: int(t["count"] or 0) for t in snapshot.get("tabs", [])}
+
+
+def _assert_menu_open(evidence: dict[str, Any], failures: list[str]) -> None:
+    """1440 展开态：SelectMenu 浮层 fixed 定位且矩形完整落在视口内。"""
+    menu_open = evidence.get("menu_open") or {}
+    if not menu_open:
+        failures.append("1440 下课程 SelectMenu 浮层未打开")
+        return
+    if menu_open.get("position") != "fixed":
+        failures.append(f"SelectMenu 浮层 computed position 不是 fixed：{menu_open.get('position')!r}")
+    if not menu_open.get("inViewport"):
+        failures.append(f"SelectMenu 浮层矩形超出 1440 视口：{menu_open.get('rect')}")
+
+
+def _assert_narrow(evidence: dict[str, Any], failures: list[str]) -> None:
+    """窄屏 390x844：复盘页无横向溢出，控件可见可点，小测布局单列不溢出。"""
+    narrow_overflow = evidence.get("narrow_review_overflow") or {}
+    narrow_width = narrow_overflow.get("innerWidth")
+    narrow_scroll = narrow_overflow.get("docScrollWidth")
+    if narrow_scroll is None or narrow_width is None or narrow_scroll > narrow_width + 1:
+        failures.append(
+            f"窄屏复盘页存在横向溢出：scrollWidth={narrow_scroll}, innerWidth={narrow_width}"
+        )
+
+    narrow_bank = evidence.get("narrow_bank") or {}
+    for label, key in (
+        ("搜索框", "searchVisible"),
+        ("课程筛选", "courseVisible"),
+        ("概念筛选", "conceptVisible"),
+        ("小测入口卡", "entryVisible"),
+    ):
+        if not narrow_bank.get(key):
+            failures.append(f"窄屏复盘页{label}不可见")
+    if narrow_bank.get("entryVisible") and not narrow_bank.get("entryHasStart"):
+        failures.append("窄屏小测入口卡缺少「开始小测」按钮")
+
+    for which, label in (("narrow_menu_course", "课程筛选"), ("narrow_menu_concept", "概念筛选")):
+        menu = evidence.get(which) or {}
+        if not menu:
+            failures.append(f"窄屏{label} SelectMenu 浮层未打开")
+            continue
+        if not menu.get("inViewport"):
+            failures.append(f"窄屏{label}浮层矩形超出视口：{menu.get('rect')}")
+
+    narrow_quiz = evidence.get("narrow_quiz") or {}
+    if not narrow_quiz:
+        failures.append("窄屏未进入小测独立做题页")
+        return
+    if narrow_quiz.get("layoutOverflows"):
+        failures.append(
+            f"窄屏小测布局横向溢出：layoutWidth={narrow_quiz.get('layoutWidth')}, "
+            f"innerWidth={narrow_quiz.get('innerWidth')}"
+        )
+    if not narrow_quiz.get("bodyVisible") or not narrow_quiz.get("panelVisible"):
+        failures.append("窄屏小测做题区或答题卡不可见")
+    if narrow_quiz.get("options", 0) < 3:
+        failures.append(f"窄屏小测选项不足 3 个，实际 {narrow_quiz.get('options')}")
 
 
 def main() -> int:
@@ -969,25 +1225,28 @@ def main() -> int:
     if not reopened:
         failures.append("已掌握分组缺少「重新加入」回看入口")
 
-    # 3. QuizCard.
+    # 3. 小测入口卡 + 独立做题页 + 结果汇总。
     quiz_setup = evidence.get("quiz_setup") or {}
     if not quiz_setup.get("hasIcon"):
-        failures.append("小测卡片缺少标题图标")
+        failures.append("小测入口卡缺少标题图标")
     if not quiz_setup.get("picker"):
-        failures.append("小测卡片缺少自定义课程选择器")
+        failures.append("小测入口卡缺少范围选择器")
     if not quiz_setup.get("start"):
-        failures.append("小测卡片缺少「开始小测」按钮")
+        failures.append("小测入口卡缺少「开始小测」按钮")
     question = evidence.get("quiz_question") or {}
     if "第 1 / 1 题" not in question.get("progress", ""):
         failures.append(f"小测进度未显示 X/Y：{question.get('progress')!r}")
     if question.get("options", 0) < 3:
         failures.append(f"小测选项不足 3 个，实际 {question.get('options')}")
+    if question.get("answerCells", 0) < 1:
+        failures.append("做题页缺少答题卡题号格")
     result = evidence.get("quiz_result") or {}
     if "答对了" not in result.get("text", ""):
         failures.append("批改结果未展示答对状态与解析")
     summary = evidence.get("quiz_summary") or {}
-    if "答对 1 / 1" not in summary.get("text", ""):
-        failures.append(f"小测完成汇总未保留得分：{summary.get('text')!r}")
+    summary_text = summary.get("text", "")
+    if "1 / 1" not in summary_text or "正确率" not in summary_text:
+        failures.append(f"小测完成汇总未保留得分 / 正确率：{summary_text!r}")
 
     # 4. FocusCard.
     focus = evidence.get("focus") or {}
@@ -1002,7 +1261,10 @@ def main() -> int:
     if int(focus.get("bars", 0)) != 7:
         failures.append(f"近 7 天柱状应为 7 根，实际 {focus.get('bars')}")
 
-    # 5. Heartbeat. (QuizCard overrides source to quiz while the quiz runs; the
+    _assert_menu_open(evidence, failures)
+    _assert_narrow(evidence, failures)
+
+    # 5. Heartbeat. (QuizPage overrides source to quiz while the quiz runs; the
     #    review-page beats must still land with source=review before that.)
     beats = evidence.get("heartbeat_hits") or []
     if not beats:
@@ -1028,6 +1290,7 @@ def main() -> int:
     report = {
         "run_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "viewport": {"width": 1440, "height": 1000},
+        "narrow_viewport": {"width": 390, "height": 844},
         "web_dist": str(DIST_DIR),
         "scenarios": evidence,
         "failures": failures,

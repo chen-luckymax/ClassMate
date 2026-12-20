@@ -264,12 +264,12 @@ class TaskService:
         try:
             teacher = None
             if self.settings.llm_configured and bool(payload.get("use_llm", True)):
-                from .llm import OpenAICompatibleClient
+                from .llm import get_shared_client
                 from .teacher import Teacher
 
-                llm = OpenAICompatibleClient(self.settings)
-                # One client/teacher per submission; the grader must not get a
-                # second model collaborator that would issue a duplicate call.
+                # The pooled text client is shared across submissions; the
+                # Teacher wraps it but does not own the connection.
+                llm = get_shared_client(self.settings)
                 teacher = Teacher(self.settings, llm, None)
 
             raw_section = payload.get("section_id")
@@ -293,8 +293,8 @@ class TaskService:
         finally:
             archive.close()
             profile.close()
-            if llm is not None:
-                llm.close()
+            # The LLM client stays in the shared pool; closing it here would
+            # throw away the reused TLS connection on every submission.
 
     def exercise_history(self, exercise_key: str, limit: int = 10) -> list[dict[str, Any]]:
         """Recent submissions for one extracted exercise (newest first)."""
@@ -305,6 +305,12 @@ class TaskService:
             return []
         with Archive(self.settings) as archive:
             return archive.submissions_for_exercise(exercise_key, limit=limit)
+
+    def close(self) -> None:
+        """Release the shared pooled LLM clients. Called on service shutdown."""
+        from .llm import close_shared_clients
+
+        close_shared_clients()
 
     # -- health --------------------------------------------------------
 

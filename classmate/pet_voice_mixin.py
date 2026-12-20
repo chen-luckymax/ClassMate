@@ -16,23 +16,28 @@ Helpers / signals: ``touch()``, ``_set_status()``, ``_apply_event()``,
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from typing import Any
 
 from . import desktop_theme
 
+LOGGER = logging.getLogger(__name__)
+
 # Preview decode cadence: a partial transcription is a nicety, not the answer.
 # Throttling keeps a slow machine from spending CPU decoding overlapping slices
 # while the final transcription already owns the single decode channel.
-_VOICE_PREVIEW_INTERVAL_S = 1.2
-_VOICE_PREVIEW_DELAY_S = 1.5
+_VOICE_PREVIEW_INTERVAL_S = 1.0
+_VOICE_PREVIEW_DELAY_S = 1.2
 # If one preview decode takes longer than this, the machine is too slow for
 # preview to be free: disable preview for the rest of the session so the final
 # question never queues behind a long partial decode.
-_VOICE_PREVIEW_SLOW_S = 1.5
+_VOICE_PREVIEW_SLOW_S = 1.2
 _PREVIEW_SAMPLE_RATE = 16000
-_VOICE_PREVIEW_MAX_S = 12.0
+# Only the most recent few seconds: a shorter slice decodes faster, so a
+# preview that is already running when the user stops delays the final by less.
+_VOICE_PREVIEW_MAX_S = 3.0
 
 
 class PetVoiceMixin:
@@ -59,24 +64,14 @@ class PetVoiceMixin:
             self.voiceChanged.emit()
             self._apply_event(["working"])
             self._set_status("小页正在把你说的转成文字…")
-            audio, error = recorder.stop()
-            if error:
-                self.voice_busy = False
-                self.voiceChanged.emit()
-                self._apply_event(["error"])
-                self._set_status(f"没录上音：{error}")
-                return
-            if getattr(audio, "size", 0) == 0:
-                self.voice_busy = False
-                self.voiceChanged.emit()
-                self._apply_event(["error"])
-                self._set_status("没录到声音，再试一次。")
-                return
             run = dict(self.run)
             t = float(self.t)
+            # Stop the recorder off the UI thread: on Windows WASAPI teardown
+            # can take hundreds of ms, and blocking here made the chat panel
+            # look frozen right after pressing stop.
             threading.Thread(
                 target=self._voice_worker,
-                args=(run, t, audio),
+                args=(run, t, recorder, time.perf_counter()),
                 name="classmate-pet-voice",
                 daemon=True,
             ).start()
@@ -95,6 +90,10 @@ class PetVoiceMixin:
             return
         self.recorder = recorder
         self.recording = True
+        # Recording start: background-confirm the worker is alive and raise it
+        # if it has idled out. This runs in the keepalive thread pool; the mic
+        # recording never blocks on it.
+        self.keepalive.ensure_alive()
         with self._preview_lock:
             self.voice_partial = ""
             self._preview_seq += 1
@@ -116,7 +115,7 @@ class PetVoiceMixin:
     def _preview_enabled(self) -> bool:
         if getattr(self, "_preview_slow", False):
             return False
-        return bool(getattr(self.settings, "voice_preview_enabled", True))
+        return bool(getattr(self.settings, "voice_preview_enabled", False))
 
     def _reset_voice_preview(self) -> None:
         """Stop preview ticks, invalidate in-flight snapshots and clear text."""
@@ -217,13 +216,49 @@ class PetVoiceMixin:
             self._set_status(f"没录上音：{error}")
             self.voiceChanged.emit()
 
-    def _voice_worker(self, run: dict[str, Any], t: float, audio: Any) -> None:
+    def _voice_worker(self, run: dict[str, Any], t: float, audio_or_recorder: Any, started_at: float = 0.0) -> None:
+        started = started_at or time.perf_counter()
+        stop_started = time.perf_counter()
         try:
+            stopper = getattr(audio_or_recorder, "stop", None)
+            if callable(stopper):
+                audio, error = stopper()
+                stop_s = round(time.perf_counter() - stop_started, 3)
+                if error:
+                    self._voiceArrived.emit(
+                        {"ok": False, "stage": "stop", "run_id": run["run_id"], "error": str(error)}
+                    )
+                    return
+                if getattr(audio, "size", 0) == 0:
+                    self._voiceArrived.emit(
+                        {"ok": True, "empty": True, "run_id": run["run_id"], "t": t, "text": ""}
+                    )
+                    return
+            else:
+                audio = audio_or_recorder
+                stop_s = 0.0
+            audio_seconds = round(float(getattr(audio, "size", 0) or 0) / _PREVIEW_SAMPLE_RATE, 3)
+            asr_started = time.perf_counter()
             from .desktop_voice import transcribe_recording
 
             text = transcribe_recording(audio, self.settings)
+            asr_s = round(time.perf_counter() - asr_started, 3)
+            elapsed = round(time.perf_counter() - started, 3)
+            worker_state = str(self.keepalive.snapshot().get("status") or "")
+            timing = {
+                "audio_seconds": audio_seconds,
+                "stop_s": stop_s,
+                "asr_s": asr_s,
+                "elapsed_s": elapsed,
+                "worker": worker_state,
+            }
+            self.last_voice_timing = timing
+            LOGGER.info(
+                "语音转写：音频 %.2fs，停麦 %.3fs，转写 %.3fs，点击→出字 %.3fs，worker=%s",
+                audio_seconds, stop_s, asr_s, elapsed, worker_state,
+            )
             self._voiceArrived.emit(
-                {"ok": True, "run_id": run["run_id"], "t": t, "text": (text or "").strip()}
+                {"ok": True, "run_id": run["run_id"], "t": t, "text": (text or "").strip(), "timing": timing}
             )
         except Exception as exc:
             self._voiceArrived.emit(
@@ -239,7 +274,12 @@ class PetVoiceMixin:
         self.voiceChanged.emit()
         if not payload.get("ok"):
             self._apply_event(["error"])
-            self._set_status(f"语音转文字失败：{payload.get('error') or '未知错误'}")
+            prefix = "没录上音" if payload.get("stage") == "stop" else "语音转文字失败"
+            self._set_status(f"{prefix}：{payload.get('error') or '未知错误'}")
+            return
+        if payload.get("empty"):
+            self._apply_event(["error"])
+            self._set_status("没录到声音，再试一次。")
             return
         text = str(payload.get("text") or "").strip()
         if not text:

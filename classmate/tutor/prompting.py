@@ -59,22 +59,16 @@ def build_llm_generator(settings: Any) -> Callable[[str], str] | None:
         return None
 
     def generate(prompt: str) -> str:
-        from ..llm import OpenAICompatibleClient
+        from ..llm import get_shared_client
 
-        client = OpenAICompatibleClient(settings)
-        try:
-            return client.chat(
-                [{"role": "user", "content": prompt}],
-                max_tokens=1200,
-                temperature=0.2,
-                timeout=45.0,
-                retries=0,
-            )
-        finally:
-            try:
-                client.close()
-            except Exception:
-                pass
+        client = get_shared_client(settings)
+        return client.chat(
+            [{"role": "user", "content": prompt}],
+            max_tokens=1200,
+            temperature=0.2,
+            timeout=45.0,
+            retries=0,
+        )
 
     return generate
 

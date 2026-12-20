@@ -109,8 +109,10 @@ class Settings:
     asr_worker_enabled: bool = True
     asr_worker_port: int = 8766
     # While recording, decode a throttled partial slice for the card preview.
-    # Disable on a slow machine so the final transcription owns the decode.
-    voice_preview_enabled: bool = True
+    # Off by default: the preview and final transcription share the one worker,
+    # so a preview decode can queue the final question. Turn it on only on a
+    # machine that has spare decode headroom (CLASSMATE_VOICE_PREVIEW=true).
+    voice_preview_enabled: bool = False
     # Local-only HTTP boundary used by the player bridge and the next frontend.
     api_host: str = "127.0.0.1"
     api_port: int = 8765
@@ -203,7 +205,7 @@ class Settings:
             asr_compute_type=os.environ.get("CLASSMATE_ASR_COMPUTE_TYPE", "auto"),
             asr_worker_enabled=_bool(os.environ.get("CLASSMATE_ASR_WORKER"), True),
             asr_worker_port=_int(os.environ.get("CLASSMATE_ASR_WORKER_PORT"), 8766),
-            voice_preview_enabled=_bool(os.environ.get("CLASSMATE_VOICE_PREVIEW"), True),
+            voice_preview_enabled=_bool(os.environ.get("CLASSMATE_VOICE_PREVIEW"), False),
             api_host=os.environ.get("CLASSMATE_API_HOST", "127.0.0.1").strip() or "127.0.0.1",
             api_port=_int(os.environ.get("CLASSMATE_API_PORT"), 8765),
             whisper_hotwords=os.environ.get(

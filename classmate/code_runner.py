@@ -7,6 +7,7 @@ infinite loop cannot hang the note pipeline.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
@@ -15,6 +16,7 @@ import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from .winproc import hidden_subprocess_kwargs
@@ -210,10 +212,35 @@ def _can_run(code: str) -> tuple[bool, str]:
 def _persistent_go_cache() -> Path:
     """A shared, persistent build cache so repeated examples do not recompile.
 
-    Lives outside the per-run temp dir, which is wiped after every snippet; the
-    standard-library and compiled-package artefacts survive across submissions.
+    The cache lives under the user's persistent application data directory, not
+    the per-run temp dir which is wiped after every snippet; the standard-library
+    and compiled-package artefacts survive across submissions and restarts.
+    Resolution order:
+
+    1. ``CLASSMATE_GO_CACHE`` environment override.
+    2. ``%LOCALAPPDATA%`` / ``%APPDATA%`` on Windows (``ClassMate\\go-cache``),
+       ``$HOME/.cache/classmate/go-cache`` elsewhere.
+    3. The system temp directory as a last-resort fallback.
     """
-    base = Path(tempfile.gettempdir()) / "classmate_go_cache"
+    override = os.environ.get("CLASSMATE_GO_CACHE", "").strip()
+    if override:
+        base = Path(override)
+    else:
+        env_dirs: list[str] = []
+        if os.name == "nt":
+            env_dirs.extend([
+                os.environ.get("LOCALAPPDATA", ""),
+                os.environ.get("APPDATA", ""),
+            ])
+        env_dirs.append(os.environ.get("HOME", ""))
+        home_dir = next((candidate for candidate in env_dirs if candidate and Path(candidate).is_dir()), None)
+        if home_dir:
+            if os.name == "nt":
+                base = Path(home_dir) / "ClassMate" / "go-cache"
+            else:
+                base = Path(home_dir) / ".cache" / "classmate" / "go-cache"
+        else:
+            base = Path(tempfile.gettempdir()) / "classmate_go_cache"
     base.mkdir(parents=True, exist_ok=True)
     return base
 
@@ -255,17 +282,92 @@ def _remove_tree_quietly(path: Path, attempts: int = 4) -> None:
             time.sleep(0.15 * (attempt + 1))
 
 
+@lru_cache(maxsize=1)
+def _go_version(go: str) -> str:
+    """Toolchain identity for the binary cache; one short probe per process."""
+    try:
+        proc = subprocess.run(
+            [go, "version"], capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=5, **hidden_subprocess_kwargs(),
+        )
+        return (proc.stdout or proc.stderr or "").strip() or "unknown"
+    except Exception:
+        return "unknown"
+
+
+def _go_bin_cache() -> Path:
+    """Where compiled submission binaries are reused across submissions.
+
+    ``go build`` still costs ~1.5s on a warm GOCACHE; running the compiled
+    binary costs ~0.05s. Keeping the last few binaries keyed by code + Go
+    version makes a resubmission or a retry after a judge timeout fast.
+    """
+    override = os.environ.get("CLASSMATE_GO_RUN_CACHE", "").strip()
+    base = Path(override) if override else Path(f"{_persistent_go_cache()}-bin")
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+def _prune_bin_cache(cache: Path, keep: int = 64) -> None:
+    try:
+        files = sorted(
+            (p for p in cache.iterdir() if p.is_file()),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+    except OSError:
+        return
+    for stale in files[keep:]:
+        try:
+            stale.unlink()
+        except OSError:
+            pass
+
+
 def _run_go(code: str, timeout: float = TIMEOUT_SECONDS) -> tuple[int, str, str]:
     go = shutil.which("go")
     if not go:
         return 127, "", "找不到 go 命令"
     tmp = Path(tempfile.mkdtemp(prefix="classmate_go_run_"))
+    local_exe = tmp / ("main.exe" if os.name == "nt" else "main")
     try:
         (tmp / "main.go").write_text(code, encoding="utf-8")
         env = _safe_env()
+        cache = _go_bin_cache()
+        digest = hashlib.sha256(f"{_go_version(go)}\x1f{code}".encode("utf-8")).hexdigest()
+        cached_exe = cache / (f"{digest}.exe" if os.name == "nt" else digest)
+        built = cached_exe.is_file()
+        if built:
+            local_exe = cached_exe
+            try:
+                os.utime(cached_exe, None)
+            except OSError:
+                pass
+        else:
+            build_timeout = max(10.0, min(float(timeout), 30.0))
+            try:
+                build = subprocess.run(
+                    [go, "build", "-o", str(local_exe), "main.go"],
+                    cwd=tmp, capture_output=True, text=True, encoding="utf-8",
+                    errors="replace", timeout=build_timeout, env=env,
+                    **hidden_subprocess_kwargs(),
+                )
+            except subprocess.TimeoutExpired:
+                return 124, "", f"编译超时：超过 {build_timeout:g} 秒"
+            if build.returncode != 0:
+                return build.returncode, build.stdout or "", build.stderr or ""
+            try:
+                os.replace(local_exe, cached_exe)
+                local_exe = cached_exe
+                built = True
+                _prune_bin_cache(cache)
+            except OSError:
+                # Another process may hold the cached binary open on Windows;
+                # the freshly built local copy still runs correctly.
+                pass
         try:
             proc = subprocess.run(
-                [go, "run", "main.go"],
+                [str(local_exe)],
                 cwd=tmp,
                 capture_output=True,
                 text=True,

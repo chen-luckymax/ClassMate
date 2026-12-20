@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 from typing import Any, Iterable
 
@@ -43,10 +44,16 @@ class OpenAICompatibleClient:
         # instead of attributing it to ASR or the runner. Bounded so a long
         # session cannot grow the report without limit.
         self.timings: list[dict[str, Any]] = []
+        # Multiple request threads share a pooled client and update usage/timings.
+        self._usage_lock = threading.Lock()
 
     def _record_usage(self, usage: Any, *, seconds: float | None = None) -> None:
         # Counted for every successful response, even when the provider omits usage,
         # so a run can still report how many calls it actually made.
+        with self._usage_lock:
+            self._record_usage_locked(usage, seconds=seconds)
+
+    def _record_usage_locked(self, usage: Any, *, seconds: float | None = None) -> None:
         self.usage["calls"] += 1
         if seconds is not None:
             def _as_int(value: Any) -> int:
@@ -173,6 +180,122 @@ class OpenAICompatibleClient:
             return extract_json_object(text)
         except ValueError as exc:
             raise LLMError(f"模型没有返回可解析 JSON：{truncate_text(text, 700)}") from exc
+
+
+# -- shared pooled client ----------------------------------------------------
+#
+# Each ``OpenAICompatibleClient`` owns an httpx connection pool. Rebuilding one
+# per submission pays a fresh TLS handshake every time, which is the bulk of the
+# per-practice-request latency. The registry keeps one pooled client alive per
+# settings fingerprint and rebuilds (closing the old pool) when the endpoint,
+# key, model or timeout changes.
+
+_shared_lock = threading.RLock()
+_shared_text_clients: dict[str, "OpenAICompatibleClient"] = {}
+# Backward-compatible alias for older scripts/tests that inspected the text pool.
+_shared_clients = _shared_text_clients
+_shared_vision_clients: dict[str, "OpenAICompatibleClient"] = {}
+# Clients evicted after a settings change may still serve in-flight requests;
+# close them only after a grace period longer than one request timeout.
+_retired_clients: list["OpenAICompatibleClient"] = []
+_RETIRED_CLOSE_DELAY_S = 150.0
+
+
+def _retire_client(client: "OpenAICompatibleClient") -> None:
+    with _shared_lock:
+        _retired_clients.append(client)
+
+    def _close() -> None:
+        with _shared_lock:
+            if client not in _retired_clients:
+                return
+            _retired_clients.remove(client)
+        try:
+            client.close()
+        except Exception:
+            pass
+
+    timer = threading.Timer(_RETIRED_CLOSE_DELAY_S, _close)
+    timer.daemon = True
+    timer.start()
+
+
+def _safe_close_client(client: "OpenAICompatibleClient") -> None:
+    try:
+        client.close()
+    except Exception:
+        pass
+
+
+def _settings_fingerprint(settings: Settings) -> str:
+    return "|".join(
+        str(getattr(settings, attr, ""))
+        for attr in ("llm_base_url", "llm_api_key", "text_model", "request_timeout", "disable_thinking")
+    )
+
+
+def _vision_fingerprint(settings: Settings) -> str:
+    return "|".join(
+        str(getattr(settings, attr, ""))
+        for attr in ("vision_base_url", "vision_api_key", "vision_model", "llm_base_url", "llm_api_key", "request_timeout")
+    )
+
+
+def _shared_client_for(
+    registry: dict[str, "OpenAICompatibleClient"],
+    key: str,
+    factory,
+) -> "OpenAICompatibleClient":
+    with _shared_lock:
+        client = registry.get(key)
+        if client is None:
+            # Evict only stale entries in the same pool: closing a text client
+            # while a vision request is in flight (or vice versa) would kill the
+            # other call with a closed-transport error.
+            for old_key, old in list(registry.items()):
+                if old_key != key:
+                    # Defer close so requests still using the previous pooled
+                    # client can finish instead of failing on a closed transport.
+                    _retire_client(old)
+            registry.clear()
+            client = factory()
+            registry[key] = client
+        return client
+
+
+def get_shared_client(settings: Settings) -> "OpenAICompatibleClient":
+    """Return the pooled text client matching the current settings, building it once."""
+    return _shared_client_for(
+        _shared_text_clients,
+        _settings_fingerprint(settings),
+        lambda: OpenAICompatibleClient(settings),
+    )
+
+
+def get_shared_vision_client(settings: Settings) -> "OpenAICompatibleClient":
+    """Return the pooled vision client; separate pool from the text client."""
+    if not bool(getattr(settings, "vision_configured", False)):
+        raise LLMError(
+            "视觉模型还没配置好：请在 .env 启用 CLASSMATE_ENABLE_VISION=true 并填写 CLASSMATE_VISION_MODEL"
+            "（留空 VISION_BASE_URL / VISION_API_KEY 会复用文本接口）。"
+        )
+    return _shared_client_for(
+        _shared_vision_clients,
+        _vision_fingerprint(settings),
+        lambda: OpenAICompatibleClient.for_vision(settings),
+    )
+
+
+def close_shared_clients() -> None:
+    """Close every pooled client and drop the registry. Shutdown/test hook."""
+    with _shared_lock:
+        for registry in (_shared_text_clients, _shared_vision_clients):
+            for client in registry.values():
+                _safe_close_client(client)
+            registry.clear()
+        retired, _retired_clients[:] = list(_retired_clients), []
+        for client in retired:
+            _safe_close_client(client)
 
 
 def _retry_after_seconds(response: httpx.Response, default: float = 12.0) -> float:

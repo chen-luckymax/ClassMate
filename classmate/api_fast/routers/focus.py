@@ -9,9 +9,11 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 
+from ...core import ClassMateError
 from ...focus_capture import capture_focus
+from ...screen_shot import grab_screen_data_url
 from ..http import PROTECTED_RESPONSES
-from ..schemas import FocusCaptureOut, FocusCaptureRequest
+from ..schemas import FocusCaptureOut, FocusCaptureRequest, ScreenShotOut
 
 
 def register_focus_routes(app: FastAPI, resolve_runtime) -> None:
@@ -24,3 +26,20 @@ def register_focus_routes(app: FastAPI, resolve_runtime) -> None:
         settings, _, _ = resolve_runtime()
         result = capture_focus(settings, payload.image, payload.mode, payload.instruction)
         return FocusCaptureOut(**result)
+
+    @app.post(
+        "/api/v1/vision/screenshot",
+        response_model=ScreenShotOut,
+        responses=PROTECTED_RESPONSES,
+    )
+    def vision_screenshot() -> ScreenShotOut:
+        """Grab the full screen on the local machine; no ``getDisplayMedia`` picker.
+
+        A failed grab returns ``ok=False`` with a readable reason instead of a
+        500, so the frontend can keep the upload-image fallback on screen.
+        """
+        try:
+            image = grab_screen_data_url()
+        except ClassMateError as exc:
+            return ScreenShotOut(ok=False, error=exc.message)
+        return ScreenShotOut(ok=True, image=image)

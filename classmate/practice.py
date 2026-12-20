@@ -19,7 +19,6 @@ archive / profile) so every branch is testable without Go, an LLM, or a network.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import time
@@ -29,8 +28,10 @@ from typing import Any, Callable
 
 from .code_runner import run_go_snippet
 from .exercises import exercise_key_for
+from . import judge_cache
+from .judge_cache import clear_judge_cache
 
-__all__ = ["PracticeGrader", "GradeResult", "exercise_key_for", "normalize_error_signature", "parse_judgement"]
+__all__ = ["PracticeGrader", "GradeResult", "exercise_key_for", "normalize_error_signature", "parse_judgement", "clear_judge_cache"]
 
 # A compiler/location prefix such as ``./main.go:9:2:`` or
 # ``C:\tmp\classmate_go_run_x\main.go:12:5``. The leading path is consumed as
@@ -42,10 +43,8 @@ _SENTENCE_PUNCT = re.compile(r"[。！？!?；;]")
 
 _VERDICTS = {"correct", "incorrect", "uncertain", "blocked"}
 
-# Short-lived in-memory judge cache: the same submission resubmitted within this
-# window reuses the model verdict instead of paying another LLM round trip.
-# Deterministic facts (compile/run/output match) never hit this cache.
-_JUDGE_CACHE_TTL_S = 600.0
+# The judge verdict cache itself lives in :mod:`classmate.judge_cache`; the TTL,
+# size cap and locking are module-level there so submissions across graders share it.
 
 
 @dataclass(frozen=True)
@@ -63,6 +62,7 @@ class GradeResult:
     pitfall_recorded: bool
     submission_id: int
     warnings: list[str] = field(default_factory=list)
+    timings: dict[str, float] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -80,6 +80,8 @@ class GradeResult:
             "pitfall_recorded": self.pitfall_recorded,
             "submission_id": self.submission_id,
             "warnings": list(self.warnings),
+            # Stage breakdown for slow-path diagnosis: run / judge / formatting.
+            "timings": dict(self.timings),
         }
 
 
@@ -143,9 +145,9 @@ def parse_judgement(raw: str | None) -> dict[str, str] | None:
 
     return {
         "verdict": verdict,
-        "feedback": clean("feedback", 2000),
-        "error_kind": clean("error_kind", 40),
-        "cause": clean("cause", 500),
+        "feedback": clean("feedback", 80),
+        "error_kind": clean("error_kind", 20),
+        "cause": clean("cause", 40),
     }
 
 
@@ -164,20 +166,15 @@ class PracticeGrader:
         profile: Any = None,
         teacher: Any = None,
         executor: Callable[[str], Any] | None = None,
+        judge_scope: str | None = None,
     ) -> None:
         self.archive = archive
         self.profile = profile
         self.teacher = teacher
         self.executor = executor or run_go_snippet
-        self._judge_cache: dict[str, tuple[float, dict[str, str] | None]] = {}
-
-    @staticmethod
-    def _judge_cache_key(question: str, code: str, stdout: str, stderr: str, expected_output: str | None) -> str:
-        digest = hashlib.sha256()
-        for part in (question, code, stdout, stderr, expected_output or ""):
-            digest.update(str(part).encode("utf-8"))
-            digest.update(b"\x1f")
-        return digest.hexdigest()
+        # The judge cache is shared process-wide; the scope keeps verdicts from
+        # one model/teacher being reused under a different configuration.
+        self._judge_scope = judge_scope or judge_cache.judge_scope_fingerprint(teacher)
 
     def submit(
         self,
@@ -197,7 +194,9 @@ class PracticeGrader:
         language = (language or "go").strip().lower() or "go"
         exercise_key = exercise_key_for(question)
         warnings: list[str] = []
+        timings: dict[str, float] = {}
 
+        t0 = time.monotonic()
         self._notify(progress, "running")
 
         stdout, stderr, reason = "", "", ""
@@ -211,6 +210,7 @@ class PracticeGrader:
                 stderr = reason
         else:
             exec_status = "unsupported"
+        timings["run"] = round(time.monotonic() - t0, 3)
 
         fallback = self._fallback(exec_status, stderr, reason)
         verdict, feedback, error_kind, cause = fallback
@@ -227,6 +227,7 @@ class PracticeGrader:
             else:
                 deterministic = ("incorrect", "输出与预期不一致，对照题面检查。", "wrong_output", "")
 
+        t1 = time.monotonic()
         will_judge = deterministic is None and exec_status == "ok" and use_llm and self.teacher is not None
         judgement = None
         if deterministic is not None:
@@ -236,6 +237,7 @@ class PracticeGrader:
             judgement = self._cached_judge(question, code, stdout, stderr, expected_output, warnings)
         else:
             self._notify(progress, "formatting")
+        timings["judge"] = round(time.monotonic() - t1, 3)
         if judgement is not None:
             verdict = judgement["verdict"] or verdict
             feedback = judgement["feedback"] or feedback
@@ -255,6 +257,7 @@ class PracticeGrader:
             except Exception as exc:  # profile outage must not fail grading
                 warnings.append(f"pitfall_sync_failed:{type(exc).__name__}")
 
+        t2 = time.monotonic()
         correct = True if verdict == "correct" else False if verdict == "incorrect" else None
         submission_id = self._persist(
             section_id=section_id,
@@ -272,6 +275,8 @@ class PracticeGrader:
             error_kind=error_kind,
             pitfall_synced=pitfall_recorded,
         )
+        timings["formatting"] = round(time.monotonic() - t2, 3)
+        timings["total"] = round(time.monotonic() - t0, 3)
 
         return GradeResult(
             exercise_key=exercise_key,
@@ -287,6 +292,7 @@ class PracticeGrader:
             pitfall_recorded=pitfall_recorded,
             submission_id=submission_id,
             warnings=warnings,
+            timings=timings,
         ).to_dict()
 
     # -- internals ---------------------------------------------------------
@@ -329,19 +335,33 @@ class PracticeGrader:
         expected_output: str | None,
         warnings: list[str],
     ) -> dict[str, str] | None:
-        """Judge one submission, reusing a fresh in-memory result within TTL."""
-        key = self._judge_cache_key(question, code, stdout, stderr, expected_output)
-        now = time.monotonic()
-        expired = [entry for entry, (ts, _) in self._judge_cache.items() if now - ts > _JUDGE_CACHE_TTL_S]
-        for entry in expired:
-            self._judge_cache.pop(entry, None)
-        cached = self._judge_cache.get(key)
-        if cached is not None and now - cached[0] <= _JUDGE_CACHE_TTL_S:
-            warnings.append("judge_cache_hit")
-            return cached[1]
-        judgement = self._judge(question, code, "ok", stdout, stderr, warnings)
-        self._judge_cache[key] = (now, judgement)
-        return judgement
+        """Judge one submission, reusing the shared cache within the TTL."""
+        key = judge_cache.judge_cache_key(
+            self._judge_scope, question, code, stdout, stderr, expected_output
+        )
+        for _attempt in range(2):
+            hit, cached = judge_cache.lookup_judge(key)
+            if hit:
+                warnings.append("judge_cache_hit")
+                return cached
+            owner, event = judge_cache.acquire_judge(key)
+            if owner:
+                judgement: dict[str, str] | None = None
+                try:
+                    judgement = self._judge(question, code, "ok", stdout, stderr, warnings)
+                finally:
+                    judge_cache.release_judge(key, judgement)
+                return judgement
+            # An identical submission is already being judged; wait for it
+            # instead of sending the same prompt to the model twice.
+            event.wait(45.0)
+            hit, cached = judge_cache.lookup_judge(key)
+            if hit:
+                warnings.append("judge_cache_hit")
+                return cached
+            # The owner failed (its None was not cached): loop once to try to
+            # become the owner and judge again rather than duplicating at once.
+        return None
 
     def _judge(
         self,

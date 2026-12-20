@@ -1,7 +1,8 @@
 import { normalizeFocusText, type SourceKindId } from "./focusPick";
+import type { FocusSourceKind } from "./multiFocus";
 
 interface ExcerptActions {
-  appendExcerpt: (text: string) => void;
+  appendExcerpt: (text: string, source: FocusSourceKind) => void;
   removeExcerpt: (id: string) => void;
   clearExcerpts: () => void;
 }
@@ -17,8 +18,8 @@ export function makeFocusActions(
     const text = normalizeFocusText(raw);
     if (!text) return;
     // A circled snippet joins the multi-select list; it never silently drops
-    // earlier excerpts.
-    excerpts.appendExcerpt(text);
+    // earlier excerpts or the screenshot text.
+    excerpts.appendExcerpt(text, "excerpt");
     setSourceId(source);
   };
 
@@ -26,7 +27,9 @@ export function makeFocusActions(
   const closeCapture = () => setCaptureOpen(false);
 
   const confirmCapture = (text: string) => {
-    setFocusText(text);
+    // Screenshot recognized text joins the focus list as its own item; the
+    // manual focus line and earlier excerpts are kept alongside it.
+    excerpts.appendExcerpt(text, "capture");
     setSourceId("screen");
     setCaptureOpen(false);
   };

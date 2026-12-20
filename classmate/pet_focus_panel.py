@@ -18,7 +18,9 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWi
 PREVIEW_MAX_WIDTH = 150
 PREVIEW_MAX_HEIGHT = 84
 PREVIEW_CAPTION = "来自截图 · 识别到的文字"
+IMAGE_PREVIEW_CAPTION = "来自截图 · 原图直接发给小页（不做文字识别）"
 BOTTOM_NOTE = "确认后放进对话框，再输入哪里不懂"
+IMAGE_BOTTOM_NOTE = "已经发给小页看图；也可以直接追问这张图，小页会一直看着它"
 
 
 class FocusSourceBlock(QWidget):
@@ -78,9 +80,11 @@ class FocusSourceBlock(QWidget):
     def apply_pending(self, pending: dict | None) -> None:
         """Refresh the block from the controller's pending-focus payload."""
         pending = pending or {}
+        image_only = bool(pending.get("image_only"))
         self._apply_source_label(pending)
-        self._apply_preview(str(pending.get("preview_path") or ""))
+        self._apply_preview(str(pending.get("preview_path") or ""), image_only=image_only)
         status = str(pending.get("status") or "ready")
+        self.bottom_note.setText(IMAGE_BOTTOM_NOTE if image_only else BOTTOM_NOTE)
         self.bottom_note.setVisible(bool(pending) and status == "ready")
         self._relayout()
 
@@ -124,7 +128,7 @@ class FocusSourceBlock(QWidget):
         else:
             self.source_chip.hide()
 
-    def _apply_preview(self, preview_path: str) -> None:
+    def _apply_preview(self, preview_path: str, *, image_only: bool = False) -> None:
         pixmap = QPixmap()
         if preview_path:
             try:
@@ -149,6 +153,6 @@ class FocusSourceBlock(QWidget):
         self.preview_image.updateGeometry()
         self.preview_row_widget.updateGeometry()
         self.preview_image.show()
-        self.preview_caption.setText(PREVIEW_CAPTION)
+        self.preview_caption.setText(IMAGE_PREVIEW_CAPTION if image_only else PREVIEW_CAPTION)
         self.preview_caption.show()
         self.preview_row_widget.show()

@@ -2,9 +2,10 @@
 
 This module deliberately never steals focus, moves the cursor, or synthesizes
 keyboard/mouse input. It only asks the focused control for its current
-selection (``TextPattern.GetSelection`` → ``TextPatternRange.GetText``) or, when
-that is unavailable, its ``Value``. A missing/empty selection returns an honest
-plain-language hint instead of silently falling back to an OCR screenshot.
+selection (``TextPattern.GetSelection`` → ``TextPatternRange.GetText``). A
+missing/empty selection returns an honest plain-language hint instead of
+silently falling back to the control's whole Value (which on Chrome/Edge is
+often just the page URL) or to an OCR screenshot.
 
 The clipboard fallback is read-only (``OpenClipboard``/``GetClipboardData``); it
 never presses Ctrl+C. It is opt-in because the learner must choose to allow it.
@@ -54,37 +55,30 @@ def _focused_control() -> Any | None:
 
 
 def _selection_text(control: Any) -> tuple[str, str]:
-    """Return ``(text, source)`` from one control, trying TextPattern then Value."""
+    """Return ``(text, source)`` for a real UIA selection only.
+
+    Deliberately no ValuePattern fallback: a control without a selection still
+    exposes its entire value (browser URL, address bar, whole document), and
+    presenting that as "the text you selected" is worse than saying nothing.
+    """
     try:
         text_pattern = control.GetTextPattern()
     except Exception:
         text_pattern = None
-    if text_pattern is not None:
-        try:
-            ranges = text_pattern.GetSelection()
-        except Exception:
-            ranges = []
-        parts: list[str] = []
-        for rng in ranges or []:
-            try:
-                parts.append(str(rng.GetText() or ""))
-            except Exception:
-                continue
-        joined = "\n".join(part for part in parts if part.strip())
-        if joined.strip():
-            return joined, SOURCE_UIA_SELECTION
+    if text_pattern is None:
+        return "", ""
     try:
-        value_pattern = control.GetValuePattern()
+        ranges = text_pattern.GetSelection()
     except Exception:
-        value_pattern = None
-    if value_pattern is not None:
+        ranges = []
+    parts: list[str] = []
+    for rng in ranges or []:
         try:
-            value = str(value_pattern.Value or "")
+            parts.append(str(rng.GetText() or ""))
         except Exception:
-            value = ""
-        if value.strip():
-            return value, SOURCE_UIA_VALUE
-    return "", ""
+            continue
+    joined = "\n".join(part for part in parts if part.strip())
+    return (joined, SOURCE_UIA_SELECTION) if joined.strip() else ("", "")
 
 
 def read_clipboard_text() -> str:

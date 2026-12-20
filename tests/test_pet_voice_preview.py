@@ -45,6 +45,9 @@ def qapp():
 @pytest.fixture
 def settings(tmp_path):
     data = Settings(data_dir=tmp_path / "data")
+    # Preview defaults off (P0-5); these cases exercise the preview path, so
+    # enable it explicitly here.
+    data.voice_preview_enabled = True
     _make_run(data)
     return data
 
@@ -221,8 +224,9 @@ def test_preview_trims_long_snapshot_to_tail(pa, monkeypatch):
 
     assert _wait(lambda: bool(captured))
     audio = captured[-1]
-    expected = np.concatenate(recorder._chunks)[-int(16000 * 12):]
-    assert audio.size <= 12 * 16000
+    cap = int(16000 * pet_voice_mixin._VOICE_PREVIEW_MAX_S)
+    expected = np.concatenate(recorder._chunks)[-cap:]
+    assert audio.size <= cap
     assert np.array_equal(audio, expected)
 
 

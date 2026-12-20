@@ -113,38 +113,32 @@ def explain_segment(
     end_label = format_timestamp(float(window["end"]))
     playhead = format_timestamp(float(t))
 
-    owns_client = client is None
     if client is None:
-        client = OpenAICompatibleClient(settings)
-    try:
-        answer = client.chat(
-            [
-                {"role": "system", "content": SEGMENT_HELP_SYSTEM},
-                {
-                    "role": "user",
-                    "content": segment_help_user_prompt(
-                        video_title=title,
-                        section_title=str(window.get("title", "")),
-                        segment_start=start_label,
-                        segment_end=end_label,
-                        playhead=playhead,
-                        transcript=text,
-                        question=question,
-                    ),
-                },
-            ],
-            model=settings.text_model,
-            max_tokens=1200,
-            temperature=0.2,
-            timeout=90,
-            retries=1,
-        )
-    finally:
-        if owns_client:
-            try:
-                client.close()
-            except Exception:
-                pass
+        from .llm import get_shared_client
+
+        client = get_shared_client(settings)
+    answer = client.chat(
+        [
+            {"role": "system", "content": SEGMENT_HELP_SYSTEM},
+            {
+                "role": "user",
+                "content": segment_help_user_prompt(
+                    video_title=title,
+                    section_title=str(window.get("title", "")),
+                    segment_start=start_label,
+                    segment_end=end_label,
+                    playhead=playhead,
+                    transcript=text,
+                    question=question,
+                ),
+            },
+        ],
+        model=settings.text_model,
+        max_tokens=1200,
+        temperature=0.2,
+        timeout=90,
+        retries=1,
+    )
 
     source = f"{start_label}–{end_label}"
     patch_path = append_patch(work, answer, question, source=source)

@@ -1,8 +1,11 @@
-/** Screen-capture frame grabbing, cropping and pixel-rect helpers.
+/** Screen-capture frame loading, cropping and pixel-rect helpers.
 
 Coordinates are kept in the frame's natural pixels (not CSS pixels): the crop
 canvas draws from those dimensions, so display scaling, DPR and window zoom do
 not shift the selected region.
+
+The actual full-screen grab happens on the local server (``/vision/screenshot``
+uses Pillow ``ImageGrab``); the browser never opens a ``getDisplayMedia`` picker.
  */
 
 export interface SelectionRect {
@@ -10,34 +13,6 @@ export interface SelectionRect {
   y: number;
   w: number;
   h: number;
-}
-
-/** Grab one frame from a shared screen / tab / window via getDisplayMedia. */
-export async function grabDisplayFrame(): Promise<HTMLCanvasElement> {
-  if (!navigator.mediaDevices?.getDisplayMedia) {
-    throw new Error("当前浏览器不支持屏幕抓取，请改用上传截图");
-  }
-  const stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 1 }, audio: false });
-  const track = stream.getVideoTracks()[0];
-  try {
-    const settings = track.getSettings();
-    const width = settings.width ?? 1280;
-    const height = settings.height ?? 720;
-    const video = document.createElement("video");
-    video.srcObject = stream;
-    await video.play();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("无法创建画面画布");
-    ctx.drawImage(video, 0, 0, width, height);
-    return canvas;
-  } finally {
-    track.stop();
-    stream.getTracks().forEach((t) => t.stop());
-  }
 }
 
 /** Read an uploaded image file into a canvas at its natural size. */
@@ -63,6 +38,27 @@ export function fileToCanvas(file: File): Promise<HTMLCanvasElement> {
       reject(new Error("截图读取失败，请换一张图片"));
     };
     image.src = url;
+  });
+}
+
+/** Read a ``data:image/...;base64,...`` URL (server screenshot) into a canvas. */
+export function dataUrlToCanvas(dataUrl: string): Promise<HTMLCanvasElement> {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        reject(new Error("无法创建画面画布"));
+        return;
+      }
+      ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+      resolve(canvas);
+    };
+    image.onerror = () => reject(new Error("截屏图片读取失败，请改用上传截图"));
+    image.src = dataUrl;
   });
 }
 

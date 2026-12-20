@@ -255,7 +255,6 @@ def build_note(
     or python-docx installed.
     """
     from .figures import render_note_figures
-    from .llm import OpenAICompatibleClient
     from .prompts import plain_note_user_prompt
     from .scenarios import scenario_for
     from .teacher import normalize_compact_note
@@ -273,81 +272,75 @@ def build_note(
     if len(transcript) < 200:
         return {"ok": False, "error": f"转写内容太少（{len(transcript)} 字），先确认声音抓到了再出笔记。"}
 
-    owns_client = client is None
     if client is None:
-        client = OpenAICompatibleClient(settings)
-    try:
-        seconds = transcript_seconds(out_dir)
-        if seconds > 0:
-            duration_label = f"约 {max(1, int(round(seconds / 60)))} 分钟"
-        else:
-            duration_label = f"约 {max(1, len(transcript) // 250)} 分钟"
-        header = subject.strip() or "旁听课"
-        if title.strip():
-            header = f"{header}（{title.strip()}）"
-        system = scenario.system_prompt.replace("{这节课在讲什么}", header)
-        text = client.chat(
-            [
-                {"role": "system", "content": system},
-                {
-                    "role": "user",
-                    "content": plain_note_user_prompt(
-                        video_title=header,
-                        transcript=transcript,
-                        duration_label=duration_label,
-                        learner=learner if scenario.uses_learner else None,
-                        style_context=style_context or "",
-                        closing_line=scenario.closing_line,
-                    ),
-                },
-            ],
-            model=settings.text_model,
-            max_tokens=max(4096, int(settings.teacher_max_tokens)),
-            temperature=0.2,
-            timeout=max(float(settings.request_timeout), 180.0),
-            retries=1,
-        )
-        note, note_title = normalize_compact_note(text, header, [])
-        patches_path = out_dir / "patches.md"
-        if patches_path.exists():
-            patches = patches_path.read_text(encoding="utf-8").strip()
-            if patches and PATCH_MARKER not in note:
-                note = note.rstrip() + f"\n\n---\n\n{PATCH_MARKER}\n\n{patches}\n"
+        from .llm import get_shared_client
 
-        note_path = out_dir / "note.md"
-        atomic_write_text(note_path, note)
+        client = get_shared_client(settings)
+    seconds = transcript_seconds(out_dir)
+    if seconds > 0:
+        duration_label = f"约 {max(1, int(round(seconds / 60)))} 分钟"
+    else:
+        duration_label = f"约 {max(1, len(transcript) // 250)} 分钟"
+    header = subject.strip() or "旁听课"
+    if title.strip():
+        header = f"{header}（{title.strip()}）"
+    system = scenario.system_prompt.replace("{这节课在讲什么}", header)
+    text = client.chat(
+        [
+            {"role": "system", "content": system},
+            {
+                "role": "user",
+                "content": plain_note_user_prompt(
+                    video_title=header,
+                    transcript=transcript,
+                    duration_label=duration_label,
+                    learner=learner if scenario.uses_learner else None,
+                    style_context=style_context or "",
+                    closing_line=scenario.closing_line,
+                ),
+            },
+        ],
+        model=settings.text_model,
+        max_tokens=max(4096, int(settings.teacher_max_tokens)),
+        temperature=0.2,
+        timeout=max(float(settings.request_timeout), 180.0),
+        retries=1,
+    )
+    note, note_title = normalize_compact_note(text, header, [])
+    patches_path = out_dir / "patches.md"
+    if patches_path.exists():
+        patches = patches_path.read_text(encoding="utf-8").strip()
+        if patches and PATCH_MARKER not in note:
+            note = note.rstrip() + f"\n\n---\n\n{PATCH_MARKER}\n\n{patches}\n"
 
-        figures: list[Path] = []
-        if getattr(settings, "render_figures", False):
-            try:
-                figures = render_note_figures(note_path, out_dir)
-            except Exception as exc:
-                print(f"[live] 代码图渲染失败：{exc}")
+    note_path = out_dir / "note.md"
+    atomic_write_text(note_path, note)
 
-        docx_path = None
-        if export_docx:
-            try:
-                from .docx_export import note_to_docx
+    figures: list[Path] = []
+    if getattr(settings, "render_figures", False):
+        try:
+            figures = render_note_figures(note_path, out_dir)
+        except Exception as exc:
+            print(f"[live] 代码图渲染失败：{exc}")
 
-                docx_path = note_to_docx(note_path, out_dir / "note.docx")
-            except Exception as exc:
-                print(f"[live] Word 导出失败：{exc}")
+    docx_path = None
+    if export_docx:
+        try:
+            from .docx_export import note_to_docx
 
-        return {
-            "ok": True,
-            "chars": len(note),
-            "title": note_title,
-            "note": str(note_path),
-            "docx": str(docx_path) if docx_path else "",
-            "figures": [p.name for p in figures],
-            "cost_cny": round(float(getattr(client, "spent_cny", 0.0) or 0.0), 4),
-        }
-    finally:
-        if owns_client:
-            try:
-                client.close()
-            except Exception:
-                pass
+            docx_path = note_to_docx(note_path, out_dir / "note.docx")
+        except Exception as exc:
+            print(f"[live] Word 导出失败：{exc}")
+
+    return {
+        "ok": True,
+        "chars": len(note),
+        "title": note_title,
+        "note": str(note_path),
+        "docx": str(docx_path) if docx_path else "",
+        "figures": [p.name for p in figures],
+        "cost_cny": round(float(getattr(client, "spent_cny", 0.0) or 0.0), 4),
+    }
 
 
 def _append_patch_file(out_dir: Path, answer: str, question: str) -> Path:
@@ -369,7 +362,7 @@ def explain_last(
     tail_chunks: int = 3,
 ) -> dict[str, Any]:
     """One press of "don't get it": explain the last few minutes, save a patch."""
-    from .llm import OpenAICompatibleClient
+    from .llm import get_shared_client
     from .prompts import LIVE_HELP_SYSTEM, live_help_user_prompt
 
     chunks = chunk_files(out_dir)[-max(1, int(tail_chunks)):]
@@ -377,34 +370,26 @@ def explain_last(
     if len(recent) < 20:
         return {"ok": False, "error": "还没有转写内容，等这一段听完再按。"}
 
-    owns_client = client is None
     if client is None:
-        client = OpenAICompatibleClient(settings)
-    try:
-        answer = client.chat(
-            [
-                {"role": "system", "content": LIVE_HELP_SYSTEM},
-                {
-                    "role": "user",
-                    "content": live_help_user_prompt(
-                        subject=subject,
-                        recent_transcript=recent,
-                        question=question,
-                    ),
-                },
-            ],
-            model=settings.text_model,
-            max_tokens=900,
-            temperature=0.2,
-            timeout=60,
-            retries=1,
-        )
-    finally:
-        if owns_client:
-            try:
-                client.close()
-            except Exception:
-                pass
+        client = get_shared_client(settings)
+    answer = client.chat(
+        [
+            {"role": "system", "content": LIVE_HELP_SYSTEM},
+            {
+                "role": "user",
+                "content": live_help_user_prompt(
+                    subject=subject,
+                    recent_transcript=recent,
+                    question=question,
+                ),
+            },
+        ],
+        model=settings.text_model,
+        max_tokens=900,
+        temperature=0.2,
+        timeout=60,
+        retries=1,
+    )
 
     patch_path = _append_patch_file(out_dir, answer, question)
     note_path = _append_patch_to_note(out_dir, answer, question)

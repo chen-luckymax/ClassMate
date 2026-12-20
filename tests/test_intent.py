@@ -98,6 +98,18 @@ def test_empty_and_whitespace_default_study() -> None:
     assert classify_intent("随便说点什么") == "study"
 
 
+def test_allow_llm_false_never_blocks_on_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The desktop UI thread calls classify_intent with allow_llm=False so an
+    # ambiguous phrase cannot freeze the chat box for the LLM timeout.
+    settings = SimpleNamespace(llm_configured=True)
+
+    def _boom(*args: object, **kwargs: object) -> str:
+        raise AssertionError("rule-only path must not call the model")
+
+    monkeypatch.setattr(intent, "_llm_classify", _boom)
+    assert classify_intent("这现在算什么情况", settings=settings, allow_llm=False) == "study"
+
+
 # --------------------------------------------------------------------------- #
 # describe_action: focus duration range
 # --------------------------------------------------------------------------- #
