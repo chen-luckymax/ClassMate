@@ -145,6 +145,63 @@
   color: var(--ink);
 }
 
+.capture-cancel {
+  color: #a4482c;
+}
+
+.capture-cancel:hover {
+  background: #f8ebe5;
+  color: #8c3a22;
+}
+
+.capture-capturing-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: grid;
+  place-items: center;
+  background: rgba(14, 18, 17, 0.42);
+}
+
+.capture-capturing-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  min-width: 220px;
+  padding: 20px 24px;
+  border-radius: var(--r-md);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-1);
+  text-align: center;
+}
+
+.capture-capturing-card b {
+  font-family: var(--serif);
+  font-size: 16px;
+}
+
+.capture-capturing-card p {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.capture-spinner {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid var(--line-strong);
+  border-top-color: var(--accent);
+  animation: capture-spin 0.8s linear infinite;
+}
+
+@keyframes capture-spin {
+  to { transform: rotate(360deg); }
+}
+
 .capture-error-layer {
   display: grid;
   place-items: center;

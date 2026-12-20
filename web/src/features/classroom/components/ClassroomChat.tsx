@@ -46,7 +46,7 @@ export function ClassroomChat(props: ClassroomChatProps) {
           <span>{contextLabel}{pendingTerm ? ` · 术语「${pendingTerm}」` : ""}</span>
         </div>
         <CompanionFocus
-          focusText={focusText} sourceId={sourceId} disabled={!note || asking}
+          focusText={focusText} sourceId={sourceId} disabled={!note || asking} captureDisabled={!note}
           captureOpen={captureOpen} inputRef={inputRef} excerpts={excerpts}
           onClearFocus={onClearFocus} onRemoveExcerpt={onRemoveExcerpt} onClearExcerpts={onClearExcerpts}
           onPickScreen={onPickScreen} onPickText={onPickText} onSaveFocus={onSaveFocus}

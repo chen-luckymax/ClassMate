@@ -94,6 +94,18 @@ _CHAT_PATTERNS: tuple[str, ...] = (
     "你好",
     "嗨",
     "在吗",
+    "在不在",
+    "在听吗",
+    # Voice/chat presence checks: the learner is making sure 小页 heard them,
+    # not asking about the lesson note.
+    "听得到",
+    "听得见",
+    "能听到",
+    "能听见",
+    "听到我说话",
+    "听见我说话",
+    "听不听得到",
+    "有在听吗",
     "谢谢",
     "晚安",
     "再见",
@@ -425,6 +437,11 @@ def classify_intent(
     if any(keyword in raw for keyword in _STUDY_WEAK):
         return "study"
     if _matches(_CHAT_STATEMENT_PATTERNS, normalized):
+        return "chat"
+    # A turn that opens by calling 小页, without any study cue above, is the
+    # learner talking to the companion — not asking about the note. This
+    # covers ASR variants like “小叶小叶，你吃饭了吗” beyond the fixed patterns.
+    if normalized.startswith(tuple(sorted((_normalize(word) for word in _WAKE_WORDS), key=len, reverse=True))):
         return "chat"
 
     # Ambiguous turn: let the configured model break the tie, if any.

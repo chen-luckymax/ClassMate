@@ -78,6 +78,42 @@ _PANEL_STAGE_JS = """
 })()
 """
 
+_CAPTURE_OBSERVER_JS = """
+(() => {
+  window.__captureEvents = [];
+  const record = () => {
+    const seen = window.__captureEvents;
+    if (document.querySelector('.capture-capturing-layer') && !seen.includes('capturing')) seen.push('capturing');
+    if (document.querySelector('.capture-overlay') && !seen.includes('overlay')) seen.push('overlay');
+  };
+  window.__captureObs = new MutationObserver(record);
+  window.__captureObs.observe(document.body, {childList: true, subtree: true});
+  record();
+  return true;
+})()
+"""
+
+_CAPTURE_EVENTS_JS = "(() => window.__captureEvents || [])()"
+
+_CANCEL_CHECK_JS = """
+(() => {
+  const top = document.querySelector('.capture-top-cancel');
+  const bottom = document.querySelector('.capture-bar .capture-cancel');
+  const probe = (el) => {
+    if (!el) return {present: false};
+    const r = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return {present: true, text: (el.textContent || '').trim(), top: r.top, bottom: r.bottom,
+      left: r.left, right: r.right, vw: innerWidth, vh: innerHeight,
+      inViewport: r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth,
+      hit: !!(hit && (hit === el || el.contains(hit)))};
+  };
+  return {top: probe(top), bottom: probe(bottom)};
+})()
+"""
+
+_OVERLAY_CANCEL_JS = "(() => { document.querySelector('.capture-bar .capture-cancel')?.click(); return true; })()"
+
 
 def wait_panel_stage(cdp: Any, session_id: str, stage: str, timeout: float = 15.0) -> bool:
     deadline = time.monotonic() + timeout
@@ -154,17 +190,26 @@ _SELECTION_READY_JS = """
 
 
 def scene_screenshot(cdp: Any, session_id: str, out_dir: Path, evidence: dict[str, Any]) -> bool:
-    """Click 截图 → auto full-screen grab → full-viewport overlay → drag own crop → send."""
+    """Click 截图 → immediate capturing prompt → auto grab → page-only overlay → drag crop → send.
+
+    Also verifies the overlay's cancel controls are on top (visible + hit-testable),
+    cancel closes it, and a second screenshot opens again before the final send.
+    """
     cdp.eval(session_id, _GDM_INSTALL_JS)
+    cdp.eval(session_id, _CAPTURE_OBSERVER_JS)
     click_row_button(cdp, session_id, "截图")
     # The overlay appears only once the server screen shot has arrived.
     reached_frame = wait_panel_stage(cdp, session_id, "frame", 20.0)
     stage = cdp.eval(session_id, _PANEL_STAGE_JS)
+    events = cdp.eval(session_id, _CAPTURE_EVENTS_JS) or []
     gdm = int(cdp.eval(session_id, _GDM_CALLS_JS) or 0)
     selection_required = False
     direct_image_sent = False
     full_viewport = False
     no_old_modal = False
+    cancel_info: dict[str, Any] = {}
+    cancel_closed = False
+    second_capture_ok = False
     if reached_frame:
         full_viewport = bool(
             cdp.eval(
@@ -183,37 +228,48 @@ def scene_screenshot(cdp: Any, session_id: str, out_dir: Path, evidence: dict[st
         no_old_modal = not bool(
             cdp.eval(session_id, "!!document.querySelector('.capture-panel, .capture-preview, .capture-frame-wrap')")
         )
+        cancel_info = cdp.eval(session_id, _CANCEL_CHECK_JS) or {}
+        cdp.eval(session_id, _OVERLAY_CANCEL_JS)
+        cancel_closed = wait_panel_stage(cdp, session_id, "closed", 5.0)
+        click_row_button(cdp, session_id, "截图")
+        second_capture_ok = wait_panel_stage(cdp, session_id, "frame", 20.0)
         # Before any drag there must be no send button at all (cannot send whole page).
         before_has_send = bool(
             cdp.eval(session_id, "!!document.querySelector('.capture-bar .capture-send')")
         )
         selection_required = (not before_has_send) and cdp.eval(session_id, _PANEL_STAGE_JS) == "frame"
-        cdp.eval(session_id, _DRAG_CROP_JS)
-        deadline = time.monotonic() + 3.0
-        ready = False
-        while time.monotonic() < deadline:
-            if cdp.eval(session_id, _SELECTION_READY_JS):
-                ready = True
-                break
-            time.sleep(0.15)
-        if ready:
-            click_panel_primary(cdp, session_id)
-            deadline = time.monotonic() + 8.0
+        if second_capture_ok:
+            cdp.eval(session_id, _DRAG_CROP_JS)
+            deadline = time.monotonic() + 3.0
+            ready = False
             while time.monotonic() < deadline:
-                closed = cdp.eval(session_id, _PANEL_STAGE_JS) == "closed"
-                has_image = bool(cdp.eval(session_id, "!!document.querySelector('.msg.user .msg-shot')"))
-                if closed and has_image:
-                    direct_image_sent = True
+                if cdp.eval(session_id, _SELECTION_READY_JS):
+                    ready = True
                     break
-                time.sleep(0.25)
+                time.sleep(0.15)
+            if ready:
+                click_panel_primary(cdp, session_id)
+                deadline = time.monotonic() + 8.0
+                while time.monotonic() < deadline:
+                    closed = cdp.eval(session_id, _PANEL_STAGE_JS) == "closed"
+                    has_image = bool(cdp.eval(session_id, "!!document.querySelector('.msg.user .msg-shot')"))
+                    if closed and has_image:
+                        direct_image_sent = True
+                        break
+                    time.sleep(0.25)
     evidence["screenshot"] = {
         "stage": stage,
+        "capture_events": events,
+        "capturing_feedback": "capturing" in events,
         "reached_frame": reached_frame,
         "gdm_calls": gdm,
         "selection_required": selection_required,
         "direct_image_sent": direct_image_sent,
         "full_viewport": full_viewport,
         "no_old_modal": no_old_modal,
+        "cancel": cancel_info,
+        "cancel_closed": cancel_closed,
+        "second_capture_ok": second_capture_ok,
         "capture_confirmed": direct_image_sent,
     }
     (out_dir / "p63-screenshot-no-share.png").write_bytes(cdp.screenshot(session_id))

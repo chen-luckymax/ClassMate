@@ -24,8 +24,6 @@ export function useCaptureSelection(frame: HTMLCanvasElement, onSend: (image: st
   const [dragging, setDragging] = useState(false);
 
   useEffect(() => {
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
     const refit = () => {
       const de = document.documentElement;
       setFit(
@@ -37,13 +35,9 @@ export function useCaptureSelection(frame: HTMLCanvasElement, onSend: (image: st
         ),
       );
     };
-    // Hiding the page scrollbar widens the viewport; re-fit once after it goes.
     refit();
     window.addEventListener("resize", refit);
-    return () => {
-      document.body.style.overflow = previousOverflow;
-      window.removeEventListener("resize", refit);
-    };
+    return () => window.removeEventListener("resize", refit);
   }, [frame]);
 
   const pointOf = useCallback(

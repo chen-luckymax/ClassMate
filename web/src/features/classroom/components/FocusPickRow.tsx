@@ -9,6 +9,7 @@ interface FocusPickRowProps {
   focusText: string;
   sourceId: SourceKindId;
   disabled: boolean;
+  captureDisabled: boolean;
   picking: boolean;
   excerpts: Excerpt[];
   onClearFocus: () => void;
@@ -20,7 +21,7 @@ interface FocusPickRowProps {
 }
 
 export function FocusPickRow({
-  focusText, sourceId, disabled, picking, excerpts,
+  focusText, sourceId, disabled, captureDisabled, picking, excerpts,
   onClearFocus, onRemoveExcerpt, onClearExcerpts,
   onPickScreen, onPickText, onSaveFocus,
 }: FocusPickRowProps) {
@@ -50,7 +51,7 @@ export function FocusPickRow({
   if (!hasExcerpts && !focusText) {
     return (
       <div className="focus-row">
-        <button type="button" className="quick-btn capture-entry" onClick={onPickScreen} disabled={disabled}>
+        <button type="button" className="quick-btn capture-entry" onClick={onPickScreen} disabled={captureDisabled}>
           <Image size={13} aria-hidden="true" />
           截图
         </button>
@@ -108,7 +109,7 @@ export function FocusPickRow({
           className="quick-btn"
           title="重新截图"
           onClick={onPickScreen}
-          disabled={disabled}
+          disabled={captureDisabled}
         >
           截图
         </button>

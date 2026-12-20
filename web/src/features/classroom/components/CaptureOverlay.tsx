@@ -32,17 +32,7 @@ export function CaptureOverlay({
   const { fit, selected, dragging, boxStyle, onPointerDown, onPointerMove, onPointerUp, submit } =
     useCaptureSelection(frame, onSend);
   const canSend = selected && !busy && !disabled;
-
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onCancel();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onCancel]);
+  const sendLabel = busy ? "发送中…" : disabled ? "等小页答完这题…" : "就这块问小页";
 
   useEffect(() => {
     if (selected) requestAnimationFrame(() => inputRef.current?.focus());
@@ -99,7 +89,7 @@ export function CaptureOverlay({
               aria-label="对这块截图的问题（可选）"
             />
             <button type="button" className="btn btn-primary capture-send" disabled={!canSend} onClick={submit}>
-              {busy ? "发送中…" : "就这块问小页"}
+              {sendLabel}
             </button>
           </>
         ) : (
@@ -107,6 +97,9 @@ export function CaptureOverlay({
         )}
         <button type="button" className="capture-tool" onClick={onReshoot}>
           重新截图
+        </button>
+        <button type="button" className="capture-tool capture-cancel" onClick={onCancel}>
+          取消截图
         </button>
       </div>
     </div>

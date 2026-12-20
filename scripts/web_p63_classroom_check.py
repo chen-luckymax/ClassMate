@@ -563,6 +563,16 @@ def _check_focus_flow(report: dict[str, Any], failures: list[str]) -> None:
     shot = report["screenshot"] or {}
     if not shot.get("reached_frame"):
         failures.append(f"服务端截屏未进入框选阶段：stage={shot.get('stage')}")
+    if not shot.get("capturing_feedback"):
+        failures.append(f"点击截图后没有等待反馈：events={shot.get('capture_events')}")
+    for key, label in (("top", "顶部取消"), ("bottom", "底部取消截图")):
+        info = (shot.get("cancel") or {}).get(key) or {}
+        if not info.get("inViewport") or not info.get("hit"):
+            failures.append(f"{label}按钮不可见或被遮挡：{info}")
+    if not shot.get("cancel_closed"):
+        failures.append("点击取消截图后浮层没有关闭")
+    if not shot.get("second_capture_ok"):
+        failures.append("第二次点截图未能重新进入框选")
     if not shot.get("full_viewport"):
         failures.append("截图没有铺满整个视口（仍缩在小窗里）")
     if not shot.get("no_old_modal"):

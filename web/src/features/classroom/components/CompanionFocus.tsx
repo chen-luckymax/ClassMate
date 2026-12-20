@@ -11,6 +11,7 @@ interface CompanionFocusProps {
   focusText: string;
   sourceId: SourceKindId;
   disabled: boolean;
+  captureDisabled: boolean;
   captureOpen: boolean;
   inputRef: RefObject<HTMLInputElement | null>;
   excerpts: Excerpt[];
@@ -29,6 +30,7 @@ export function CompanionFocus({
   focusText,
   sourceId,
   disabled,
+  captureDisabled,
   captureOpen,
   inputRef,
   excerpts,
@@ -83,6 +85,7 @@ export function CompanionFocus({
         focusText={focusText}
         sourceId={sourceId}
         disabled={disabled}
+        captureDisabled={captureDisabled}
         picking={picking}
         excerpts={excerpts}
         onClearFocus={onClearFocus}

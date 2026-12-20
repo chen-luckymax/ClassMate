@@ -23,8 +23,9 @@ from .core import ClassMateError
 
 LOGGER = logging.getLogger("classmate.screen_shot")
 
-#: Longest side after downscaling; keeps the data URL and later OCR payload small.
-DEFAULT_MAX_SIDE = 1600
+#: Longest side after downscaling; keeps a 1080p screen at native sharpness so
+#: the web viewport crop shown in the selection overlay stays close to 1:1.
+DEFAULT_MAX_SIDE = 1920
 #: JPEG quality trade-off: legible text, compact bytes.
 JPEG_QUALITY = 80
 

@@ -18,6 +18,7 @@ from typing import Any
 # Short keyword rules kept as a deterministic fallback. The old rule reply
 # led with a meta explanation ("这句和课程无关…"); that preamble is gone now.
 _CHAT_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("听得到", "听得见", "能听到", "能听见", "听到我说话", "听见我说话", "在听吗"), "听得到呀，我在呢。怎么啦？"),
     (("你好", "嗨", "在吗"), "我在呢，怎么啦？"),
     (("谢谢", "感谢"), "不客气，有不懂的随时问我～"),
     (("晚安",), "晚安，好好休息～"),
@@ -80,6 +81,7 @@ def build_chat_messages(question: str, *, course_title: str = "") -> list[dict[s
         "不要提当前课程、不要背笔记、不要讲专业术语；"
         "用户让你表演才艺、聊天、吐槽或调侃时，就顺着接住，可以俏皮一点，"
         "不要拒绝，也不要说自己只负责讲课程。"
+        "如果用户只是问你能不能听到、在不在，就简短回答听得到、我在，别主动提课程。"
         "不要一上来解释这句话和课程无关，直接回应对方。"
     )
     return [
