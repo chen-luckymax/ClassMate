@@ -154,6 +154,22 @@ def _validate_rig_pack(folder: Path, raw: dict[str, Any], errors: list[str]) -> 
             errors.append(f"layers.{key} 路径不合法")
         else:
             images[key] = rel
+    exprs = layers.get("expressions")
+    if exprs is not None:
+        if not isinstance(exprs, dict) or not exprs:
+            errors.append("layers.expressions 必须是非空对象")
+        else:
+            if "neutral" not in exprs:
+                errors.append("layers.expressions 缺少 neutral")
+            for name, raw_rel in exprs.items():
+                if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,19}", name):
+                    errors.append(f"layers.expressions 键不合法：{name!r}")
+                    continue
+                rel = _safe_image_rel(folder, raw_rel)
+                if rel is None:
+                    errors.append(f"layers.expressions.{name} 路径不合法")
+                else:
+                    images[f"expr.{name}"] = rel
     for key in ("head", "body"):
         if not _pair_ok(pivots.get(key)):
             errors.append(f"pivots.{key} 必须是 [x, y]")

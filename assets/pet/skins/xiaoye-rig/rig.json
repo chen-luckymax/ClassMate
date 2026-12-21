@@ -3,20 +3,33 @@
   "canvas": 512,
   "layers": {
     "body": "body.png",
-    "head": "head.png"
+    "head": "heads/neutral.png",
+    "expressions": {
+      "neutral": "heads/neutral.png",
+      "happy": "heads/happy.png",
+      "surprised": "heads/surprised.png",
+      "wink": "heads/wink.png",
+      "sleep": "heads/sleep.png",
+      "think": "heads/think.png",
+      "eat": "heads/eat.png",
+      "shy": "heads/shy.png",
+      "pout": "heads/pout.png",
+      "listen": "heads/listen.png",
+      "yawn": "heads/yawn.png"
+    }
   },
   "pivots": {
-    "body": [256.0, 489.0],
-    "head": [256.0, 260.0]
+    "body": [256.0, 496.0],
+    "head": [256.0, 238.0]
   },
   "face": {
-    "left_eye": [225.0, 212.0],
-    "right_eye": [287.0, 212.0],
-    "eye_rx": 21.0,
-    "eye_ry": 18.5,
-    "brow_y": 185.0,
-    "mouth": [256.0, 246.0],
-    "blush_left": [212.0, 238.0],
-    "blush_right": [300.0, 238.0]
+    "left_eye": [214.0, 187.0],
+    "right_eye": [307.0, 187.0],
+    "eye_rx": 25.0,
+    "eye_ry": 23.0,
+    "brow_y": 164.0,
+    "mouth": [256.0, 221.0],
+    "blush_left": [181.0, 202.0],
+    "blush_right": [331.0, 202.0]
   }
 }

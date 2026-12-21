@@ -1,10 +1,10 @@
 {
   "id": "xiaoye-rig",
   "name": "小页 · 灵动版",
-  "version": "1.0",
+  "version": "1.1",
   "author": "ClassMate 项目",
   "license": "原创美术，随项目分发",
-  "description": "分层 Q 版小页：参数化表情、视线跟随、头部/身体弹簧与动作驱动，可随时切回默认小页。",
+  "description": "按试稿手绘质感重做的分层 Q 版小页：11 张手绘表情脸 + 身体分层、眨眼、视线跟随、头身弹簧与动作特效，可随时切回默认小页。",
   "kind": "rig",
   "rig": "rig.json"
 }

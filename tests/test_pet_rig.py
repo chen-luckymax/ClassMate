@@ -77,7 +77,7 @@ def test_rig_validation_reports_broken_pack_instead_of_hiding(tmp_path):
     shutil.copyfile(_rig_root() / "rig.json", folder / "rig.json")
     shutil.copyfile(_rig_root() / "body.png", folder / "body.png")
     info, errors = validate_skin_dir(tmp_path, folder)
-    assert info is None and any("head.png" in err for err in errors)
+    assert info is None and any("head" in err for err in errors)
     skins, issues = discover_skins_with_issues(tmp_path)
     assert [skin.id for skin in skins] == ["baseline"]
     assert issues and issues[0].folder == "broken-rig"
@@ -99,8 +99,14 @@ def test_rig_face_changes_with_blink_gaze_and_expression():
     assert _pixel_diff(idle, happy) > 20
     assert _pixel_diff(idle, sleep) > 20
     assert _pixel_diff(look_left, look_right) > 8
-    assert resolve_rig_visual(PoseFrame(pose="idle", phase=1.78)).blink > 0.7
-    assert resolve_rig_visual(PoseFrame(pose="sleep")).preset.eye_mode == "closed"
+    visual = resolve_rig_visual(PoseFrame(pose="idle", phase=1.78))
+    assert visual.blink > 0.7 and visual.blink_expression == "sleep"
+    assert resolve_rig_visual(PoseFrame(pose="sleep")).expression == "sleep"
+    assert resolve_rig_visual(PoseFrame(pose="sleep")).fx == "zzz"
+    assert set(assets.heads) >= {
+        "neutral", "happy", "surprised", "wink", "sleep",
+        "think", "eat", "shy", "pout", "listen", "yawn",
+    }
 
 
 def test_rig_renderer_integrates_with_sprite_bank_and_window_look():
