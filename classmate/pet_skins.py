@@ -4,7 +4,8 @@ The default hand-drawn character in ``assets/pet`` is always the baseline and
 never modified by a skin. A skin is a drop-in folder under ``assets/pet/skins``
 with a ``skin.json`` manifest covering the full expression/beat-frame set on
 the same 512px transparent canvas. Missing/invalid packs fall back safely to
-baseline; the user's preferred skin id lives in ``pet_ui.json`` (``skin``).
+baseline, and invalid folders are reported to the skin menu instead of being
+silently hidden; the user's preferred skin id lives in ``pet_ui.json`` (``skin``).
 """
 
 from __future__ import annotations
@@ -33,6 +34,12 @@ class SkinInfo:
     root: Path
     images: dict[str, str] = field(default_factory=dict)
     baseline: bool = False
+
+
+@dataclass(frozen=True)
+class SkinIssue:
+    folder: str
+    errors: tuple[str, ...]
 
 
 def baseline_skin(asset_dir: Path | str) -> SkinInfo:
@@ -70,7 +77,7 @@ def _safe_image_rel(root: Path, raw: Any) -> str | None:
     return candidate.as_posix()
 
 
-def _check_image(path: Path, root: Path) -> str | None:
+def _check_image(path: Path) -> str | None:
     """Return an error string, or None when the sprite passes the asset gate."""
     if not path.is_file():
         return f"缺少图片 {path.name}"
@@ -139,7 +146,7 @@ def validate_skin_dir(asset_dir: Path | str, skin_dir: Path | str) -> tuple[Skin
         images[key] = rel
     if not errors:
         for key, rel in images.items():
-            problem = _check_image(folder / rel, root)
+            problem = _check_image(folder / rel)
             if problem:
                 errors.append(f"{key}: {problem}")
     if errors:
@@ -159,18 +166,26 @@ def validate_skin_dir(asset_dir: Path | str, skin_dir: Path | str) -> tuple[Skin
     )
 
 
-def discover_skins(asset_dir: Path | str) -> list[SkinInfo]:
-    """Baseline first, then valid drop-in packs sorted by id."""
+def discover_skins_with_issues(asset_dir: Path | str) -> tuple[list[SkinInfo], list[SkinIssue]]:
+    """Return (valid skins, invalid pack diagnostics); baseline comes first."""
     root = Path(asset_dir)
     skins = [baseline_skin(root)]
+    issues: list[SkinIssue] = []
     skins_dir = root / "skins"
     if not skins_dir.is_dir():
-        return skins
+        return skins, issues
     for folder in sorted(p for p in skins_dir.iterdir() if p.is_dir()):
         info, errors = validate_skin_dir(root, folder)
         if info is not None and not errors:
             skins.append(info)
-    return skins
+        else:
+            issues.append(SkinIssue(folder=folder.name, errors=tuple(errors) or ("无效皮肤包",)))
+    return skins, issues
+
+
+def discover_skins(asset_dir: Path | str) -> list[SkinInfo]:
+    """Baseline first, then valid drop-in packs sorted by id."""
+    return discover_skins_with_issues(asset_dir)[0]
 
 
 def resolve_skin(asset_dir: Path | str, preferred_id: str | None) -> tuple[SkinInfo, bool, str]:

@@ -237,28 +237,43 @@ def perspective_transform(yaw_deg: float, pitch_deg: float, w: float) -> QTransf
 
 
 SWAY_SLICES = 8
+# Leave the central face band completely rigid: slicing through eyes/mouth was
+# visible as paper-cut seams when the wind sway activated. Outer hair, sleeves
+# and ribbons keep the band weights so the idle silhouette still breathes.
+SWAY_BANDS: tuple[tuple[float, float], ...] = (
+    (0.0, 0.14),
+    (0.14, 0.27),
+    (0.27, 0.32),
+    (0.32, 0.68),
+    (0.68, 0.73),
+    (0.73, 0.86),
+    (0.86, 1.0),
+)
+_FACE_HALF_WIDTH = 0.18
 
 
 def _paint_sliced_body(painter: QPainter, w: float, h: float, pix: QPixmap, wind: float) -> None:
-    """Draw the body as 8 slightly sheared vertical slices for hair/ribbon lag."""
+    """Draw side bands with lag while keeping the face band rigid."""
     src_w = float(pix.width())
     src_h = float(pix.height())
-    n = SWAY_SLICES
-    center = (n - 1) / 2.0
-    for i in range(n):
-        frac = (i - center) / center
-        weight = frac * frac
-        # Outer slices sway more; a phase term makes the edge lag behind.
-        offset = wind * w * 0.022 * weight * math.cos(frac * 1.25)
-        sx0 = src_w * i / n
-        strip_src_w = src_w / n
-        overlap_src = min(src_w - (sx0 + strip_src_w), src_w * 0.005)
-        dest_x = -w * 0.5 + w * i / n + offset - 0.35
-        dest_w = w / n + 0.7 + max(0.0, overlap_src) / src_w * w
+    amp = wind * w * 0.035
+    for x0, x1 in SWAY_BANDS:
+        mid = (x0 + x1) * 0.5
+        dist = abs(mid - 0.5)
+        # Normalised sway weight outside the face band (0 inside the face).
+        t = max(0.0, dist - _FACE_HALF_WIDTH) / (0.5 - _FACE_HALF_WIDTH)
+        weight = t * t
+        phase = 0.0 if dist < 1e-6 else (mid - 0.5) / (0.5 - _FACE_HALF_WIDTH)
+        offset = amp * weight * math.cos(max(-1.0, min(1.0, phase)) * 1.25)
+        sx0 = src_w * x0
+        band_src_w = src_w * (x1 - x0)
+        overlap_src = min(src_w - (sx0 + band_src_w), src_w * 0.005)
+        dest_x = -w * 0.5 + w * x0 + offset - 0.35
+        dest_w = w * (x1 - x0) + 0.7 + max(0.0, overlap_src) / src_w * w
         painter.drawPixmap(
             QRectF(dest_x, -h * 0.5, dest_w, h),
             pix,
-            QRectF(sx0, 0.0, strip_src_w + max(0.0, overlap_src), src_h),
+            QRectF(sx0, 0.0, band_src_w + max(0.0, overlap_src), src_h),
         )
 
 

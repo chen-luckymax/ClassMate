@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QImage, QPainter
+from PySide6.QtGui import QImage, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication
 
 from classmate import pet_render
@@ -26,6 +26,7 @@ from classmate.pet_skins import (
     DEFAULT_SKIN_ID,
     baseline_skin,
     discover_skins,
+    discover_skins_with_issues,
     resolve_skin,
     validate_skin_dir,
 )
@@ -147,6 +148,42 @@ def test_invalid_skin_pack_is_rejected_with_specific_errors(tmp_path: Path):
     (wrong_dir / "skin.json").write_text("{not json", encoding="utf-8")
     info, errors = validate_skin_dir(tmp_path, wrong_dir)
     assert info is None and "解析失败" in errors[0]
+
+    skins, issues = discover_skins_with_issues(tmp_path)
+    assert [skin.id for skin in skins] == [DEFAULT_SKIN_ID]
+    by_folder = {issue.folder: issue.errors for issue in issues}
+    assert set(by_folder) == {"broken", "other"}
+    assert by_folder["broken"][0] == "目录名必须与 id 一致"
+    assert "解析失败" in by_folder["other"][0]
+
+
+def test_sway_keeps_face_center_column_rigid():
+    from classmate.pet_render import _paint_sliced_body
+
+    src = QImage(128, 128, QImage.Format_ARGB32_Premultiplied)
+    src.fill(Qt.transparent)
+    painter = QPainter(src)
+    painter.fillRect(63, 0, 2, 128, Qt.red)
+    painter.end()
+    pix = QPixmap.fromImage(src)
+
+    def centroid(wind: float) -> float:
+        out = QImage(128, 128, QImage.Format_ARGB32_Premultiplied)
+        out.fill(Qt.transparent)
+        painter = QPainter(out)
+        painter.translate(64.0, 64.0)
+        _paint_sliced_body(painter, 128.0, 128.0, pix, wind)
+        painter.end()
+        total = weighted = 0.0
+        for x in range(128):
+            alpha = (out.pixel(x, 64) >> 24) & 0xFF
+            total += alpha
+            weighted += alpha * x
+        assert total > 0
+        return weighted / total
+
+    assert abs(centroid(0.0) - 64.0) < 0.6
+    assert abs(centroid(10.0) - centroid(0.0)) < 0.05
 
 
 def test_sprite_bank_accepts_custom_image_mapping(tmp_path: Path):

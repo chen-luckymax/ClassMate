@@ -23,7 +23,7 @@ from .pet_journal import record_focus_event, summarize_focus, summary_line
 from .pet_prefs import load_pet_ui, pet_ui_path, save_pet_ui
 from .pet_review import load_review_queue, load_review_state, mark_reminder, pick_daily_reminder
 from .pet_render import configure_shared_bank, shared_bank
-from .pet_skins import discover_skins
+from .pet_skins import discover_skins_with_issues
 from .pet_window import ASSET_DIR, PET_SIZES, AskCard, PetWindow
 from .practice_text import result_view
 from .utils import read_json
@@ -897,11 +897,18 @@ class PetApp:
             action.setChecked(self.pet.sprite_size() == px)
             action.triggered.connect(lambda _checked=False, value=px: self._set_pet_size(value))
         skin_menu = menu.addMenu("🎨 皮肤")
-        for skin in discover_skins(ASSET_DIR):
+        skins, skin_issues = discover_skins_with_issues(ASSET_DIR)
+        for skin in skins:
             action = skin_menu.addAction(skin.name if skin.baseline else f"{skin.name} · {skin.author}")
             action.setCheckable(True)
             action.setChecked(self._skin_info.id == skin.id)
             action.triggered.connect(lambda _checked=False, value=skin.id: self._switch_skin(value))
+        if skin_issues:
+            skin_menu.addSeparator()
+            for issue in skin_issues:
+                action = skin_menu.addAction(f"⚠️ {issue.folder} 不可用")
+                action.setEnabled(False)
+                action.setToolTip("\n".join(issue.errors[:4]))
         menu.addSeparator()
         quit_action = menu.addAction("👋 退出课伴")
         quit_action.triggered.connect(self.quit)
