@@ -3,33 +3,112 @@
   "canvas": 512,
   "layers": {
     "body": "body.png",
-    "head": "heads/neutral.png",
+    "head": "head.png",
+    "torso": "torso.png",
+    "skirt": "skirt.png",
+    "arms": {
+      "left": "arms/left.png",
+      "right": "arms/right.png"
+    },
+    "legs": {
+      "left": "legs/left.png",
+      "right": "legs/right.png"
+    },
+    "ribbons": {
+      "left": "ribbons/left.png",
+      "right": "ribbons/right.png"
+    },
+    "poses": {
+      "surprised": "poses/surprised.png",
+      "wink": "poses/wink.png",
+      "yawn": "poses/yawn.png"
+    },
     "expressions": {
-      "neutral": "heads/neutral.png",
-      "happy": "heads/happy.png",
-      "surprised": "heads/surprised.png",
-      "wink": "heads/wink.png",
-      "sleep": "heads/sleep.png",
-      "think": "heads/think.png",
-      "eat": "heads/eat.png",
-      "shy": "heads/shy.png",
-      "pout": "heads/pout.png",
-      "listen": "heads/listen.png",
-      "yawn": "heads/yawn.png"
+      "neutral": "head.png",
+      "happy": "faces/happy.png",
+      "surprised": "faces/surprised.png",
+      "wink": "faces/wink.png",
+      "sleep": "faces/sleep.png",
+      "think": "faces/think.png",
+      "eat": "faces/eat.png",
+      "shy": "faces/shy.png",
+      "pout": "faces/pout.png",
+      "listen": "faces/listen.png",
+      "yawn": "faces/yawn.png"
+    },
+    "blink": "faces/blink.png",
+    "gaze": {
+      "n": "heads/gaze_n.png",
+      "ne": "heads/gaze_ne.png",
+      "e": "heads/gaze_e.png",
+      "se": "heads/gaze_se.png",
+      "s": "heads/gaze_s.png",
+      "sw": "heads/gaze_sw.png",
+      "w": "heads/gaze_w.png",
+      "nw": "heads/gaze_nw.png"
     }
   },
   "pivots": {
-    "body": [256.0, 497.0],
-    "head": [256.0, 232.0]
+    "body": [
+      256.0,
+      489.0
+    ],
+    "head": [
+      256.0,
+      251.51
+    ],
+    "ribbon_left": [
+      185.23,
+      262.91
+    ],
+    "ribbon_right": [
+      341.02,
+      258.47
+    ],
+    "arm_left": [
+      201.0,
+      284.0
+    ],
+    "arm_right": [
+      316.0,
+      284.0
+    ],
+    "skirt": [
+      258.0,
+      326.0
+    ],
+    "leg_left": [
+      232.0,
+      397.0
+    ],
+    "leg_right": [
+      286.0,
+      397.0
+    ]
   },
   "face": {
-    "left_eye": [211.0, 188.0],
-    "right_eye": [304.0, 188.0],
-    "eye_rx": 24.0,
-    "eye_ry": 22.0,
-    "brow_y": 166.0,
-    "mouth": [257.0, 222.0],
-    "blush_left": [181.0, 203.0],
-    "blush_right": [332.0, 203.0]
+    "left_eye": [
+      216.26,
+      192.29
+    ],
+    "right_eye": [
+      302.71,
+      190.08
+    ],
+    "eye_rx": 19.63,
+    "eye_ry": 19.63,
+    "brow_y": 162.21,
+    "mouth": [
+      256.79,
+      224.91
+    ],
+    "blush_left": [
+      202.33,
+      213.51
+    ],
+    "blush_right": [
+      313.79,
+      213.51
+    ]
   }
 }

@@ -170,9 +170,90 @@ def _validate_rig_pack(folder: Path, raw: dict[str, Any], errors: list[str]) -> 
                     errors.append(f"layers.expressions.{name} 路径不合法")
                 else:
                     images[f"expr.{name}"] = rel
+    for key in ("torso", "skirt"):
+        if layers.get(key) is not None:
+            rel = _safe_image_rel(folder, layers.get(key))
+            if rel is None:
+                errors.append(f"layers.{key} 路径不合法")
+            else:
+                images[key] = rel
+    arms = layers.get("arms")
+    legs = layers.get("legs")
+    poses = layers.get("poses")
+    for group_name, group, allowed in (
+        ("arms", arms, {"left", "right"}),
+        ("legs", legs, {"left", "right"}),
+        ("poses", poses, None),
+    ):
+        if group is None:
+            continue
+        if not isinstance(group, dict) or not group:
+            errors.append(f"layers.{group_name} 必须是非空对象")
+            continue
+        for name, raw_rel in group.items():
+            if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,19}", name):
+                errors.append(f"layers.{group_name} 键不合法：{name!r}")
+                continue
+            if allowed is not None and name not in allowed:
+                errors.append(f"layers.{group_name} 键不合法：{name!r}")
+                continue
+            rel = _safe_image_rel(folder, raw_rel)
+            if rel is None:
+                errors.append(f"layers.{group_name}.{name} 路径不合法")
+            else:
+                images[f"{group_name}.{name}"] = rel
+    ribbons = layers.get("ribbons")
+    if ribbons is not None:
+        if not isinstance(ribbons, dict) or not ribbons:
+            errors.append("layers.ribbons 必须是非空对象")
+        else:
+            for name, raw_rel in ribbons.items():
+                if name not in {"left", "right"}:
+                    errors.append(f"layers.ribbons 键不合法：{name!r}")
+                    continue
+                rel = _safe_image_rel(folder, raw_rel)
+                if rel is None:
+                    errors.append(f"layers.ribbons.{name} 路径不合法")
+                else:
+                    images[f"ribbon.{name}"] = rel
+    for key in ("blink",):
+        if layers.get(key) is not None:
+            rel = _safe_image_rel(folder, layers.get(key))
+            if rel is None:
+                errors.append(f"layers.{key} 路径不合法")
+            else:
+                images[key] = rel
+    gaze = layers.get("gaze")
+    if gaze is not None:
+        if not isinstance(gaze, dict) or not gaze:
+            errors.append("layers.gaze 必须是非空对象")
+        else:
+            for name, raw_rel in gaze.items():
+                if not isinstance(name, str) or not re.fullmatch(r"[nsew]{1,2}", name):
+                    errors.append(f"layers.gaze 键不合法：{name!r}")
+                    continue
+                rel = _safe_image_rel(folder, raw_rel)
+                if rel is None:
+                    errors.append(f"layers.gaze.{name} 路径不合法")
+                else:
+                    images[f"gaze.{name}"] = rel
     for key in ("head", "body"):
         if not _pair_ok(pivots.get(key)):
             errors.append(f"pivots.{key} 必须是 [x, y]")
+    if isinstance(ribbons, dict):
+        for key in ("ribbon_left", "ribbon_right"):
+            if not _pair_ok(pivots.get(key)):
+                errors.append(f"pivots.{key} 必须是 [x, y]")
+    if isinstance(arms, dict):
+        for key in ("arm_left", "arm_right"):
+            if not _pair_ok(pivots.get(key)):
+                errors.append(f"pivots.{key} 必须是 [x, y]")
+    if layers.get("skirt") is not None and not _pair_ok(pivots.get("skirt")):
+        errors.append("pivots.skirt 必须是 [x, y]")
+    if isinstance(legs, dict):
+        for key in ("leg_left", "leg_right"):
+            if not _pair_ok(pivots.get(key)):
+                errors.append(f"pivots.{key} 必须是 [x, y]")
     for key in ("left_eye", "right_eye", "mouth", "blush_left", "blush_right"):
         if not _pair_ok(face.get(key)):
             errors.append(f"face.{key} 必须是 [x, y]")

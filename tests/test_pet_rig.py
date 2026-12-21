@@ -90,27 +90,70 @@ def test_rig_face_changes_with_blink_gaze_and_expression():
     assets = RigAssets.load(_rig_root())
     bg = QColor("#fbf3e8")
     idle = render_rig_preview(assets, size=256, pose="idle", phase=0.0, background=bg)
-    blink = render_rig_preview(assets, size=256, pose="idle", phase=1.78, background=bg)
+    blink = render_rig_preview(assets, size=256, pose="idle", phase=1.72, background=bg)
     happy = render_rig_preview(assets, size=256, pose="happy", phase=0.32, background=bg)
     sleep = render_rig_preview(assets, size=256, pose="sleep", phase=0.6, background=bg)
     look_left = render_rig_preview(assets, size=256, pose="idle", phase=0.0, look_x=-1.0, background=bg)
     look_right = render_rig_preview(assets, size=256, pose="idle", phase=0.0, look_x=1.0, background=bg)
-    assert _pixel_diff(idle, blink) > 15
+    assert _pixel_diff(idle, blink) > 8
+    blank = QImage(256, 256, QImage.Format_ARGB32_Premultiplied)
+    blank.fill(bg)
+    assert _pixel_diff(idle, blank) > 2000, "preview must draw the character inside the canvas"
+    assert idle.pixelColor(2, 2).rgb() == bg.rgb()
     assert _pixel_diff(idle, happy) > 20
     assert _pixel_diff(idle, sleep) > 20
     assert _pixel_diff(look_left, look_right) > 8
-    visual = resolve_rig_visual(PoseFrame(pose="idle", phase=1.78))
-    assert visual.blink > 0.7 and visual.blink_expression == "sleep"
+    visual = resolve_rig_visual(PoseFrame(pose="idle", phase=1.72))
+    assert visual.blink > 0.7 and visual.expression == "neutral"
+    assert assets.blink_patch is not None
     assert resolve_rig_visual(PoseFrame(pose="sleep")).expression == "sleep"
     assert resolve_rig_visual(PoseFrame(pose="sleep")).fx == "zzz"
-    assert set(assets.heads) >= {
-        "neutral", "happy", "surprised", "wink", "sleep",
-        "think", "eat", "shy", "pout", "listen", "yawn",
+    assert resolve_rig_visual(PoseFrame(pose="stretch")).expression == "yawn"
+    assert resolve_rig_visual(PoseFrame(pose="read")).expression == "think"
+    assert resolve_rig_visual(PoseFrame(pose="kick")).expression == "happy"
+    assert resolve_rig_visual(PoseFrame(pose="ball")).expression == "happy"
+    assert set(assets.patches) >= {
+        "happy", "surprised", "wink", "sleep", "think",
+        "eat", "shy", "pout", "listen", "yawn",
     }
+    assert set(assets.ribbons) == {"left", "right"}
+    assert set(assets.arms) == {"left", "right"}
+    assert set(assets.legs) == {"left", "right"}
+    assert set(assets.poses) >= {"surprised", "wink", "yawn"}
+    assert assets.skirt is not None and assets.torso is not None
+    assert assets.torso is not assets.body
+    assert set(assets.gaze) >= {"n", "ne", "e", "se", "s", "sw", "w", "nw"}
     assert assets.head_pivot[0] == pytest.approx(assets.body_pivot[0]), "head/body must share vertical axis"
+    assert assets.head_pivot[1] < assets.body_pivot[1]
+    assert assets.head_pivot[1] < assets.arm_pivots["left"][1] < assets.skirt_pivot[1] < assets.body_pivot[1]
     assert assets.full_pixmap("neutral").size().width() == 512
+    assert assets.ribbon_pivots["left"][1] < assets.body_pivot[1]
     look = resolve_rig_visual(PoseFrame(pose="idle", look_x=1.0))
     assert look.dx > 1.0 and look.tilt > 1.0
+    assert resolve_rig_visual(PoseFrame(pose="idle", look_x=-1.0)).gaze == "w"
+    assert resolve_rig_visual(PoseFrame(pose="idle", look_x=1.0)).gaze == "e"
+    tilted = resolve_rig_visual(PoseFrame(pose="idle", phase=0.7))
+    assert abs(tilted.head_tilt) > 0.05 and abs(tilted.ribbon_left) > 0.05
+
+    # Limb articulation and full-body trial pose sprites.
+    wave = resolve_rig_visual(PoseFrame(pose="wave"), assets.poses)
+    assert wave.pose_sprite == "wink" and wave.fx == "sparkle"
+    assert resolve_rig_visual(PoseFrame(pose="surprised"), assets.poses).pose_sprite == "surprised"
+    assert resolve_rig_visual(PoseFrame(pose="yawn"), assets.poses).pose_sprite == "yawn"
+    dance = resolve_rig_visual(PoseFrame(pose="dance", phase=0.3))
+    assert abs(dance.arm_left - dance.arm_right) > 12.0
+    kick = resolve_rig_visual(PoseFrame(pose="kick", phase=0.225))
+    assert kick.leg_right > 10.0 and kick.skirt < -1.0
+    stretch = resolve_rig_visual(PoseFrame(pose="stretch", phase=1.2))
+    assert stretch.arm_left > 40.0 and stretch.arm_right > 40.0 and stretch.scale_y > 1.02
+    hit_dance_a = render_rig_preview(assets, size=192, pose="dance", phase=0.12, background=bg)
+    hit_dance_b = render_rig_preview(assets, size=192, pose="dance", phase=0.36, background=bg)
+    assert _pixel_diff(hit_dance_a, hit_dance_b) > 120
+    # Expression patches stop above the trial chin contour (no double chin).
+    for name in ("happy", "surprised", "yawn", "pout"):
+        patch = assets.patches[name].toImage().convertToFormat(QImage.Format_ARGB32)
+        chin_y = int(assets.face.mouth[1] + 23)
+        assert all(((patch.pixel(x, y) >> 24) & 0xFF) <= 8 for y in range(chin_y, 512, 4) for x in range(0, 512, 4)), name
 
 
 def test_rig_renderer_integrates_with_sprite_bank_and_window_look():

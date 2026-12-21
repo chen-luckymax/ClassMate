@@ -1,11 +1,17 @@
-"""Cohesive hand-painted renderer for the desktop pet ``rig`` skin.
+"""Cut-out puppet renderer for the desktop pet ``rig`` skin.
 
-The bundled ``xiaoye-rig`` pack ships one painted body plus eleven pixel-aligned
-painted expression heads built from the approved trial artwork.  At load time
-each head is flattened onto the body into a single transparent 512px sprite so
-the neck/chin/collar can never separate while animating.  Liveliness comes from
-whole-character squash-and-stretch, rocking tilt, hopping, cursor leaning,
-blink crossfades (neutral -> sleep sprite) and small hand-drawn action symbols.
+Every layer (ribbons, legs, skirt, torso, head, arms) is cut from the SAME
+approved trial painting (see ``scripts/build_xiaoye_rig.py``), so outlines,
+lighting and proportions line up pixel-for-pixel.  Runtime draw order:
+
+    ribbons -> legs -> skirt -> torso -> head -> face patch -> blink -> arms -> fx
+
+Arms pivot at the shoulders, legs at the hips and the skirt at the waist, so
+actions actually wave, step, kick, bounce and stretch instead of rocking the
+whole sprite.  Three extra full-charge poses from the trial expression sheet
+(surprised / wink / yawn) are used as complete sprites for the matching
+actions.  Expressions only replace eye/mouth features on the trial face, and
+blinking is a real eyelid patch rather than a face swap.
 """
 
 from __future__ import annotations
@@ -23,6 +29,8 @@ from .pet_animations import FOOT_ANCHOR_Y, PoseFrame
 
 CANVAS = 512.0
 _EXPR_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,19}$")
+_GAZE_NAME_RE = re.compile(r"^[nsew]{1,2}$")
+_POSE_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,19}$")
 
 
 def _clamp(value: float, low: float = -1.0, high: float = 1.0) -> float:
@@ -77,26 +85,52 @@ class RigFaceGeometry:
 
 
 class RigAssets:
-    """Loaded painted rig layers, flattened full-body sprites and previews."""
+    """Loaded trial-derived puppet layers, face patches, gaze heads and poses."""
 
     def __init__(
         self,
-        heads: dict[str, QPixmap],
+        *,
+        head: QPixmap,
         body: QPixmap,
+        torso: QPixmap | None = None,
+        skirt: QPixmap | None = None,
+        arms: dict[str, QPixmap] | None = None,
+        legs: dict[str, QPixmap] | None = None,
+        ribbons: dict[str, QPixmap] | None = None,
+        poses: dict[str, QPixmap] | None = None,
+        patches: dict[str, QPixmap] | None = None,
+        blink_patch: QPixmap | None = None,
+        gaze: dict[str, QPixmap] | None = None,
         face: RigFaceGeometry,
         head_pivot: tuple[float, float],
         body_pivot: tuple[float, float],
+        ribbon_pivots: dict[str, tuple[float, float]] | None = None,
+        arm_pivots: dict[str, tuple[float, float]] | None = None,
+        skirt_pivot: tuple[float, float] | None = None,
+        leg_pivots: dict[str, tuple[float, float]] | None = None,
     ) -> None:
-        if "neutral" not in heads:
-            raise ValueError("rig.json: 缺少 neutral 表情头")
-        self.heads = dict(heads)
-        self.head = heads["neutral"]
+        if head.isNull() or body.isNull():
+            raise ValueError("rig.json: 缺少头/身体图层")
+        self.head = head
         self.body = body
+        self.torso = torso if torso is not None and not torso.isNull() else body
+        self.skirt = skirt
+        self.arms = dict(arms or {})
+        self.legs = dict(legs or {})
+        self.ribbons = dict(ribbons or {})
+        self.poses = dict(poses or {})
+        self.patches = dict(patches or {})
+        self.blink_patch = blink_patch
+        self.gaze = dict(gaze or {})
         self.face = face
         self.head_pivot = head_pivot
         self.body_pivot = body_pivot
-        self._full: dict[str, QPixmap] = {}
+        self.ribbon_pivots = dict(ribbon_pivots or {})
+        self.arm_pivots = dict(arm_pivots or {})
+        self.skirt_pivot = skirt_pivot or (body_pivot[0], 326.0)
+        self.leg_pivots = dict(leg_pivots or {})
         self._preview: dict[tuple[str, int], QPixmap] = {}
+        self._full: dict[str, QPixmap] = {}
 
     @classmethod
     def load(cls, root: Path | str, manifest_rel: str = "rig.json") -> "RigAssets":
@@ -108,49 +142,122 @@ class RigAssets:
         pivots = data.get("pivots")
         if not isinstance(layers, dict) or not isinstance(pivots, dict):
             raise ValueError("rig.json: 缺少 layers/pivots")
-        body = QPixmap(str(_safe_rel(folder, layers.get("body"), "layers.body")))
         head = QPixmap(str(_safe_rel(folder, layers.get("head"), "layers.head")))
-        if body.isNull() or head.isNull():
+        body = QPixmap(str(_safe_rel(folder, layers.get("body"), "layers.body")))
+        if head.isNull() or body.isNull():
             raise ValueError("rig.json: 图层图片无法读取")
-        if body.width() != body.height() or head.width() != head.height() or body.size() != head.size():
+        if head.width() != head.height() or body.width() != body.height() or body.size() != head.size():
             raise ValueError("rig.json: 图层必须是同尺寸正方形画布")
-        heads: dict[str, QPixmap] = {}
+
+        def load_checked(raw, name: str) -> QPixmap:
+            pix = QPixmap(str(_safe_rel(folder, raw, name)))
+            if pix.isNull() or pix.size() != head.size():
+                raise ValueError(f"rig.json: {name} 无法读取或尺寸不一致")
+            return pix
+
+        def load_map(key: str, allowed: tuple[str, ...] | None = None) -> dict[str, QPixmap]:
+            out: dict[str, QPixmap] = {}
+            raw = layers.get(key)
+            if isinstance(raw, dict):
+                for name, rel in raw.items():
+                    if allowed is not None and name not in allowed:
+                        raise ValueError(f"rig.json: layers.{key} 键不合法：{name!r}")
+                    if not isinstance(name, str) or not _POSE_NAME_RE.fullmatch(name):
+                        raise ValueError(f"rig.json: layers.{key} 键不合法：{name!r}")
+                    out[name] = load_checked(rel, f"layers.{key}.{name}")
+            return out
+
+        torso = None
+        if layers.get("torso") is not None:
+            torso = load_checked(layers.get("torso"), "layers.torso")
+        skirt = None
+        if layers.get("skirt") is not None:
+            skirt = load_checked(layers.get("skirt"), "layers.skirt")
+        arms = load_map("arms", ("left", "right"))
+        legs = load_map("legs", ("left", "right"))
+        ribbons = load_map("ribbons", ("left", "right"))
+        poses = load_map("poses")
+
+        patches: dict[str, QPixmap] = {}
         raw_exprs = layers.get("expressions")
         if isinstance(raw_exprs, dict):
             for name, rel in raw_exprs.items():
                 if not isinstance(name, str) or not _EXPR_NAME_RE.fullmatch(name):
                     raise ValueError(f"rig.json: 表情名不合法：{name!r}")
-                pix = QPixmap(str(_safe_rel(folder, rel, f"layers.expressions.{name}")))
-                if pix.isNull() or pix.size() != head.size():
-                    raise ValueError(f"rig.json: 表情图层 {name} 无法读取或尺寸不一致")
-                heads[name] = pix
-        heads.setdefault("neutral", head)
+                if name == "neutral":
+                    continue
+                patches[name] = load_checked(rel, f"layers.expressions.{name}")
+
+        blink_patch = None
+        if layers.get("blink") is not None:
+            blink_patch = load_checked(layers.get("blink"), "layers.blink")
+
+        gaze: dict[str, QPixmap] = {}
+        raw_gaze = layers.get("gaze")
+        if isinstance(raw_gaze, dict):
+            for name, rel in raw_gaze.items():
+                if not isinstance(name, str) or not _GAZE_NAME_RE.fullmatch(name):
+                    raise ValueError(f"rig.json: 视线方向不合法：{name!r}")
+                gaze[name] = load_checked(rel, f"layers.gaze.{name}")
+
+        def pivots_for(keys: tuple[str, ...]) -> dict[str, tuple[float, float]]:
+            return {name: _pair(pivots.get(key), f"pivots.{key}") for name, key in keys}
+
         return cls(
-            heads=heads,
+            head=head,
             body=body,
+            torso=torso,
+            skirt=skirt,
+            arms=arms,
+            legs=legs,
+            ribbons=ribbons,
+            poses=poses,
+            patches=patches,
+            blink_patch=blink_patch,
+            gaze=gaze,
             face=RigFaceGeometry.from_manifest(data.get("face")),
             head_pivot=_pair(pivots.get("head"), "pivots.head"),
             body_pivot=_pair(pivots.get("body"), "pivots.body"),
+            ribbon_pivots=pivots_for((("left", "ribbon_left"), ("right", "ribbon_right"))) if ribbons else {},
+            arm_pivots=pivots_for((("left", "arm_left"), ("right", "arm_right"))) if arms else {},
+            skirt_pivot=_pair(pivots.get("skirt"), "pivots.skirt") if skirt is not None else None,
+            leg_pivots=pivots_for((("left", "leg_left"), ("right", "leg_right"))) if legs else {},
         )
 
     def layer_pixmap(self, key: str) -> QPixmap:
         if key == "body":
             return self.body
+        if key == "head":
+            return self.head
+        if key.startswith("ribbon:"):
+            return self.ribbons.get(key.split(":", 1)[1], self.head)
+        if key.startswith("gaze:"):
+            return self.gaze.get(key.split(":", 1)[1], self.head)
         name = key.split(":", 1)[1] if key.startswith("head:") else key
-        return self.heads.get(name, self.head)
+        return self.patches.get(name, self.head)
+
+    def head_pixmap(self, gaze_key: str) -> QPixmap:
+        if gaze_key and gaze_key in self.gaze:
+            return self.gaze[gaze_key]
+        return self.head
 
     def full_pixmap(self, expression: str) -> QPixmap:
-        """Flatten body + expression head once so neck and collar stay joined."""
+        """Static composition for tray/card avatars (uses the whole body layer)."""
         cached = self._full.get(expression)
         if cached is not None:
             return cached
-        head = self.heads.get(expression, self.head)
         out = QPixmap(self.body.size())
         out.fill(Qt.transparent)
         p = QPainter(out)
         p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        for name in ("left", "right"):
+            if name in self.ribbons:
+                p.drawPixmap(0, 0, self.ribbons[name])
         p.drawPixmap(0, 0, self.body)
-        p.drawPixmap(0, 0, head)
+        p.drawPixmap(0, 0, self.head)
+        patch = self.patches.get(expression)
+        if patch is not None:
+            p.drawPixmap(0, 0, patch)
         p.end()
         self._full[expression] = out
         return out
@@ -168,17 +275,20 @@ _EXPR_BY_POSE: dict[str, str] = {
     "idle": "neutral",
     "wave": "wink",
     "happy": "happy",
+    "jump": "happy",
+    "spin": "happy",
+    "dance": "happy",
+    "wiggle": "happy",
     "think": "think",
     "listen": "listen",
     "sleep": "sleep",
     "yawn": "yawn",
-    "stretch": "sleep",
+    "stretch": "yawn",
     "eat": "eat",
     "icecream": "eat",
-    "read": "shy",
-    "dance": "happy",
-    "kick": "listen",
-    "ball": "listen",
+    "read": "think",
+    "kick": "happy",
+    "ball": "happy",
     "shy": "shy",
     "pout": "pout",
     "surprised": "surprised",
@@ -189,12 +299,17 @@ _POSE_ALIAS: dict[str, str] = {
     "eat_alt": "eat",
     "sleep_alt": "sleep",
     "jump_alt": "happy",
+    "bounce": "happy",
+    "drag": "surprised",
 }
-_BLINKABLE = {"neutral", "listen", "think", "shy", "pout"}
+_BLINKABLE = {"neutral"}
 _FX_BY_POSE: dict[str, str] = {
     "wave": "sparkle",
     "happy": "sparkle",
+    "jump": "sparkle",
+    "spin": "sparkle",
     "dance": "note",
+    "wiggle": "note",
     "kick": "sparkle",
     "ball": "sparkle",
     "eat": "hearts",
@@ -208,21 +323,37 @@ _FX_BY_POSE: dict[str, str] = {
     "yawn": "tear",
     "stretch": "sparkle",
 }
+# Actions that use a complete alternate pose sprite from the trial sheet.
+_SPRITE_BY_POSE: dict[str, str] = {
+    "surprised": "surprised",
+    "yawn": "yawn",
+    "wave": "wink",
+}
 
 
 @dataclass(frozen=True)
 class RigVisual:
     expression: str
     blink: float
-    blink_expression: str
-    gaze_x: float
-    gaze_y: float
+    gaze: str
+    head_tilt: float
+    head_dy: float
+    head_sx: float
+    head_sy: float
+    ribbon_left: float
+    ribbon_right: float
     tilt: float
     dx: float
     dy: float
     scale_x: float
     scale_y: float
     fx: str
+    arm_left: float = 0.0
+    arm_right: float = 0.0
+    skirt: float = 0.0
+    leg_left: float = 0.0
+    leg_right: float = 0.0
+    pose_sprite: str = ""
 
 
 def _pulse(t: float, center: float, width: float) -> float:
@@ -236,7 +367,7 @@ def _blink_for(pose: str, t: float, expression: str) -> float:
     if expression not in _BLINKABLE:
         return 0.0
     if pose == "idle":
-        return max(_pulse(t, 1.78, 0.16), _pulse(t, 3.44, 0.14))
+        return max(_pulse(t, 1.72, 0.15), _pulse(t, 3.46, 0.14))
     seed = sum(ord(ch) for ch in pose) % 7
     return _pulse(t, 0.85 + seed * 0.11, 0.14)
 
@@ -245,81 +376,292 @@ def _pose_motion(pose: str, t: float) -> tuple[float, float, float, float, float
     """Whole-body (tilt, dx, dy, sx, sy); pivot is at the feet."""
     breath = math.sin(t * 1.75)
     base = (
-        1.1 * math.sin(t * 1.35) + 0.35 * math.sin(t * 2.5),
-        0.8 * math.sin(t * 1.05 + 0.4),
-        -0.7 * breath,
-        1.0 - 0.010 * breath,
-        1.0 + 0.014 * breath,
+        0.55 * math.sin(t * 1.35) + 0.18 * math.sin(t * 2.5),
+        0.45 * math.sin(t * 1.05 + 0.4),
+        -0.55 * breath,
+        1.0 - 0.007 * breath,
+        1.0 + 0.011 * breath,
     )
     if pose == "wave":
-        s, sw = math.sin(t * 5.4), math.sin(t * 2.7)
-        return 3.8 * s, 2.2 * sw, -2.0 * abs(sw), 1.0 - 0.012 * abs(sw), 1.0 + 0.022 * abs(sw)
-    if pose in {"happy", "jump"}:
+        # Full-body wink/point sprite: two cheery bounces with a tilted sway.
+        b = abs(math.sin(t * 5.1))
+        return 2.4 * math.sin(t * 5.1 + 0.4), 2.0 * math.sin(t * 5.1), -2.8 * b, 1.0 - 0.014 * b, 1.0 + 0.028 * b
+    if pose == "happy":
         hop = abs(math.sin(t * math.pi))
-        return 2.0 * math.sin(t * math.pi), 0.0, -4.2 * hop, 1.0 - 0.025 * hop, 1.0 + 0.05 * hop
+        return 1.2 * math.sin(t * math.pi), 0.0, -5.2 * hop, 1.0 - 0.026 * hop, 1.0 + 0.046 * hop
+    if pose == "jump":
+        hop = abs(math.sin(t * math.pi / 0.9))
+        return 1.0 * math.sin(t * math.pi), 0.0, -6.4 * hop, 1.0 - 0.03 * hop, 1.0 + 0.06 * hop
+    if pose == "spin":
+        turn = abs(math.cos(t * math.pi * 2.0 / 0.75))
+        return 0.8 * math.sin(t * 8.4), 0.0, -3.0 * turn, 0.74 + 0.26 * turn, 1.0 + 0.035 * (1.0 - turn)
     if pose == "dance":
-        s = math.sin(t * 7.2)
-        return 5.4 * s, 3.2 * s, -2.8 * abs(s), 1.0 - 0.015 * abs(s), 1.0 + 0.035 * abs(s)
+        s = math.sin(t * 5.24)
+        return 1.8 * s, 2.6 * s, -2.8 * abs(s), 1.0 - 0.013 * abs(s), 1.0 + 0.028 * abs(s)
     if pose == "wiggle":
-        s = math.sin(t * 16.5)
-        return 3.8 * s, 2.6 * s, -1.8 * abs(s), 1.0 - 0.010 * abs(s), 1.0 + 0.02 * abs(s)
-    if pose in {"kick", "ball"}:
-        s = math.sin(t * (6.8 if pose == "kick" else 5.7))
-        return 3.0 * s, 2.0 * s, -3.0 * abs(s), 1.0 - 0.012 * abs(s), 1.0 + 0.026 * abs(s)
+        s = math.sin(t * 12.0)
+        return 1.4 * s, 2.8 * s, -1.6 * abs(s), 1.0 - 0.010 * abs(s), 1.0 + 0.020 * abs(s)
+    if pose == "kick":
+        k = max(0.0, math.sin(t * 6.98))
+        return -3.2 * k, -1.6 * k, -2.4 * k, 1.0 - 0.010 * k, 1.0 + 0.022 * k
+    if pose == "ball":
+        u = abs(math.sin(t * 8.57))
+        return 0.8 * math.sin(t * 8.57), 0.0, -3.4 * u, 1.0 - 0.014 * u, 1.0 + 0.030 * u
+    if pose == "stretch":
+        rise = max(0.0, math.sin(t * math.pi / 2.4 * 0.5 + 0.2))
+        return -1.4 * rise, 0.0, -2.6 * rise, 1.0 - 0.022 * rise, 1.0 + 0.07 * rise
     if pose == "think":
-        return -2.8 + 1.4 * math.sin(t * 3.2), -1.5 + 0.9 * math.sin(t * 1.7), 0.6 * math.sin(t * 2.2), 1.0 - 0.008 * breath, 1.0 + 0.010 * breath
+        return -1.2 + 0.6 * math.sin(t * 3.2), -0.8 + 0.5 * math.sin(t * 1.7), 0.4 * math.sin(t * 2.2), 1.0 - 0.006 * breath, 1.0 + 0.009 * breath
     if pose == "listen":
-        return 2.2 + 1.2 * math.sin(t * 2.1), 1.0 * math.sin(t * 1.4), 1.6 * math.sin(t * 4.2) - 0.8, 1.0, 1.0 + 0.012 * math.sin(t * 4.2)
+        return 1.0 + 0.6 * math.sin(t * 2.1), 0.6 * math.sin(t * 1.4), 0.8 * math.sin(t * 2.4), 1.0, 1.0 + 0.010 * math.sin(t * 2.4)
     if pose == "read":
-        return 1.8 + 0.6 * math.sin(t * 1.6), 0.8, 1.0 + 0.8 * math.sin(t * 2.24), 1.0, 0.985 + 0.006 * math.sin(t * 2.24)
+        return 0.9 + 0.4 * math.sin(t * 1.6), 0.4, 0.8 + 0.5 * math.sin(t * 2.24), 1.0, 0.99 + 0.006 * math.sin(t * 2.24)
     if pose in {"sleep", "sleep_alt"}:
         s = math.sin(t * 1.25)
-        return 2.6 + 0.7 * s, 0.0, 1.4 * s, 1.0 - 0.018 * s, 1.0 + 0.028 * s
-    if pose == "yawn":
-        s = math.sin(t * 2.5)
-        return -2.4 + 1.2 * s, 0.0, -1.8 * s, 1.0, 1.0 + 0.04 * max(0.0, s)
-    if pose == "stretch":
-        s = math.sin(t * 2.5)
-        lift = max(0.0, s)
-        return -2.2 + 1.0 * s, 0.0, -1.5 * lift, 1.0 - 0.03 * lift, 1.0 + 0.07 * lift
+        return 1.0 + 0.4 * s, 0.0, 1.2 * s, 1.0 - 0.012 * s, 1.0 + 0.020 * s
+    if pose in {"yawn", "surprised"}:
+        s = math.sin(t * (3.1 if pose == "yawn" else 14.0))
+        return 0.8 * s, 0.0, -1.2 * abs(s), 1.0 - 0.01 * abs(s), 1.0 + 0.022 * abs(s)
     if pose in {"eat", "eat_alt", "icecream"}:
         s = math.sin(t * (8.0 if pose == "icecream" else 8.8))
-        return 1.6 * s, 0.0, -1.4 * abs(s), 1.0 - 0.012 * abs(s), 1.0 + 0.028 * abs(s)
+        return 0.8 * s, 0.0, -1.6 * abs(s), 1.0 - 0.010 * abs(s), 1.0 + 0.022 * abs(s)
     if pose == "shy":
         s = math.sin(t * 3.4)
-        return 3.0 + 1.2 * s, 2.0 + 0.7 * s, 0.0, 1.0 - 0.010 * breath, 1.0 + 0.014 * breath
+        return 1.2 + 0.5 * s, 0.8 + 0.3 * s, 0.0, 1.0 - 0.008 * breath, 1.0 + 0.012 * breath
     if pose == "pout":
         s = math.sin(t * 8.8)
-        return 3.4 * s, 2.4 * s, -0.8 * abs(s), 1.0, 1.0 + 0.015 * abs(s)
-    if pose == "surprised":
-        s = math.sin(t * 14.0)
-        return 1.2 * s, 0.0, -3.0 - 1.0 * abs(s), 0.97 - 0.01 * abs(s), 1.04 + 0.02 * abs(s)
+        return 1.4 * s, 1.2 * s, -1.0 * abs(s), 1.0, 1.0 + 0.014 * abs(s)
     return base
 
 
-def resolve_rig_visual(frame: PoseFrame) -> RigVisual:
+def _gaze_key(lx: float, ly: float) -> str:
+    x = -1 if lx < -0.28 else (1 if lx > 0.28 else 0)
+    y = -1 if ly < -0.32 else (1 if ly > 0.32 else 0)
+    if x == 0 and y == 0:
+        return ""
+    if y == 0:
+        return "e" if x > 0 else "w"
+    if x == 0:
+        return "s" if y > 0 else "n"
+    return ("s" if y > 0 else "n") + ("e" if x > 0 else "w")
+
+
+def _limb_motion(pose: str, t: float) -> tuple[float, float, float, float, float]:
+    """Return (arm_left, arm_right, skirt, leg_left, leg_right) in degrees."""
+    breath = math.sin(t * 1.75)
+    arm_l = 1.4 + 1.0 * math.sin(t * 1.55 + 0.3)
+    arm_r = 1.4 + 1.0 * math.sin(t * 1.55 + 1.2)
+    skirt = 0.7 * math.sin(t * 1.45 + 0.4)
+    leg_l = 0.0
+    leg_r = 0.0
+    if pose == "wave":
+        s = math.sin(t * 10.2)
+        arm_r = 74.0 + 14.0 * s
+        arm_l = 6.0 + 2.0 * math.sin(t * 10.2 + 0.8)
+        skirt = 3.2 * s
+        leg_l = 1.5 + 1.0 * abs(s)
+        leg_r = 1.5 + 1.0 * abs(s)
+    elif pose in {"happy", "jump"}:
+        hop = abs(math.sin(t * math.pi)) if pose == "happy" else abs(math.sin(t * math.pi / 0.9))
+        arm_l = 30.0 * hop + 6.0
+        arm_r = 30.0 * hop + 6.0
+        skirt = 2.6 * math.sin(t * math.pi * 2.0)
+        leg_l = 9.0 * hop
+        leg_r = 9.0 * hop
+    elif pose == "spin":
+        turn = abs(math.cos(t * math.pi * 2.0 / 0.75))
+        arm_l = 22.0 + 8.0 * turn
+        arm_r = 22.0 + 8.0 * turn
+        skirt = 5.0 * math.sin(t * math.pi * 4.0)
+        leg_l = 3.0 * turn
+        leg_r = 3.0 * turn
+    elif pose == "dance":
+        s = math.sin(t * 5.24)
+        arm_l = 27.0 + 24.0 * s
+        arm_r = 27.0 - 24.0 * s
+        skirt = 6.0 * s
+        leg_l = 7.0 * max(0.0, s)
+        leg_r = 7.0 * max(0.0, -s)
+    elif pose == "wiggle":
+        s = math.sin(t * 12.0)
+        arm_l = 13.0 + 5.0 * s
+        arm_r = 13.0 - 5.0 * s
+        skirt = 8.0 * s
+        leg_l = 3.5 * max(0.0, s)
+        leg_r = 3.5 * max(0.0, -s)
+    elif pose == "kick":
+        k = max(0.0, math.sin(t * 6.98))
+        arm_l = 18.0 + 10.0 * k
+        arm_r = 18.0 + 10.0 * k
+        skirt = -6.0 * k
+        leg_r = 23.0 * k
+        leg_l = 1.5 * k
+    elif pose == "ball":
+        u = math.sin(t * 8.57)
+        arm_l = 46.0 + 16.0 * u
+        arm_r = 46.0 + 16.0 * u
+        skirt = 2.0 * math.sin(t * 8.57 + 0.6)
+        leg_l = 4.0 * abs(u)
+        leg_r = 4.0 * abs(u)
+    elif pose == "stretch":
+        rise = max(0.0, math.sin(t * math.pi / 2.4 * 0.5 + 0.2))
+        arm_l = 104.0 * rise
+        arm_r = 104.0 * rise
+        skirt = 1.5 * math.sin(t * 1.2)
+        leg_l = 1.5 * rise
+        leg_r = 1.5 * rise
+    elif pose == "think":
+        arm_r = 24.0 + 2.0 * math.sin(t * 2.0)
+        arm_l = 5.0 + 1.5 * breath
+        skirt = 1.2 * math.sin(t * 1.4)
+    elif pose == "listen":
+        arm_l = 31.0 + 4.0 * math.sin(t * 2.5)
+        arm_r = 5.0 + 1.5 * breath
+        skirt = 1.4 * math.sin(t * 1.7 + 0.4)
+        leg_l = 1.0
+        leg_r = 1.0
+    elif pose == "read":
+        arm_l = 16.0 + 2.0 * math.sin(t * 2.24)
+        arm_r = 16.0 + 2.0 * math.sin(t * 2.24 + 0.4)
+        skirt = 1.0 * math.sin(t * 1.4)
+    elif pose in {"sleep", "sleep_alt"}:
+        arm_l = 1.0 + 0.8 * breath
+        arm_r = 1.0 + 0.8 * breath
+        skirt = 1.0 * math.sin(t * 1.25)
+        leg_l = 1.0 * max(0.0, breath)
+        leg_r = 1.0 * max(0.0, breath)
+    elif pose == "yawn":
+        arm_l = 3.0 + 1.0 * breath
+        arm_r = 3.0 + 1.0 * breath
+        skirt = 1.2 * math.sin(t * 1.25)
+    elif pose in {"eat", "eat_alt", "icecream"}:
+        s = math.sin(t * (8.0 if pose == "icecream" else 8.8))
+        arm_r = 24.0 + 8.0 * s
+        arm_l = 14.0 + 4.0 * s
+        skirt = 2.4 * s
+        leg_l = 2.0 * abs(s)
+        leg_r = 2.0 * abs(s)
+    elif pose == "shy":
+        s = math.sin(t * 3.4)
+        arm_l = 2.0 + 1.5 * s
+        arm_r = 2.0 + 1.5 * s
+        skirt = 2.6 * s
+        leg_l = 1.5 * max(0.0, s)
+        leg_r = 1.5 * max(0.0, s)
+    elif pose == "pout":
+        s = math.sin(t * 8.8)
+        arm_l = 15.0 + 6.0 * abs(s)
+        arm_r = 15.0 + 6.0 * abs(s)
+        skirt = 4.5 * s
+        leg_l = 7.0 * max(0.0, s)
+        leg_r = 7.0 * max(0.0, -s)
+    elif pose == "surprised":
+        s = math.sin(t * 14.0)
+        arm_l = 2.0 + 1.0 * abs(s)
+        arm_r = 2.0 + 1.0 * abs(s)
+        skirt = 1.6 * s
+    return arm_l, arm_r, skirt, leg_l, leg_r
+
+
+def resolve_rig_visual(frame: PoseFrame, available_poses: dict[str, QPixmap] | None = None) -> RigVisual:
     pose = _POSE_ALIAS.get(frame.pose, frame.pose)
     if pose not in _EXPR_BY_POSE:
         pose = "idle"
     expression = _EXPR_BY_POSE[pose]
     t = float(frame.phase)
     tilt, dx, dy, sx, sy = _pose_motion(pose, t)
+    arm_l, arm_r, skirt, leg_l, leg_r = _limb_motion(pose, t)
     lx, ly = _clamp(frame.look_x), _clamp(frame.look_y)
     wind = _clamp(frame.wind)
     yaw = _clamp(frame.yaw / 34.0)
     pitch = _clamp(frame.pitch / 20.0)
+    breath = math.sin(t * 1.75)
+
+    # Secondary motion: head floats on the neck with a softer lagged pendulum;
+    # ribbons trail behind the torso; lifted arms fan the skirt slightly.
+    head_accent = {
+        "wave": 3.2 * math.sin(t * 10.2 + 0.35),
+        "happy": 2.6 * math.sin(t * math.pi * 2.0 + 0.4),
+        "jump": 3.0 * math.sin(t * math.pi * 2.0 + 0.4),
+        "dance": 3.4 * math.sin(t * 5.24 + 0.5),
+        "wiggle": 3.8 * math.sin(t * 12.0 + 0.5),
+        "kick": 2.6 * max(0.0, math.sin(t * 6.98)),
+        "ball": 2.4 * math.sin(t * 8.57 + 0.4),
+        "think": -3.2 + 1.2 * math.sin(t * 3.2 + 0.6),
+        "listen": 3.8 + 1.0 * math.sin(t * 2.1 + 0.4),
+        "sleep": 3.6 + 0.8 * math.sin(t * 1.25 + 0.5),
+        "stretch": -2.6 + 1.2 * math.sin(t * 2.0 + 0.4),
+        "yawn": -1.8 + 1.0 * math.sin(t * 2.5 + 0.5),
+        "shy": 3.4 + 1.0 * math.sin(t * 3.4 + 0.6),
+        "pout": 2.8 * math.sin(t * 8.8 + 0.4),
+        "surprised": 1.6 * math.sin(t * 14.0 + 0.5),
+        "spin": 2.0 * math.sin(t * 8.4 + 0.5),
+        "eat": 1.6 * math.sin(t * 8.8 + 0.4),
+        "icecream": 1.8 * math.sin(t * 8.0 + 0.4),
+        "read": 1.6 + 0.8 * math.sin(t * 2.24 + 0.5),
+    }.get(pose, 0.0)
+    head_tilt = (
+        -0.26 * tilt
+        + 1.4 * math.sin(t * 1.25 + 0.85)
+        + lx * 3.0
+        + wind * -2.0
+        + yaw * 1.0
+        + head_accent
+    )
+    head_dy = 1.3 * math.sin(t * 1.75 - 0.55) + ly * 1.1 + pitch * 1.4
+    if pose in {"read", "think"}:
+        head_dy += 1.8
+    if pose in {"sleep", "sleep_alt"}:
+        head_dy += 2.0
+
+    swing = {
+        "wave": 5.6, "happy": 6.4, "jump": 6.8, "dance": 7.0, "wiggle": 7.4,
+        "kick": 5.6, "ball": 5.4, "shy": 3.4, "pout": 4.6, "surprised": 5.0,
+        "spin": 5.0, "eat": 4.4, "icecream": 4.6, "stretch": 4.2,
+    }.get(pose, 3.0)
+    ribbon_left = (
+        swing * math.sin(t * 1.65 + 0.25)
+        + 0.55 * head_accent
+        - 0.35 * tilt
+        + wind * 5.0
+        - lx * 1.4
+        - 0.25 * arm_l
+    )
+    ribbon_right = (
+        -swing * math.sin(t * 1.65 + 0.95)
+        + 0.55 * head_accent
+        - 0.35 * tilt
+        + wind * 5.8
+        - lx * 1.9
+        - 0.25 * arm_r
+    )
+
+    sprite = _SPRITE_BY_POSE.get(pose, "")
+    if available_poses is not None and sprite not in available_poses:
+        sprite = ""
+
     return RigVisual(
         expression=expression,
         blink=_clamp(_blink_for(pose, t, expression), 0.0, 1.0),
-        blink_expression="sleep",
-        gaze_x=lx,
-        gaze_y=ly,
-        tilt=_clamp(tilt + lx * 3.2 + wind * -2.6 + yaw * 1.1, -7.5, 7.5),
-        dx=_clamp(dx + lx * 2.4 + wind * -1.8 + yaw * 2.2, -5.0, 5.0),
-        dy=_clamp(dy + ly * 1.5 + pitch * 1.2, -7.0, 7.0),
-        scale_x=_clamp(sx, 0.94, 1.06),
+        gaze=_gaze_key(lx, ly),
+        head_tilt=_clamp(head_tilt, -8.0, 8.0),
+        head_dy=_clamp(head_dy, -4.0, 4.5),
+        head_sx=1.0 - 0.007 * breath,
+        head_sy=1.0 + 0.009 * breath,
+        ribbon_left=_clamp(ribbon_left, -11.0, 11.0),
+        ribbon_right=_clamp(ribbon_right, -11.0, 11.0),
+        tilt=_clamp(tilt + lx * 2.6 + wind * -2.2 + yaw * 1.1, -6.5, 6.5),
+        dx=_clamp(dx + lx * 2.2 + wind * -1.6 + yaw * 2.0, -5.0, 5.0),
+        dy=_clamp(dy + ly * 1.4 + pitch * 1.2, -8.0, 7.0),
+        scale_x=_clamp(sx, 0.72, 1.06),
         scale_y=_clamp(sy, 0.93, 1.09),
         fx=_FX_BY_POSE.get(pose, ""),
+        arm_left=_clamp(arm_l, -10.0, 125.0),
+        arm_right=_clamp(arm_r, -10.0, 125.0),
+        skirt=_clamp(skirt, -9.0, 9.0),
+        leg_left=_clamp(leg_l, -4.0, 22.0),
+        leg_right=_clamp(leg_r, -4.0, 22.0),
+        pose_sprite=sprite,
     )
 
 
@@ -498,18 +840,91 @@ def _apply_character_pose(p: QPainter, assets: RigAssets, visual: RigVisual) -> 
     p.translate(-px, -py)
 
 
+def _draw_ribbons(p: QPainter, assets: RigAssets, visual: RigVisual) -> None:
+    for name, angle in (("left", visual.ribbon_left), ("right", visual.ribbon_right)):
+        layer = assets.ribbons.get(name)
+        if layer is None:
+            continue
+        px, py = assets.ribbon_pivots.get(name, assets.head_pivot)
+        p.save()
+        p.translate(px, py)
+        p.rotate(angle)
+        p.translate(-px, -py)
+        p.drawPixmap(0, 0, layer)
+        p.restore()
+
+
+def _draw_pivoted(p: QPainter, layer: QPixmap, pivot: tuple[float, float], angle: float) -> None:
+    px, py = pivot
+    p.save()
+    p.translate(px, py)
+    p.rotate(angle)
+    p.translate(-px, -py)
+    p.drawPixmap(0, 0, layer)
+    p.restore()
+
+
+def _draw_body(p: QPainter, assets: RigAssets, visual: RigVisual) -> None:
+    if assets.skirt is not None:
+        _draw_pivoted(p, assets.skirt, assets.skirt_pivot, visual.skirt)
+    if assets.legs:
+        for name, angle in (("left", visual.leg_left), ("right", visual.leg_right)):
+            layer = assets.legs.get(name)
+            if layer is None:
+                continue
+            pivot = assets.leg_pivots.get(name, (_leg_default_x(name), 397.0))
+            _draw_pivoted(p, layer, pivot, angle if name == "left" else -angle)
+    p.drawPixmap(0, 0, assets.torso)
+
+
+def _leg_default_x(name: str) -> float:
+    return 232.0 if name == "left" else 286.0
+
+
+def _draw_head(p: QPainter, assets: RigAssets, visual: RigVisual) -> None:
+    px, py = assets.head_pivot
+    p.save()
+    p.translate(0.0, visual.head_dy)
+    p.translate(px, py)
+    p.scale(visual.head_sx, visual.head_sy)
+    p.rotate(visual.head_tilt)
+    p.translate(-px, -py)
+    p.drawPixmap(0, 0, assets.head_pixmap(visual.gaze))
+    patch = assets.patches.get(visual.expression)
+    if patch is not None:
+        p.drawPixmap(0, 0, patch)
+    if visual.blink > 0.02 and assets.blink_patch is not None:
+        p.setOpacity(visual.blink)
+        p.drawPixmap(0, 0, assets.blink_patch)
+        p.setOpacity(1.0)
+    p.restore()
+
+
+def _draw_arms(p: QPainter, assets: RigAssets, visual: RigVisual) -> None:
+    for name, angle in (("left", visual.arm_left), ("right", visual.arm_right)):
+        layer = assets.arms.get(name)
+        if layer is None:
+            continue
+        pivot = assets.arm_pivots.get(name, (201.0 if name == "left" else 316.0, 284.0))
+        _draw_pivoted(p, layer, pivot, angle if name == "left" else -angle)
+
+
 def _paint_rig_canvas(p: QPainter, w: float, h: float, frame: PoseFrame, assets: RigAssets) -> None:
-    visual = resolve_rig_visual(frame)
+    visual = resolve_rig_visual(frame, assets.poses if assets.poses else None)
     p.save()
     p.translate(-w * 0.5, -h * 0.5)
     p.scale(w / CANVAS, h / CANVAS)
     p.save()
     _apply_character_pose(p, assets, visual)
-    p.drawPixmap(0, 0, assets.full_pixmap(visual.expression))
-    if visual.blink > 0.02:
-        p.setOpacity(visual.blink)
-        p.drawPixmap(0, 0, assets.full_pixmap(visual.blink_expression))
-        p.setOpacity(1.0)
+    sprite = assets.poses.get(visual.pose_sprite) if visual.pose_sprite else None
+    if sprite is not None:
+        p.drawPixmap(0, 0, sprite)
+    else:
+        _draw_ribbons(p, assets, visual)
+        _draw_body(p, assets, visual)
+        _draw_head(p, assets, visual)
+        if assets.arms:
+            _draw_arms(p, assets, visual)
     p.restore()
     _draw_fx(p, visual, float(frame.phase))
     p.restore()
@@ -546,6 +961,7 @@ def render_rig_preview(
     painter = QPainter(image)
     painter.setRenderHint(QPainter.Antialiasing, True)
     painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    painter.translate(size * 0.5, size * 0.5)
     _paint_rig_canvas(painter, float(size), float(size), frame, assets)
     painter.end()
     return image
