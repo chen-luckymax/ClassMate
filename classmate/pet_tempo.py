@@ -14,9 +14,9 @@ makes the policy testable without creating a real window.
 from __future__ import annotations
 
 ACTIVE_INTERVAL_MS = 20
-# Idle is a subtle breathe/blink loop: ~16 fps reads smoothly for slow motion
-# and keeps one stationary pet well under a single core without stopping it.
-IDLE_INTERVAL_MS = 60
+# Idle is a subtle breathe/blink/gaze loop: 20 fps keeps eye motion and
+# follow-through readable while one stationary pet stays well under a core.
+IDLE_INTERVAL_MS = 50
 
 
 def should_run_timer(*, visible: bool, reduced_motion: bool) -> bool:

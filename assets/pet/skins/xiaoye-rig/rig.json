@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "canvas": 512,
+  "layers": {
+    "body": "body.png",
+    "head": "head.png"
+  },
+  "pivots": {
+    "body": [256.0, 489.0],
+    "head": [256.0, 260.0]
+  },
+  "face": {
+    "left_eye": [225.0, 212.0],
+    "right_eye": [287.0, 212.0],
+    "eye_rx": 21.0,
+    "eye_ry": 18.5,
+    "brow_y": 185.0,
+    "mouth": [256.0, 246.0],
+    "blush_left": [212.0, 238.0],
+    "blush_right": [300.0, 238.0]
+  }
+}

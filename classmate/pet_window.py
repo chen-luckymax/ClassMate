@@ -11,7 +11,7 @@ import time
 from dataclasses import replace
 
 from PySide6.QtCore import QPoint, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QGuiApplication, QPainter
+from PySide6.QtGui import QCursor, QGuiApplication, QPainter
 from PySide6.QtWidgets import QWidget
 
 from .pet_animations import (
@@ -94,6 +94,8 @@ class PetWindow(QWidget):
         self._pointer_y = 0.0
         self._sway_x = 0.0
         self._sway_y = 0.0
+        self._gaze_x = 0.0
+        self._gaze_y = 0.0
         self._drag_active = False
         self._press_global: QPoint | None = None
         self._grab_offset = QPoint()
@@ -219,6 +221,8 @@ class PetWindow(QWidget):
         self.reduced_motion = enabled
         self._sway_x = 0.0
         self._sway_y = 0.0
+        self._gaze_x = 0.0
+        self._gaze_y = 0.0
         if enabled:
             self._active_key = None
             self._hover = False
@@ -331,6 +335,7 @@ class PetWindow(QWidget):
         target_y = self._pointer_y if self._hover and not self._drag_active else 0.0
         self._sway_x += (target_x - self._sway_x) * 0.24
         self._sway_y += (target_y - self._sway_y) * 0.24
+        self._update_gaze()
         if self._throw is not None and not self._drag_active:
             now = time.monotonic()
             dt = max(0.0, now - self._throw_last_t)
@@ -338,6 +343,19 @@ class PetWindow(QWidget):
             self._step_throw(dt)
         self._maybe_trigger_idle()
         self.update()
+
+    def _update_gaze(self) -> None:
+        """Aim the rig's eyes/head toward the desktop cursor with soft easing."""
+        if self._drag_active or self._throw is not None or self.reduced_motion:
+            tx, ty = 0.0, 0.0
+        else:
+            cursor = QCursor.pos()
+            center = self.mapToGlobal(QPoint(self.width() // 2, self.height() // 2))
+            span = max(150.0, float(self.width()) * 1.1)
+            tx = max(-1.0, min(1.0, (cursor.x() - center.x()) / span))
+            ty = max(-1.0, min(1.0, (cursor.y() - center.y()) / span))
+        self._gaze_x += (tx - self._gaze_x) * 0.22
+        self._gaze_y += (ty - self._gaze_y) * 0.22
 
     # -- throw physics --------------------------------------------------
 
@@ -480,9 +498,20 @@ class PetWindow(QWidget):
                 prev_pose="",
                 blend=1.0,
                 wind=0.0,
+                phase=0.0,
+                look_x=0.0,
+                look_y=0.0,
             )
             self._shown_pose = static_pose
             self._fade_from = ""
+        else:
+            frame = replace(
+                frame,
+                look_x=self._gaze_x if not self._drag_active else 0.0,
+                look_y=self._gaze_y if not self._drag_active else 0.0,
+            )
+        if self.reduced_motion:
+            pass
         elif self._hover and not self._drag_active:
             frame = replace(
                 frame,

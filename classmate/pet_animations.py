@@ -82,6 +82,8 @@ class PoseFrame:
     blend: float = 1.0     # 0..1 weight of ``pose`` during a cross-fade
     wind: float = 0.0      # -1..1 layered hair / ribbon follow-through amount
     phase: float = 0.0     # local action seconds; drives moving specular sheen
+    look_x: float = 0.0    # -1..1 gaze / head lean target (pointer tracking)
+    look_y: float = 0.0
 
 
 # Artist-drawn beat frames that share a silhouette with their base pose, so a
