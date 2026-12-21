@@ -130,5 +130,127 @@
       313.79,
       213.51
     ]
+  },
+  "clips": {
+    "kick": {
+      "sheet": "clips/kick.webp",
+      "frames": 96,
+      "fps": 24,
+      "cols": 10,
+      "rows": 10,
+      "tile": 256,
+      "canvas": 512,
+      "duration": 4.0
+    },
+    "wave": {
+      "sheet": "clips/wave.webp",
+      "frames": 96,
+      "fps": 24,
+      "cols": 10,
+      "rows": 10,
+      "tile": 256,
+      "canvas": 512,
+      "duration": 4.0
+    },
+    "happy": {
+      "sheet": "clips/happy.webp",
+      "frames": 96,
+      "fps": 24,
+      "cols": 10,
+      "rows": 10,
+      "tile": 256,
+      "canvas": 512,
+      "duration": 4.0
+    },
+    "dance": {
+      "sheet": "clips/dance.webp",
+      "frames": 96,
+      "fps": 24,
+      "cols": 10,
+      "rows": 10,
+      "tile": 256,
+      "canvas": 512,
+      "duration": 4.0
+    },
+    "wiggle": {
+      "sheet": "clips/wiggle.webp",
+      "frames": 96,
+      "fps": 24,
+      "cols": 10,
+      "rows": 10,
+      "tile": 256,
+      "canvas": 512,
+      "duration": 4.0
+    },
+    "ball": {
+      "sheet": "clips/ball.webp",
+      "frames": 96,
+      "fps": 24,
+      "cols": 10,
+      "rows": 10,
+      "tile": 256,
+      "canvas": 512,
+      "duration": 4.0
+    },
+    "stretch": {
+      "sheet": "clips/stretch.webp",
+      "frames": 96,
+      "fps": 24,
+      "cols": 10,
+      "rows": 10,
+      "tile": 256,
+      "canvas": 512,
+      "duration": 4.0
+    },
+    "eat": {
+      "sheet": "clips/eat.webp",
+      "frames": 96,
+      "fps": 24,
+      "cols": 10,
+      "rows": 10,
+      "tile": 256,
+      "canvas": 512,
+      "duration": 4.0
+    },
+    "read": {
+      "sheet": "clips/read.webp",
+      "frames": 96,
+      "fps": 24,
+      "cols": 10,
+      "rows": 10,
+      "tile": 256,
+      "canvas": 512,
+      "duration": 4.0
+    },
+    "icecream": {
+      "sheet": "clips/icecream.webp",
+      "frames": 96,
+      "fps": 24,
+      "cols": 10,
+      "rows": 10,
+      "tile": 256,
+      "canvas": 512,
+      "duration": 4.0
+    },
+    "think": {
+      "sheet": "clips/think.webp",
+      "frames": 96,
+      "fps": 24,
+      "cols": 10,
+      "rows": 10,
+      "tile": 256,
+      "canvas": 512,
+      "duration": 4.0
+    },
+    "shy": {
+      "sheet": "clips/shy.webp",
+      "frames": 96,
+      "fps": 24,
+      "cols": 10,
+      "rows": 10,
+      "tile": 256,
+      "canvas": 512,
+      "duration": 4.0
+    }
   }
 }

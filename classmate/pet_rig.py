@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -108,6 +109,7 @@ class RigAssets:
         arm_pivots: dict[str, tuple[float, float]] | None = None,
         skirt_pivot: tuple[float, float] | None = None,
         leg_pivots: dict[str, tuple[float, float]] | None = None,
+        clips: dict[str, dict] | None = None,
     ) -> None:
         if head.isNull() or body.isNull():
             raise ValueError("rig.json: 缺少头/身体图层")
@@ -129,8 +131,33 @@ class RigAssets:
         self.arm_pivots = dict(arm_pivots or {})
         self.skirt_pivot = skirt_pivot or (body_pivot[0], 326.0)
         self.leg_pivots = dict(leg_pivots or {})
+        self.clips: dict[str, dict] = dict(clips or {})
+        self._clip_sheets: OrderedDict[str, QPixmap] = OrderedDict()
         self._preview: dict[tuple[str, int], QPixmap] = {}
         self._full: dict[str, QPixmap] = {}
+
+    def clip_pixmap(self, name: str) -> QPixmap | None:
+        """Lazily load and LRU-cache a clip atlas (keeps memory bounded)."""
+        meta = self.clips.get(name)
+        if not meta:
+            return None
+        pix = self._clip_sheets.get(name)
+        if pix is not None:
+            self._clip_sheets.move_to_end(name)
+            return pix
+        raw = meta.get("sheet_path")
+        if raw is None:
+            return None
+        pix = QPixmap(str(raw))
+        if pix.isNull():
+            return None
+        self._clip_sheets[name] = pix
+        while len(self._clip_sheets) > 2:
+            self._clip_sheets.popitem(last=False)
+        return pix
+
+    def has_clip(self, action_key: str) -> bool:
+        return _CLIP_FOR_ACTION.get(action_key, action_key) in self.clips
 
     @classmethod
     def load(cls, root: Path | str, manifest_rel: str = "rig.json") -> "RigAssets":
@@ -203,6 +230,45 @@ class RigAssets:
         def pivots_for(keys: tuple[str, ...]) -> dict[str, tuple[float, float]]:
             return {name: _pair(pivots.get(key), f"pivots.{key}") for name, key in keys}
 
+        clips: dict[str, dict] = {}
+        raw_clips = data.get("clips")
+        if isinstance(raw_clips, dict):
+            for name, raw in raw_clips.items():
+                if not isinstance(name, str) or not _POSE_NAME_RE.fullmatch(name) or not isinstance(raw, dict):
+                    raise ValueError(f"rig.json: clips.{name!r} 不合法")
+                rel = Path(str(raw.get("sheet", "")).strip())
+                if rel.is_absolute() or rel.suffix.lower() not in {".png", ".webp"} or any(
+                    p in {"", ".", ".."} for p in rel.parts
+                ):
+                    raise ValueError(f"rig.json: clips.{name}.sheet 路径不合法")
+                sheet_path = (folder / rel).resolve()
+                try:
+                    sheet_path.relative_to(folder.resolve())
+                except ValueError as exc:
+                    raise ValueError(f"rig.json: clips.{name}.sheet 越出皮肤目录") from exc
+                frames = int(raw.get("frames", 0))
+                fps = float(raw.get("fps", 0))
+                cols = int(raw.get("cols", 0))
+                rows = int(raw.get("rows", 0))
+                tile = int(raw.get("tile", 0))
+                canvas = int(raw.get("canvas", 0))
+                if (
+                    frames <= 0 or not 8 <= fps <= 60 or cols <= 0 or rows <= 0
+                    or rows * cols < frames or tile <= 0 or canvas <= 0
+                ):
+                    raise ValueError(f"rig.json: clips.{name} 元数据不合法")
+                clips[name] = {
+                    **raw,
+                    "frames": frames,
+                    "fps": fps,
+                    "cols": cols,
+                    "rows": rows,
+                    "tile": tile,
+                    "canvas": canvas,
+                    "duration": float(raw.get("duration", frames / fps)),
+                    "sheet_path": sheet_path,
+                }
+
         return cls(
             head=head,
             body=body,
@@ -222,6 +288,7 @@ class RigAssets:
             arm_pivots=pivots_for((("left", "arm_left"), ("right", "arm_right"))) if arms else {},
             skirt_pivot=_pair(pivots.get("skirt"), "pivots.skirt") if skirt is not None else None,
             leg_pivots=pivots_for((("left", "leg_left"), ("right", "leg_right"))) if legs else {},
+            clips=clips,
         )
 
     def layer_pixmap(self, key: str) -> QPixmap:
@@ -349,6 +416,27 @@ _FRAME_SEQUENCE: dict[str, tuple[str, float]] = {
     "dance": ("dance", 0.30),
     "wiggle": ("dance", 0.175),
 }
+# Dense 24fps AI-video action clips (dsh-pet style).  Aliases let neighbouring
+# actions share a suitable clip instead of dropping back to a single still pose.
+_CLIP_FOR_ACTION: dict[str, str] = {
+    "wave": "wave",
+    "happy": "happy",
+    "jump": "happy",
+    "spin": "dance",
+    "dance": "dance",
+    "wiggle": "wiggle",
+    "kick": "kick",
+    "ball": "ball",
+    "stretch": "stretch",
+    "yawn": "stretch",
+    "eat": "eat",
+    "icecream": "icecream",
+    "read": "read",
+    "think": "think",
+    "shy": "shy",
+}
+CLIP_FADE_IN = 0.16
+CLIP_FADE_OUT = 0.24
 
 
 @dataclass(frozen=True)
@@ -374,6 +462,9 @@ class RigVisual:
     leg_left: float = 0.0
     leg_right: float = 0.0
     pose_sprite: str = ""
+    clip: str = ""
+    clip_frame: int = 0
+    clip_opacity: float = 1.0
 
 
 def _pulse(t: float, center: float, width: float) -> float:
@@ -503,13 +594,48 @@ def _limb_motion(pose: str, t: float) -> tuple[float, float, float, float, float
     return arm_l, arm_r, skirt, 0.0, 0.0
 
 
-def resolve_rig_visual(frame: PoseFrame, available_poses: dict[str, QPixmap] | None = None) -> RigVisual:
+def resolve_rig_visual(
+    frame: PoseFrame,
+    available_poses: dict[str, QPixmap] | None = None,
+    available_clips: dict[str, dict] | None = None,
+) -> RigVisual:
     pose = _POSE_ALIAS.get(frame.pose, frame.pose)
     if pose not in _EXPR_BY_POSE:
         pose = "idle"
     expression = _EXPR_BY_POSE[pose]
     t = float(frame.phase)
     action = frame.action_key or ""
+    clip_name = _CLIP_FOR_ACTION.get(action, "")
+    clip_meta = available_clips.get(clip_name) if available_clips and clip_name else None
+    if clip_meta:
+        fps = float(clip_meta.get("fps", 24.0))
+        frames = int(clip_meta.get("frames", 1))
+        duration = float(clip_meta.get("duration", frames / max(1.0, fps)))
+        idx = min(frames - 1, max(0, int(t * fps)))
+        t_in = min(1.0, max(0.0, t / CLIP_FADE_IN)) if CLIP_FADE_IN > 0 else 1.0
+        t_out = min(1.0, max(0.0, (duration - t) / CLIP_FADE_OUT)) if CLIP_FADE_OUT > 0 else 1.0
+        k = max(0.0, min(t_in, t_out))
+        opacity = k * k * (3.0 - 2.0 * k)
+        return RigVisual(
+            expression="neutral",
+            blink=0.0,
+            gaze=_gaze_key(_clamp(frame.look_x), _clamp(frame.look_y)),
+            head_tilt=0.0,
+            head_dy=0.0,
+            head_sx=1.0,
+            head_sy=1.0,
+            ribbon_left=0.0,
+            ribbon_right=0.0,
+            tilt=0.0,
+            dx=0.0,
+            dy=0.0,
+            scale_x=1.0,
+            scale_y=1.0,
+            fx=_FX_BY_POSE.get(pose, ""),
+            clip=clip_name,
+            clip_frame=idx,
+            clip_opacity=opacity,
+        )
     tilt, dx, dy, sx, sy = _pose_motion(pose, t, action)
     arm_l, arm_r, skirt, leg_l, leg_r = _limb_motion(pose, t)
     lx, ly = _clamp(frame.look_x), _clamp(frame.look_y)
@@ -857,25 +983,57 @@ def _draw_arms(p: QPainter, assets: RigAssets, visual: RigVisual) -> None:
         _draw_pivoted(p, layer, pivot, angle if name == "left" else -angle)
 
 
+def _draw_layered(p: QPainter, assets: RigAssets, visual: RigVisual) -> None:
+    _draw_ribbons(p, assets, visual)
+    _draw_body(p, assets, visual)
+    _draw_head(p, assets, visual)
+    if assets.arms:
+        _draw_arms(p, assets, visual)
+
+
 def _paint_rig_canvas(
     p: QPainter, w: float, h: float, frame: PoseFrame, assets: RigAssets, visual: RigVisual | None = None
 ) -> None:
     if visual is None:
-        visual = resolve_rig_visual(frame, assets.poses if assets.poses else None)
+        visual = resolve_rig_visual(frame, assets.poses if assets.poses else None, assets.clips if assets.clips else None)
     p.save()
     p.translate(-w * 0.5, -h * 0.5)
     p.scale(w / CANVAS, h / CANVAS)
+    clip_meta = assets.clips.get(visual.clip) if visual.clip else None
+    sheet = assets.clip_pixmap(visual.clip) if clip_meta else None
+    if sheet is not None and clip_meta is not None:
+        opacity = max(0.0, min(1.0, float(visual.clip_opacity)))
+        if opacity < 0.995:
+            idle_visual = resolve_rig_visual(
+                PoseFrame(pose="idle", phase=float(frame.phase), look_x=frame.look_x, look_y=frame.look_y),
+                assets.poses if assets.poses else None,
+                None,
+            )
+            p.save()
+            _apply_character_pose(p, assets, idle_visual)
+            _draw_layered(p, assets, idle_visual)
+            p.restore()
+        tile = float(clip_meta["tile"])
+        cols = int(clip_meta["cols"])
+        idx = max(0, int(visual.clip_frame))
+        col, row = idx % cols, idx // cols
+        src = QRectF(col * tile, row * tile, tile, tile)
+        side = float(clip_meta.get("canvas", CANVAS))
+        dst = QRectF(0.0, 0.0, side, side)
+        p.save()
+        p.setOpacity(opacity)
+        p.drawPixmap(dst, sheet, src)
+        p.restore()
+        _draw_fx(p, visual, float(frame.phase))
+        p.restore()
+        return
     p.save()
     _apply_character_pose(p, assets, visual)
     sprite = assets.poses.get(visual.pose_sprite) if visual.pose_sprite else None
     if sprite is not None:
         p.drawPixmap(0, 0, sprite)
     else:
-        _draw_ribbons(p, assets, visual)
-        _draw_body(p, assets, visual)
-        _draw_head(p, assets, visual)
-        if assets.arms:
-            _draw_arms(p, assets, visual)
+        _draw_layered(p, assets, visual)
     p.restore()
     _draw_fx(p, visual, float(frame.phase))
     p.restore()
@@ -891,7 +1049,7 @@ def draw_rig_character(
     applied here; only a small clamped lean from ``frame.rotation`` is kept.
     """
     if visual is None:
-        visual = resolve_rig_visual(frame, assets.poses if assets.poses else None)
+        visual = resolve_rig_visual(frame, assets.poses if assets.poses else None, assets.clips if assets.clips else None)
     p.save()
     p.translate(w * 0.5, h * 0.5)
     foot_y = h * (FOOT_ANCHOR_Y - 0.5)
@@ -915,11 +1073,13 @@ def render_rig_preview(
     look_x: float = 0.0,
     look_y: float = 0.0,
     background: QColor | None = None,
+    action_key: str | None = None,
 ) -> QImage:
     """Render a clean full-canvas rig frame for avatars, tests and previews."""
     image = QImage(size, size, QImage.Format_ARGB32_Premultiplied)
     image.fill(Qt.transparent if background is None else background)
-    frame = PoseFrame(pose=pose, phase=phase, look_x=look_x, look_y=look_y)
+    resolved_action = action_key if action_key is not None else (pose if pose in _CLIP_FOR_ACTION else "")
+    frame = PoseFrame(pose=pose, phase=phase, look_x=look_x, look_y=look_y, action_key=resolved_action)
     painter = QPainter(image)
     painter.setRenderHint(QPainter.Antialiasing, True)
     painter.setRenderHint(QPainter.SmoothPixmapTransform, True)

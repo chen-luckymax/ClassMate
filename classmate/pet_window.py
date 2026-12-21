@@ -564,7 +564,12 @@ class PetWindow(QWidget):
         w = float(stage.width())
         h = float(stage.height())
         draw_character(painter, w, h, frame, self._bank)
-        draw_effects(painter, w, h, key, t, duration)
+        # Kicked shuttlecock / tossed ball are now animated inside the clip
+        # itself; suppress the legacy vector props so they never double up.
+        spec = get_action(key)
+        legacy_prop = spec.effect in {"shuttle", "ball"}
+        if not (legacy_prop and self._bank.rig is not None and self._bank.rig.has_clip(key)):
+            draw_effects(painter, w, h, key, t, duration)
         painter.restore()
         painter.end()
 

@@ -414,7 +414,11 @@ def draw_character(
     painter.setRenderHint(QPainter.Antialiasing, True)
     painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
     if bank.rig is not None:
-        rig_visual = resolve_rig_visual(frame, bank.rig.poses if bank.rig.poses else None)
+        rig_visual = resolve_rig_visual(
+            frame,
+            bank.rig.poses if bank.rig.poses else None,
+            bank.rig.clips if bank.rig.clips else None,
+        )
         draw_ground_glow(painter, w, h, frame.glow, frame.phase)
         draw_shadow(painter, w, h, frame.shadow, lift=max(0.0, -rig_visual.dy / 26.0))
         draw_rig_character(painter, w, h, frame, bank.rig, rig_visual)
