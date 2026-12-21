@@ -107,6 +107,10 @@ def test_rig_face_changes_with_blink_gaze_and_expression():
         "neutral", "happy", "surprised", "wink", "sleep",
         "think", "eat", "shy", "pout", "listen", "yawn",
     }
+    assert assets.head_pivot[0] == pytest.approx(assets.body_pivot[0]), "head/body must share vertical axis"
+    assert assets.full_pixmap("neutral").size().width() == 512
+    look = resolve_rig_visual(PoseFrame(pose="idle", look_x=1.0))
+    assert look.dx > 1.0 and look.tilt > 1.0
 
 
 def test_rig_renderer_integrates_with_sprite_bank_and_window_look():

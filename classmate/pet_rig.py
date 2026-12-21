@@ -1,11 +1,11 @@
-"""Painted layered 2D puppet ("rig") renderer for the desktop pet skin pack.
+"""Cohesive hand-painted renderer for the desktop pet ``rig`` skin.
 
-The bundled ``xiaoye-rig`` pack is built directly from the approved trial
-artwork: a painted body layer plus pixel-aligned painted expression heads
-(neutral, happy, surprised, wink, sleep, think, eat, shy, pout, listen, yawn).
-Expressions crossfade seamlessly, idle blinks reuse the closed-eye head, and
-motion adds head tilt/bob, body squash-and-stretch, gaze follow, ribbons moving
-with their parent layers plus small hand-drawn action symbols.
+The bundled ``xiaoye-rig`` pack ships one painted body plus eleven pixel-aligned
+painted expression heads built from the approved trial artwork.  At load time
+each head is flattened onto the body into a single transparent 512px sprite so
+the neck/chin/collar can never separate while animating.  Liveliness comes from
+whole-character squash-and-stretch, rocking tilt, hopping, cursor leaning,
+blink crossfades (neutral -> sleep sprite) and small hand-drawn action symbols.
 """
 
 from __future__ import annotations
@@ -17,20 +17,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import (
-    QColor,
-    QImage,
-    QLinearGradient,
-    QPainter,
-    QPainterPath,
-    QPen,
-    QPixmap,
-)
+from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPixmap
 
 from .pet_animations import FOOT_ANCHOR_Y, PoseFrame
 
 CANVAS = 512.0
-_LAYER_COLOR = QColor(255, 243, 207, 255)
 _EXPR_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,19}$")
 
 
@@ -76,9 +67,9 @@ class RigFaceGeometry:
         return cls(
             left_eye=_pair(raw.get("left_eye"), "face.left_eye"),
             right_eye=_pair(raw.get("right_eye"), "face.right_eye"),
-            eye_rx=float(raw.get("eye_rx", 25.0)),
-            eye_ry=float(raw.get("eye_ry", 23.0)),
-            brow_y=float(raw.get("brow_y", 164.0)),
+            eye_rx=float(raw.get("eye_rx", 24.0)),
+            eye_ry=float(raw.get("eye_ry", 22.0)),
+            brow_y=float(raw.get("brow_y", 166.0)),
             mouth=_pair(raw.get("mouth"), "face.mouth"),
             blush_left=_pair(raw.get("blush_left"), "face.blush_left"),
             blush_right=_pair(raw.get("blush_right"), "face.blush_right"),
@@ -86,7 +77,7 @@ class RigFaceGeometry:
 
 
 class RigAssets:
-    """Loaded painted rig layers, cached lighting passes and static previews."""
+    """Loaded painted rig layers, flattened full-body sprites and previews."""
 
     def __init__(
         self,
@@ -104,15 +95,13 @@ class RigAssets:
         self.face = face
         self.head_pivot = head_pivot
         self.body_pivot = body_pivot
-        self._rim: dict[str, QPixmap] = {}
-        self._sheen: dict[str, QPixmap] = {}
+        self._full: dict[str, QPixmap] = {}
         self._preview: dict[tuple[str, int], QPixmap] = {}
 
     @classmethod
     def load(cls, root: Path | str, manifest_rel: str = "rig.json") -> "RigAssets":
         folder = Path(root)
-        manifest_path = folder / manifest_rel
-        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        data = json.loads((folder / manifest_rel).read_text(encoding="utf-8"))
         if not isinstance(data, dict) or data.get("schema_version") != 1:
             raise ValueError("rig.json: schema_version 必须为 1")
         layers = data.get("layers")
@@ -150,42 +139,20 @@ class RigAssets:
         name = key.split(":", 1)[1] if key.startswith("head:") else key
         return self.heads.get(name, self.head)
 
-    def rim(self, key: str) -> QPixmap:
-        cached = self._rim.get(key)
+    def full_pixmap(self, expression: str) -> QPixmap:
+        """Flatten body + expression head once so neck and collar stay joined."""
+        cached = self._full.get(expression)
         if cached is not None:
             return cached
-        base = self.layer_pixmap(key)
-        out = QPixmap(base.size())
+        head = self.heads.get(expression, self.head)
+        out = QPixmap(self.body.size())
         out.fill(Qt.transparent)
         p = QPainter(out)
-        p.setCompositionMode(QPainter.CompositionMode_Source)
-        p.fillRect(out.rect(), _LAYER_COLOR)
-        p.setCompositionMode(QPainter.CompositionMode_DestinationIn)
-        p.drawPixmap(0, 0, base)
+        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        p.drawPixmap(0, 0, self.body)
+        p.drawPixmap(0, 0, head)
         p.end()
-        self._rim[key] = out
-        return out
-
-    def sheen(self, key: str) -> QPixmap:
-        cached = self._sheen.get(key)
-        if cached is not None:
-            return cached
-        base = self.layer_pixmap(key)
-        w, h = float(base.width()), float(base.height())
-        out = QPixmap(base.size())
-        out.fill(Qt.transparent)
-        p = QPainter(out)
-        band = QLinearGradient(0.0, 0.0, w, h * 0.95)
-        band.setColorAt(0.0, QColor(255, 255, 255, 0))
-        band.setColorAt(0.42, QColor(255, 252, 240, 0))
-        band.setColorAt(0.50, QColor(255, 252, 240, 96))
-        band.setColorAt(0.58, QColor(255, 252, 240, 0))
-        band.setColorAt(1.0, QColor(255, 255, 255, 0))
-        p.fillRect(out.rect(), band)
-        p.setCompositionMode(QPainter.CompositionMode_DestinationIn)
-        p.drawPixmap(0, 0, base)
-        p.end()
-        self._sheen[key] = out
+        self._full[expression] = out
         return out
 
     def preview_pixmap(self, pose: str = "idle", size: int = 512) -> QPixmap:
@@ -197,7 +164,6 @@ class RigAssets:
         return cached
 
 
-# pose -> painted expression head
 _EXPR_BY_POSE: dict[str, str] = {
     "idle": "neutral",
     "wave": "wink",
@@ -251,14 +217,11 @@ class RigVisual:
     blink_expression: str
     gaze_x: float
     gaze_y: float
-    head_tilt: float
-    head_dx: float
-    head_dy: float
-    head_scale: float
-    body_tilt: float
-    body_dx: float
-    body_scale_x: float
-    body_scale_y: float
+    tilt: float
+    dx: float
+    dy: float
+    scale_x: float
+    scale_y: float
     fx: str
 
 
@@ -278,62 +241,59 @@ def _blink_for(pose: str, t: float, expression: str) -> float:
     return _pulse(t, 0.85 + seed * 0.11, 0.14)
 
 
-def _pose_motion(pose: str, t: float) -> tuple[float, float, float, float, float, float, float]:
-    """Return (head_tilt, head_dx, head_dy, body_tilt, body_dx, body_sx, body_sy)."""
+def _pose_motion(pose: str, t: float) -> tuple[float, float, float, float, float]:
+    """Whole-body (tilt, dx, dy, sx, sy); pivot is at the feet."""
     breath = math.sin(t * 1.75)
     base = (
-        1.4 * math.sin(t * 1.45) + 0.5 * math.sin(t * 2.6),
-        1.1 * math.sin(t * 1.05 + 0.4),
+        1.1 * math.sin(t * 1.35) + 0.35 * math.sin(t * 2.5),
+        0.8 * math.sin(t * 1.05 + 0.4),
         -0.7 * breath,
-        0.7 * math.sin(t * 1.1),
-        0.5 * math.sin(t * 0.9),
-        1.0 - 0.008 * breath,
-        1.0 + 0.012 * breath,
+        1.0 - 0.010 * breath,
+        1.0 + 0.014 * breath,
     )
     if pose == "wave":
-        s, sw = math.sin(t * 5.7), math.sin(t * 2.85)
-        return 3.7 * s, 2.2 * sw, -2.6 * abs(sw), 1.7 * s, 1.3 * sw, 1.0 - 0.01 * abs(sw), 1.0 + 0.018 * abs(sw)
+        s, sw = math.sin(t * 5.4), math.sin(t * 2.7)
+        return 3.8 * s, 2.2 * sw, -2.0 * abs(sw), 1.0 - 0.012 * abs(sw), 1.0 + 0.022 * abs(sw)
     if pose in {"happy", "jump"}:
         hop = abs(math.sin(t * math.pi))
-        return 2.2 * math.sin(t * math.pi), 0.0, -3.2 * hop, 1.1 * math.sin(t * math.pi), 0.0, 1.0 - 0.015 * hop, 1.0 + 0.035 * hop
+        return 2.0 * math.sin(t * math.pi), 0.0, -4.2 * hop, 1.0 - 0.025 * hop, 1.0 + 0.05 * hop
     if pose == "dance":
-        s = math.sin(t * 7.85)
-        return 4.6 * s, 3.0 * s, -2.6 * abs(s), 2.4 * s, 1.8 * s, 1.0 - 0.012 * abs(s), 1.0 + 0.03 * abs(s)
+        s = math.sin(t * 7.2)
+        return 5.4 * s, 3.2 * s, -2.8 * abs(s), 1.0 - 0.015 * abs(s), 1.0 + 0.035 * abs(s)
     if pose == "wiggle":
-        s = math.sin(t * 17.95)
-        return 3.2 * s, 2.2 * s, -1.8 * abs(s), 1.5 * s, 1.1 * s, 1.0, 1.0 + 0.02 * abs(s)
+        s = math.sin(t * 16.5)
+        return 3.8 * s, 2.6 * s, -1.8 * abs(s), 1.0 - 0.010 * abs(s), 1.0 + 0.02 * abs(s)
     if pose in {"kick", "ball"}:
-        freq = 6.98 if pose == "kick" else 5.71
-        s = math.sin(t * freq)
-        return 2.4 * s, 1.4 * s, -2.2 * abs(s), 1.1 * s, 0.8 * s, 1.0, 1.0 + 0.02 * abs(s)
+        s = math.sin(t * (6.8 if pose == "kick" else 5.7))
+        return 3.0 * s, 2.0 * s, -3.0 * abs(s), 1.0 - 0.012 * abs(s), 1.0 + 0.026 * abs(s)
     if pose == "think":
-        return -3.4 + 1.6 * math.sin(t * 3.49), -1.4 + 1.1 * math.sin(t * 1.7), 0.8 * math.sin(t * 2.2), -0.8 + 0.5 * math.sin(t * 3.0), -0.5, 1.0, 1.0 + 0.008 * breath
+        return -2.8 + 1.4 * math.sin(t * 3.2), -1.5 + 0.9 * math.sin(t * 1.7), 0.6 * math.sin(t * 2.2), 1.0 - 0.008 * breath, 1.0 + 0.010 * breath
     if pose == "listen":
-        return 2.2 + 1.5 * math.sin(t * 2.1), 1.2 * math.sin(t * 1.4), 1.4 * math.sin(t * 4.19) - 0.6, 0.6 + 0.5 * math.sin(t * 2.1), 0.8, 1.0, 1.0 + 0.01 * breath
+        return 2.2 + 1.2 * math.sin(t * 2.1), 1.0 * math.sin(t * 1.4), 1.6 * math.sin(t * 4.2) - 0.8, 1.0, 1.0 + 0.012 * math.sin(t * 4.2)
     if pose == "read":
-        return 2.4 + 0.6 * math.sin(t * 1.6), 1.0, 2.0 + 0.8 * math.sin(t * 2.24), 0.5, 0.4, 1.0, 1.0
+        return 1.8 + 0.6 * math.sin(t * 1.6), 0.8, 1.0 + 0.8 * math.sin(t * 2.24), 1.0, 0.985 + 0.006 * math.sin(t * 2.24)
     if pose in {"sleep", "sleep_alt"}:
-        s = math.sin(t * 1.3)
-        return 2.6 + 0.8 * s, 0.0, 1.0 + 1.2 * s, 0.5 * s, 0.0, 1.0 - 0.012 * s, 1.0 + 0.02 * s
+        s = math.sin(t * 1.25)
+        return 2.6 + 0.7 * s, 0.0, 1.4 * s, 1.0 - 0.018 * s, 1.0 + 0.028 * s
     if pose == "yawn":
-        s = math.sin(t * 2.62)
-        return -2.6 + 1.6 * s, 0.0, -1.6 * s, -0.8 * s, 0.0, 1.0, 1.0 + 0.025 * max(0.0, s)
+        s = math.sin(t * 2.5)
+        return -2.4 + 1.2 * s, 0.0, -1.8 * s, 1.0, 1.0 + 0.04 * max(0.0, s)
     if pose == "stretch":
-        s = math.sin(t * 2.62)
+        s = math.sin(t * 2.5)
         lift = max(0.0, s)
-        return -2.2 + 1.4 * s, 0.0, -2.4 * s, -0.8 * s, 0.0, 1.0 - 0.02 * lift, 1.0 + 0.05 * lift
+        return -2.2 + 1.0 * s, 0.0, -1.5 * lift, 1.0 - 0.03 * lift, 1.0 + 0.07 * lift
     if pose in {"eat", "eat_alt", "icecream"}:
-        s = math.sin(t * (7.8 if pose == "icecream" else 8.8))
-        return 1.6 * s, 0.0, 1.2 + 1.1 * s, 0.7 * s, 0.0, 1.0 - 0.01 * abs(s), 1.0 + 0.022 * abs(s)
+        s = math.sin(t * (8.0 if pose == "icecream" else 8.8))
+        return 1.6 * s, 0.0, -1.4 * abs(s), 1.0 - 0.012 * abs(s), 1.0 + 0.028 * abs(s)
     if pose == "shy":
-        s = math.sin(t * 3.6)
-        return 3.6 + 1.4 * s, 2.2 + 0.8 * s, 0.8 * math.sin(t * 2.8), 1.2 * s, 1.0 + 0.5 * s, 1.0, 1.0 + 0.008 * breath
+        s = math.sin(t * 3.4)
+        return 3.0 + 1.2 * s, 2.0 + 0.7 * s, 0.0, 1.0 - 0.010 * breath, 1.0 + 0.014 * breath
     if pose == "pout":
-        s = math.sin(t * 8.6)
-        return 3.2 * s, 2.4 * s, -0.8 * abs(s), 1.2 * s, 1.2 * s, 1.0, 1.0 + 0.012 * abs(s)
+        s = math.sin(t * 8.8)
+        return 3.4 * s, 2.4 * s, -0.8 * abs(s), 1.0, 1.0 + 0.015 * abs(s)
     if pose == "surprised":
         s = math.sin(t * 14.0)
-        return 1.6 * s, 0.0, -2.8 - 0.8 * abs(s), 0.6 * s, 0.0, 1.0, 1.02 + 0.015 * abs(s)
+        return 1.2 * s, 0.0, -3.0 - 1.0 * abs(s), 0.97 - 0.01 * abs(s), 1.04 + 0.02 * abs(s)
     return base
 
 
@@ -343,31 +303,22 @@ def resolve_rig_visual(frame: PoseFrame) -> RigVisual:
         pose = "idle"
     expression = _EXPR_BY_POSE[pose]
     t = float(frame.phase)
-    ht, hx, hy, bt, bx, bsx, bsy = _pose_motion(pose, t)
+    tilt, dx, dy, sx, sy = _pose_motion(pose, t)
     lx, ly = _clamp(frame.look_x), _clamp(frame.look_y)
     wind = _clamp(frame.wind)
     yaw = _clamp(frame.yaw / 34.0)
     pitch = _clamp(frame.pitch / 20.0)
-    breath = math.sin(t * 1.75)
-    head_tilt = _clamp(ht + lx * 3.6 + wind * -4.0 + yaw * 1.6, -10.0, 10.0)
-    head_dx = _clamp(hx + lx * 2.6 + wind * -2.6 + yaw * 3.2, -7.0, 7.0)
-    head_dy = _clamp(hy + ly * 1.6 + pitch * 1.8, -6.0, 6.0)
-    body_tilt = _clamp(bt + lx * 1.4 + wind * 1.8 + yaw * 0.8, -4.0, 4.0)
-    body_dx = _clamp(bx + lx * 1.3 + wind * -1.0 + yaw * 2.0, -3.0, 3.0)
     return RigVisual(
         expression=expression,
         blink=_clamp(_blink_for(pose, t, expression), 0.0, 1.0),
         blink_expression="sleep",
         gaze_x=lx,
         gaze_y=ly,
-        head_tilt=head_tilt,
-        head_dx=head_dx,
-        head_dy=head_dy,
-        head_scale=_clamp(1.0 + 0.006 * breath + 0.012 * max(0.0, bsy - 1.0), 0.98, 1.05),
-        body_tilt=body_tilt,
-        body_dx=body_dx,
-        body_scale_x=_clamp(bsx, 0.94, 1.05),
-        body_scale_y=_clamp(bsy, 0.95, 1.08),
+        tilt=_clamp(tilt + lx * 3.2 + wind * -2.6 + yaw * 1.1, -7.5, 7.5),
+        dx=_clamp(dx + lx * 2.4 + wind * -1.8 + yaw * 2.2, -5.0, 5.0),
+        dy=_clamp(dy + ly * 1.5 + pitch * 1.2, -7.0, 7.0),
+        scale_x=_clamp(sx, 0.94, 1.06),
+        scale_y=_clamp(sy, 0.93, 1.09),
         fx=_FX_BY_POSE.get(pose, ""),
     )
 
@@ -396,7 +347,7 @@ def _heart_path(cx: float, cy: float, r: float) -> QPainterPath:
 
 def _draw_sparkles(p: QPainter, t: float) -> None:
     specs = ((405.0, 92.0, 15.0, 0.0), (116.0, 108.0, 11.0, 1.7), (412.0, 188.0, 9.0, 3.1))
-    for i, (x, y, r, phase) in enumerate(specs):
+    for x, y, r, phase in specs:
         pulse = 0.55 + 0.45 * math.sin(t * 5.2 + phase)
         p.setOpacity(0.35 + 0.55 * pulse)
         p.setPen(Qt.NoPen)
@@ -428,8 +379,7 @@ def _draw_zzz(p: QPainter, t: float) -> None:
         alpha = max(0.0, math.sin(prog * math.pi))
         size = 8.5 + i * 3.0
         p.setOpacity(0.35 + 0.55 * alpha)
-        pen = QPen(QColor(94, 142, 190, 235), 3.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
-        p.setPen(pen)
+        p.setPen(QPen(QColor(94, 142, 190, 235), 3.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         p.setBrush(Qt.NoBrush)
         path = QPainterPath()
         path.moveTo(x - size, y - size)
@@ -497,7 +447,7 @@ def _draw_tear(p: QPainter, t: float) -> None:
 
 
 def _draw_note(p: QPainter, t: float) -> None:
-    for i, (x0, phase) in enumerate(((386.0, 0.0), (406.0, 1.9))):
+    for x0, phase in ((386.0, 0.0), (406.0, 1.9)):
         bob = 5.0 * math.sin(t * 6.0 + phase)
         p.setOpacity(0.86)
         p.setPen(QPen(QColor(56, 142, 132, 245), 3.4, Qt.SolidLine, Qt.RoundCap))
@@ -539,33 +489,13 @@ def _draw_fx(p: QPainter, visual: RigVisual, t: float) -> None:
 # ------------------------------------------------------------------- drawing
 
 
-def _apply_body_transform(p: QPainter, assets: RigAssets, visual: RigVisual) -> None:
+def _apply_character_pose(p: QPainter, assets: RigAssets, visual: RigVisual) -> None:
     px, py = assets.body_pivot
-    p.translate(visual.body_dx, 0.0)
+    p.translate(visual.dx, visual.dy)
     p.translate(px, py)
-    p.scale(visual.body_scale_x, visual.body_scale_y)
-    p.rotate(visual.body_tilt)
+    p.scale(visual.scale_x, visual.scale_y)
+    p.rotate(visual.tilt)
     p.translate(-px, -py)
-
-
-def _apply_head_transform(p: QPainter, assets: RigAssets, visual: RigVisual) -> None:
-    px, py = assets.head_pivot
-    p.translate(visual.head_dx, visual.head_dy)
-    p.translate(px, py)
-    p.scale(visual.head_scale, visual.head_scale)
-    p.rotate(visual.head_tilt)
-    p.translate(-px, -py)
-
-
-def _draw_layer(p: QPainter, assets: RigAssets, key: str, visual: RigVisual, frame: PoseFrame, glow: float, sheen_phase: float) -> None:
-    pix = assets.layer_pixmap(key)
-    p.drawPixmap(0, 0, pix)
-    if glow > 0.02:
-        sweep = math.sin(float(frame.phase) * 1.6 + sheen_phase)
-        p.setOpacity(min(0.52, 0.10 + 0.30 * glow + 0.05 * sweep))
-        shift = _clamp(frame.yaw / 45.0) * CANVAS * 0.07 + sweep * CANVAS * 0.03
-        p.drawPixmap(QRectF(shift, 0.0, CANVAS, CANVAS), assets.sheen(key), QRectF(0, 0, CANVAS, CANVAS))
-        p.setOpacity(1.0)
 
 
 def _paint_rig_canvas(p: QPainter, w: float, h: float, frame: PoseFrame, assets: RigAssets) -> None:
@@ -573,33 +503,12 @@ def _paint_rig_canvas(p: QPainter, w: float, h: float, frame: PoseFrame, assets:
     p.save()
     p.translate(-w * 0.5, -h * 0.5)
     p.scale(w / CANVAS, h / CANVAS)
-    glow = _clamp(frame.glow, 0.0, 1.0)
-    head_key = f"head:{visual.expression}"
-    if glow > 0.02:
-        rim_dx = -2.0 - _clamp(frame.yaw / 34.0) * 2.2
-        rim_dy = -2.0 + _clamp(frame.pitch / 20.0) * 1.6
-        p.save()
-        p.setOpacity(min(0.78, 0.22 + 0.46 * glow))
-        p.translate(rim_dx, rim_dy)
-        p.save()
-        _apply_body_transform(p, assets, visual)
-        p.drawPixmap(0, 0, assets.rim("body"))
-        p.restore()
-        p.save()
-        _apply_head_transform(p, assets, visual)
-        p.drawPixmap(0, 0, assets.rim(head_key))
-        p.restore()
-        p.restore()
     p.save()
-    _apply_body_transform(p, assets, visual)
-    _draw_layer(p, assets, "body", visual, frame, glow, frame.dx * 18.0)
-    p.restore()
-    p.save()
-    _apply_head_transform(p, assets, visual)
-    _draw_layer(p, assets, head_key, visual, frame, glow, -0.4)
+    _apply_character_pose(p, assets, visual)
+    p.drawPixmap(0, 0, assets.full_pixmap(visual.expression))
     if visual.blink > 0.02:
         p.setOpacity(visual.blink)
-        p.drawPixmap(0, 0, assets.layer_pixmap("head:" + visual.blink_expression))
+        p.drawPixmap(0, 0, assets.full_pixmap(visual.blink_expression))
         p.setOpacity(1.0)
     p.restore()
     _draw_fx(p, visual, float(frame.phase))
@@ -633,7 +542,7 @@ def render_rig_preview(
     """Render a clean full-canvas rig frame for avatars, tests and previews."""
     image = QImage(size, size, QImage.Format_ARGB32_Premultiplied)
     image.fill(Qt.transparent if background is None else background)
-    frame = PoseFrame(pose=pose, phase=phase, glow=0.35, look_x=look_x, look_y=look_y)
+    frame = PoseFrame(pose=pose, phase=phase, look_x=look_x, look_y=look_y)
     painter = QPainter(image)
     painter.setRenderHint(QPainter.Antialiasing, True)
     painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
