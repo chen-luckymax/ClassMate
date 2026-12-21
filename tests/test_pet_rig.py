@@ -135,17 +135,58 @@ def test_rig_face_changes_with_blink_gaze_and_expression():
     tilted = resolve_rig_visual(PoseFrame(pose="idle", phase=0.7))
     assert abs(tilted.head_tilt) > 0.05 and abs(tilted.ribbon_left) > 0.05
 
-    # Limb articulation and full-body trial pose sprites.
-    wave = resolve_rig_visual(PoseFrame(pose="wave"), assets.poses)
-    assert wave.pose_sprite == "wink" and wave.fx == "sparkle"
+    # Whole-body trial pose sprites and same-character wave/dance flipbooks.
+    assert set(assets.poses) >= {
+        "surprised", "wink", "yawn", "wave", "dance", "kick", "read", "stretch",
+        "cheer", "eat", "ball", "icecream", "think", "listen", "shy",
+        "wave_0", "wave_1", "wave_2", "wave_3", "dance_0", "dance_1", "dance_2", "dance_3",
+    }
+    wave = resolve_rig_visual(PoseFrame(pose="wave", phase=0.0), assets.poses)
+    assert wave.pose_sprite == "wave_0" and wave.fx == "sparkle"
+    assert resolve_rig_visual(PoseFrame(pose="wave", phase=0.2), assets.poses).pose_sprite == "wave_1"
+    assert resolve_rig_visual(PoseFrame(pose="wave", phase=0.4), assets.poses).pose_sprite == "wave_2"
+    assert resolve_rig_visual(PoseFrame(pose="wave", phase=0.6), assets.poses).pose_sprite == "wave_3"
+    assert resolve_rig_visual(PoseFrame(pose="wave")).pose_sprite == "wave"
     assert resolve_rig_visual(PoseFrame(pose="surprised"), assets.poses).pose_sprite == "surprised"
     assert resolve_rig_visual(PoseFrame(pose="yawn"), assets.poses).pose_sprite == "yawn"
-    dance = resolve_rig_visual(PoseFrame(pose="dance", phase=0.3))
-    assert abs(dance.arm_left - dance.arm_right) > 12.0
-    kick = resolve_rig_visual(PoseFrame(pose="kick", phase=0.225))
-    assert kick.leg_right > 10.0 and kick.skirt < -1.0
-    stretch = resolve_rig_visual(PoseFrame(pose="stretch", phase=1.2))
-    assert stretch.arm_left > 40.0 and stretch.arm_right > 40.0 and stretch.scale_y > 1.02
+    assert resolve_rig_visual(PoseFrame(pose="happy"), assets.poses).pose_sprite == "cheer"
+    assert resolve_rig_visual(PoseFrame(pose="kick"), assets.poses).pose_sprite == "kick"
+    assert resolve_rig_visual(PoseFrame(pose="read"), assets.poses).pose_sprite == "read"
+    assert resolve_rig_visual(PoseFrame(pose="stretch"), assets.poses).pose_sprite == "stretch"
+    assert resolve_rig_visual(PoseFrame(pose="eat"), assets.poses).pose_sprite == "eat"
+    # Cut sleeves never rotate far enough to expose a seam again.
+    dance = resolve_rig_visual(PoseFrame(pose="dance", phase=0.3), assets.poses)
+    assert abs(dance.arm_left - dance.arm_right) < 3.0
+    assert max(abs(dance.arm_left), abs(dance.arm_right), abs(dance.leg_left), abs(dance.leg_right)) <= 3.0
+    kick = resolve_rig_visual(PoseFrame(pose="kick", phase=0.225), assets.poses)
+    assert max(abs(kick.arm_left), abs(kick.leg_right), abs(kick.skirt)) <= 3.0
+    stretch = resolve_rig_visual(PoseFrame(pose="stretch", phase=1.2), assets.poses)
+    assert stretch.pose_sprite == "stretch" and stretch.scale_y > 1.02 and stretch.dy > -3.0
+    # Grounded hop: only happy/jump leave the floor, with a crouch/land squash.
+    grounded = resolve_rig_visual(PoseFrame(pose="happy", phase=0.0), assets.poses)
+    airborne = resolve_rig_visual(PoseFrame(pose="happy", phase=0.48), assets.poses)
+    landing = resolve_rig_visual(PoseFrame(pose="happy", phase=0.85), assets.poses)
+    assert grounded.dy == pytest.approx(0.0) and grounded.scale_y == pytest.approx(1.0, abs=0.01)
+    assert airborne.dy < -10.0
+    assert landing.dy == pytest.approx(0.0) and landing.scale_y < 0.97
+    # Legacy 2.5D dx/dy/scale/yaw/pitch must not move the rig a second time.
+    from dataclasses import replace
+
+    bank = SpriteBank(_rig_root(), image_files={}, rig=assets)
+    calm = QImage(192, 192, QImage.Format_ARGB32_Premultiplied)
+    legacy = QImage(192, 192, QImage.Format_ARGB32_Premultiplied)
+    for img, extra in (
+        (calm, {}),
+        (legacy, {"dx": 0.12, "dy": -0.2, "scale_x": 0.82, "scale_y": 1.12, "yaw": 24.0, "pitch": -14.0}),
+    ):
+        img.fill(bg)
+        painter = QPainter(img)
+        draw_character(painter, 192.0, 192.0, replace(PoseFrame(pose="idle", phase=0.4), **extra), bank)
+        painter.end()
+    assert _pixel_diff(calm, legacy) == 0
+    hit_wave_a = render_rig_preview(assets, size=192, pose="wave", phase=0.05, background=bg)
+    hit_wave_b = render_rig_preview(assets, size=192, pose="wave", phase=0.45, background=bg)
+    assert _pixel_diff(hit_wave_a, hit_wave_b) > 120
     hit_dance_a = render_rig_preview(assets, size=192, pose="dance", phase=0.12, background=bg)
     hit_dance_b = render_rig_preview(assets, size=192, pose="dance", phase=0.36, background=bg)
     assert _pixel_diff(hit_dance_a, hit_dance_b) > 120

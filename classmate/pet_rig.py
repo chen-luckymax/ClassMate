@@ -273,7 +273,7 @@ class RigAssets:
 
 _EXPR_BY_POSE: dict[str, str] = {
     "idle": "neutral",
-    "wave": "wink",
+    "wave": "happy",
     "happy": "happy",
     "jump": "happy",
     "spin": "happy",
@@ -323,11 +323,31 @@ _FX_BY_POSE: dict[str, str] = {
     "yawn": "tear",
     "stretch": "sparkle",
 }
-# Actions that use a complete alternate pose sprite from the trial sheet.
+# Actions that use a complete alternate pose sprite from the trial sheets.
 _SPRITE_BY_POSE: dict[str, str] = {
     "surprised": "surprised",
     "yawn": "yawn",
-    "wave": "wink",
+    "wave": "wave",
+    "happy": "cheer",
+    "jump": "cheer",
+    "spin": "dance",
+    "dance": "dance",
+    "wiggle": "dance",
+    "kick": "kick",
+    "ball": "ball",
+    "stretch": "stretch",
+    "eat": "eat",
+    "icecream": "icecream",
+    "read": "read",
+    "think": "think",
+    "listen": "listen",
+    "shy": "shy",
+}
+# Actions drawn as a 4-frame same-character flipbook: pose -> (sequence, seconds per frame).
+_FRAME_SEQUENCE: dict[str, tuple[str, float]] = {
+    "wave": ("wave", 0.16),
+    "dance": ("dance", 0.30),
+    "wiggle": ("dance", 0.175),
 }
 
 
@@ -372,65 +392,90 @@ def _blink_for(pose: str, t: float, expression: str) -> float:
     return _pulse(t, 0.85 + seed * 0.11, 0.14)
 
 
-def _pose_motion(pose: str, t: float) -> tuple[float, float, float, float, float]:
-    """Whole-body (tilt, dx, dy, sx, sy); pivot is at the feet."""
-    breath = math.sin(t * 1.75)
+def _grounded_hop(p: float) -> tuple[float, float]:
+    """Return (lift 0..1, squash) for a weighty crouch-hop-land cycle."""
+    p = p % 1.0
+    if p < 0.16:
+        return 0.0, 0.040 * math.sin(0.5 * math.pi * p / 0.16)
+    if p < 0.80:
+        u = (p - 0.16) / 0.64
+        lift = math.sin(math.pi * u)
+        return lift, 0.040 * (1.0 - u) ** 3 - 0.020 * lift
+    u = (p - 0.80) / 0.20
+    return 0.0, 0.050 * math.sin(math.pi * min(1.0, u / 0.60)) * (1.0 - 0.4 * u)
+
+
+def _pose_motion(pose: str, t: float, action: str = "") -> tuple[float, float, float, float, float]:
+    """Grounded whole-body (tilt, dx, dy, sx, sy) in 512-canvas units.
+
+    Feet stay planted: vertical motion is reserved for real hops with a
+    crouch/landing squash, and all idle/action sway is intentionally small.
+    """
+    breath = math.sin(t * 1.6)
     base = (
-        0.55 * math.sin(t * 1.35) + 0.18 * math.sin(t * 2.5),
-        0.45 * math.sin(t * 1.05 + 0.4),
-        -0.55 * breath,
-        1.0 - 0.007 * breath,
-        1.0 + 0.011 * breath,
+        0.18 * math.sin(t * 1.1),
+        0.10 * math.sin(t * 0.9 + 0.4),
+        0.0,
+        1.0 - 0.002 * breath,
+        1.0 + 0.004 * breath,
     )
     if pose == "wave":
-        # Full-body wink/point sprite: two cheery bounces with a tilted sway.
-        b = abs(math.sin(t * 5.1))
-        return 2.4 * math.sin(t * 5.1 + 0.4), 2.0 * math.sin(t * 5.1), -2.8 * b, 1.0 - 0.014 * b, 1.0 + 0.028 * b
-    if pose == "happy":
-        hop = abs(math.sin(t * math.pi))
-        return 1.2 * math.sin(t * math.pi), 0.0, -5.2 * hop, 1.0 - 0.026 * hop, 1.0 + 0.046 * hop
-    if pose == "jump":
-        hop = abs(math.sin(t * math.pi / 0.9))
-        return 1.0 * math.sin(t * math.pi), 0.0, -6.4 * hop, 1.0 - 0.03 * hop, 1.0 + 0.06 * hop
+        s = math.sin(t * 5.2)
+        return 0.70 * s, 0.45 * s, 0.0, 1.0, 1.0 + 0.003 * abs(s)
+    if pose in {"happy", "jump"}:
+        if action == "bounce":
+            p = min(1.0, max(0.0, t / 0.55))
+            lift = math.sin(math.pi * p)
+            return 0.4 * math.sin(math.tau * p), 0.0, -10.0 * lift, 1.0 + 0.02 * lift, 1.0 + 0.015 * lift
+        lift, squash = _grounded_hop(t)
+        return 0.45 * math.sin(math.tau * (t % 1.0)), 0.0, -16.0 * lift, 1.0 + 0.65 * squash, 1.0 - squash
     if pose == "spin":
         turn = abs(math.cos(t * math.pi * 2.0 / 0.75))
-        return 0.8 * math.sin(t * 8.4), 0.0, -3.0 * turn, 0.74 + 0.26 * turn, 1.0 + 0.035 * (1.0 - turn)
+        return 0.45 * math.sin(t * 8.4), 0.0, 0.0, 0.84 + 0.16 * turn, 1.0 + 0.012 * (1.0 - turn)
     if pose == "dance":
-        s = math.sin(t * 5.24)
-        return 1.8 * s, 2.6 * s, -2.8 * abs(s), 1.0 - 0.013 * abs(s), 1.0 + 0.028 * abs(s)
+        s = math.sin(t * math.tau / 1.2)
+        dip = abs(s)
+        return 1.45 * s, 0.90 * s, 0.0, 1.0 + 0.006 * dip, 1.0 - 0.010 * dip
     if pose == "wiggle":
-        s = math.sin(t * 12.0)
-        return 1.4 * s, 2.8 * s, -1.6 * abs(s), 1.0 - 0.010 * abs(s), 1.0 + 0.020 * abs(s)
+        s = math.sin(t * math.tau / 0.36)
+        dip = abs(s)
+        return 1.65 * s, 0.80 * s, 0.0, 1.0 + 0.004 * dip, 1.0 - 0.007 * dip
     if pose == "kick":
         k = max(0.0, math.sin(t * 6.98))
-        return -3.2 * k, -1.6 * k, -2.4 * k, 1.0 - 0.010 * k, 1.0 + 0.022 * k
+        return -1.4 * k, -0.7 * k, 0.0, 1.0 + 0.004 * k, 1.0 - 0.008 * k
     if pose == "ball":
-        u = abs(math.sin(t * 8.57))
-        return 0.8 * math.sin(t * 8.57), 0.0, -3.4 * u, 1.0 - 0.014 * u, 1.0 + 0.030 * u
-    if pose == "stretch":
-        rise = max(0.0, math.sin(t * math.pi / 2.4 * 0.5 + 0.2))
-        return -1.4 * rise, 0.0, -2.6 * rise, 1.0 - 0.022 * rise, 1.0 + 0.07 * rise
+        s = math.sin(t * math.tau / 1.1)
+        return 0.75 * s, 0.40 * s, 0.0, 1.0, 1.0 - 0.006 * abs(s)
+    if pose in {"stretch", "yawn"}:
+        u = min(1.0, max(0.0, t / 2.4))
+        rise = math.sin(math.pi * u)
+        lift = 1.2 if pose == "stretch" else 0.7
+        sy = 0.030 if pose == "stretch" else 0.020
+        return 0.35 * rise, 0.0, -lift * rise, 1.0 - sy * 0.4 * rise, 1.0 + sy * rise
     if pose == "think":
-        return -1.2 + 0.6 * math.sin(t * 3.2), -0.8 + 0.5 * math.sin(t * 1.7), 0.4 * math.sin(t * 2.2), 1.0 - 0.006 * breath, 1.0 + 0.009 * breath
+        return -0.50 + 0.20 * math.sin(t * 2.0), 0.0, 0.0, 1.0 - 0.002 * breath, 1.0 + 0.004 * breath
     if pose == "listen":
-        return 1.0 + 0.6 * math.sin(t * 2.1), 0.6 * math.sin(t * 1.4), 0.8 * math.sin(t * 2.4), 1.0, 1.0 + 0.010 * math.sin(t * 2.4)
+        return 0.65 + 0.20 * math.sin(t * 2.1), 0.25, 0.0, 1.0, 1.0 + 0.004 * math.sin(t * 2.4)
     if pose == "read":
-        return 0.9 + 0.4 * math.sin(t * 1.6), 0.4, 0.8 + 0.5 * math.sin(t * 2.24), 1.0, 0.99 + 0.006 * math.sin(t * 2.24)
-    if pose in {"sleep", "sleep_alt"}:
-        s = math.sin(t * 1.25)
-        return 1.0 + 0.4 * s, 0.0, 1.2 * s, 1.0 - 0.012 * s, 1.0 + 0.020 * s
-    if pose in {"yawn", "surprised"}:
-        s = math.sin(t * (3.1 if pose == "yawn" else 14.0))
-        return 0.8 * s, 0.0, -1.2 * abs(s), 1.0 - 0.01 * abs(s), 1.0 + 0.022 * abs(s)
-    if pose in {"eat", "eat_alt", "icecream"}:
-        s = math.sin(t * (8.0 if pose == "icecream" else 8.8))
-        return 0.8 * s, 0.0, -1.6 * abs(s), 1.0 - 0.010 * abs(s), 1.0 + 0.022 * abs(s)
+        return 0.30 * math.sin(t * 1.4), 0.0, 0.0, 1.0 - 0.002 * breath, 1.0 + 0.004 * breath
     if pose == "shy":
-        s = math.sin(t * 3.4)
-        return 1.2 + 0.5 * s, 0.8 + 0.3 * s, 0.0, 1.0 - 0.008 * breath, 1.0 + 0.012 * breath
+        s = math.sin(t * 2.2)
+        dip = abs(s)
+        return 0.65 * s, 0.25 * s, 0.0, 1.0 + 0.003 * dip, 1.0 - 0.005 * dip
+    if pose in {"eat", "icecream"}:
+        s = math.sin(t * math.tau / (1.2 if pose == "icecream" else 1.05))
+        dip = abs(s)
+        return 0.35 * s, 0.0, -0.35 * dip, 1.0 + 0.004 * dip, 1.0 - 0.006 * dip
+    if pose in {"sleep", "sleep_alt"}:
+        s = math.sin(t * 1.8)
+        return 0.45 + 0.20 * s, 0.0, 0.0, 1.0 - 0.003 * s, 1.0 + 0.005 * s
+    if pose == "surprised":
+        s = math.sin(t * 10.0)
+        return 0.25 * s, 0.0, 0.0, 1.0, 1.0 + 0.005 * abs(s)
     if pose == "pout":
-        s = math.sin(t * 8.8)
-        return 1.4 * s, 1.2 * s, -1.0 * abs(s), 1.0, 1.0 + 0.014 * abs(s)
+        s = math.sin(t * math.tau / 0.55)
+        dip = abs(s)
+        return 0.75 * s, 0.25 * s, 0.0, 1.0 + 0.005 * dip, 1.0 - 0.008 * dip
     return base
 
 
@@ -447,120 +492,15 @@ def _gaze_key(lx: float, ly: float) -> str:
 
 
 def _limb_motion(pose: str, t: float) -> tuple[float, float, float, float, float]:
-    """Return (arm_left, arm_right, skirt, leg_left, leg_right) in degrees."""
-    breath = math.sin(t * 1.75)
-    arm_l = 1.4 + 1.0 * math.sin(t * 1.55 + 0.3)
-    arm_r = 1.4 + 1.0 * math.sin(t * 1.55 + 1.2)
-    skirt = 0.7 * math.sin(t * 1.45 + 0.4)
-    leg_l = 0.0
-    leg_r = 0.0
-    if pose == "wave":
-        s = math.sin(t * 10.2)
-        arm_r = 74.0 + 14.0 * s
-        arm_l = 6.0 + 2.0 * math.sin(t * 10.2 + 0.8)
-        skirt = 3.2 * s
-        leg_l = 1.5 + 1.0 * abs(s)
-        leg_r = 1.5 + 1.0 * abs(s)
-    elif pose in {"happy", "jump"}:
-        hop = abs(math.sin(t * math.pi)) if pose == "happy" else abs(math.sin(t * math.pi / 0.9))
-        arm_l = 30.0 * hop + 6.0
-        arm_r = 30.0 * hop + 6.0
-        skirt = 2.6 * math.sin(t * math.pi * 2.0)
-        leg_l = 9.0 * hop
-        leg_r = 9.0 * hop
-    elif pose == "spin":
-        turn = abs(math.cos(t * math.pi * 2.0 / 0.75))
-        arm_l = 22.0 + 8.0 * turn
-        arm_r = 22.0 + 8.0 * turn
-        skirt = 5.0 * math.sin(t * math.pi * 4.0)
-        leg_l = 3.0 * turn
-        leg_r = 3.0 * turn
-    elif pose == "dance":
-        s = math.sin(t * 5.24)
-        arm_l = 27.0 + 24.0 * s
-        arm_r = 27.0 - 24.0 * s
-        skirt = 6.0 * s
-        leg_l = 7.0 * max(0.0, s)
-        leg_r = 7.0 * max(0.0, -s)
-    elif pose == "wiggle":
-        s = math.sin(t * 12.0)
-        arm_l = 13.0 + 5.0 * s
-        arm_r = 13.0 - 5.0 * s
-        skirt = 8.0 * s
-        leg_l = 3.5 * max(0.0, s)
-        leg_r = 3.5 * max(0.0, -s)
-    elif pose == "kick":
-        k = max(0.0, math.sin(t * 6.98))
-        arm_l = 18.0 + 10.0 * k
-        arm_r = 18.0 + 10.0 * k
-        skirt = -6.0 * k
-        leg_r = 23.0 * k
-        leg_l = 1.5 * k
-    elif pose == "ball":
-        u = math.sin(t * 8.57)
-        arm_l = 46.0 + 16.0 * u
-        arm_r = 46.0 + 16.0 * u
-        skirt = 2.0 * math.sin(t * 8.57 + 0.6)
-        leg_l = 4.0 * abs(u)
-        leg_r = 4.0 * abs(u)
-    elif pose == "stretch":
-        rise = max(0.0, math.sin(t * math.pi / 2.4 * 0.5 + 0.2))
-        arm_l = 104.0 * rise
-        arm_r = 104.0 * rise
-        skirt = 1.5 * math.sin(t * 1.2)
-        leg_l = 1.5 * rise
-        leg_r = 1.5 * rise
-    elif pose == "think":
-        arm_r = 24.0 + 2.0 * math.sin(t * 2.0)
-        arm_l = 5.0 + 1.5 * breath
-        skirt = 1.2 * math.sin(t * 1.4)
-    elif pose == "listen":
-        arm_l = 31.0 + 4.0 * math.sin(t * 2.5)
-        arm_r = 5.0 + 1.5 * breath
-        skirt = 1.4 * math.sin(t * 1.7 + 0.4)
-        leg_l = 1.0
-        leg_r = 1.0
-    elif pose == "read":
-        arm_l = 16.0 + 2.0 * math.sin(t * 2.24)
-        arm_r = 16.0 + 2.0 * math.sin(t * 2.24 + 0.4)
-        skirt = 1.0 * math.sin(t * 1.4)
-    elif pose in {"sleep", "sleep_alt"}:
-        arm_l = 1.0 + 0.8 * breath
-        arm_r = 1.0 + 0.8 * breath
-        skirt = 1.0 * math.sin(t * 1.25)
-        leg_l = 1.0 * max(0.0, breath)
-        leg_r = 1.0 * max(0.0, breath)
-    elif pose == "yawn":
-        arm_l = 3.0 + 1.0 * breath
-        arm_r = 3.0 + 1.0 * breath
-        skirt = 1.2 * math.sin(t * 1.25)
-    elif pose in {"eat", "eat_alt", "icecream"}:
-        s = math.sin(t * (8.0 if pose == "icecream" else 8.8))
-        arm_r = 24.0 + 8.0 * s
-        arm_l = 14.0 + 4.0 * s
-        skirt = 2.4 * s
-        leg_l = 2.0 * abs(s)
-        leg_r = 2.0 * abs(s)
-    elif pose == "shy":
-        s = math.sin(t * 3.4)
-        arm_l = 2.0 + 1.5 * s
-        arm_r = 2.0 + 1.5 * s
-        skirt = 2.6 * s
-        leg_l = 1.5 * max(0.0, s)
-        leg_r = 1.5 * max(0.0, s)
-    elif pose == "pout":
-        s = math.sin(t * 8.8)
-        arm_l = 15.0 + 6.0 * abs(s)
-        arm_r = 15.0 + 6.0 * abs(s)
-        skirt = 4.5 * s
-        leg_l = 7.0 * max(0.0, s)
-        leg_r = 7.0 * max(0.0, -s)
-    elif pose == "surprised":
-        s = math.sin(t * 14.0)
-        arm_l = 2.0 + 1.0 * abs(s)
-        arm_r = 2.0 + 1.0 * abs(s)
-        skirt = 1.6 * s
-    return arm_l, arm_r, skirt, leg_l, leg_r
+    """Return (arm_left, arm_right, skirt, leg_left, leg_right) in degrees.
+
+    Only a tiny breathing drift remains: large arm rotations on the cut sleeves
+    exposed hard seams, and raised-arm actions now use whole pose sprites.
+    """
+    arm_l = 0.75 + 0.45 * math.sin(t * 1.55 + 0.3)
+    arm_r = 0.75 + 0.45 * math.sin(t * 1.55 + 1.1)
+    skirt = 0.45 * math.sin(t * 1.45 + 0.4)
+    return arm_l, arm_r, skirt, 0.0, 0.0
 
 
 def resolve_rig_visual(frame: PoseFrame, available_poses: dict[str, QPixmap] | None = None) -> RigVisual:
@@ -569,12 +509,14 @@ def resolve_rig_visual(frame: PoseFrame, available_poses: dict[str, QPixmap] | N
         pose = "idle"
     expression = _EXPR_BY_POSE[pose]
     t = float(frame.phase)
-    tilt, dx, dy, sx, sy = _pose_motion(pose, t)
+    action = frame.action_key or ""
+    tilt, dx, dy, sx, sy = _pose_motion(pose, t, action)
     arm_l, arm_r, skirt, leg_l, leg_r = _limb_motion(pose, t)
     lx, ly = _clamp(frame.look_x), _clamp(frame.look_y)
     wind = _clamp(frame.wind)
-    yaw = _clamp(frame.yaw / 34.0)
-    pitch = _clamp(frame.pitch / 20.0)
+    # The rig owns its own grounded motion; legacy 2.5D yaw/pitch are ignored.
+    yaw = 0.0
+    pitch = 0.0
     breath = math.sin(t * 1.75)
 
     # Secondary motion: head floats on the neck with a softer lagged pendulum;
@@ -639,6 +581,11 @@ def resolve_rig_visual(frame: PoseFrame, available_poses: dict[str, QPixmap] | N
     sprite = _SPRITE_BY_POSE.get(pose, "")
     if available_poses is not None and sprite not in available_poses:
         sprite = ""
+    seq = _FRAME_SEQUENCE.get(pose)
+    if sprite and seq is not None and available_poses is not None:
+        seq_name, interval = seq
+        if f"{seq_name}_0" in available_poses:
+            sprite = f"{seq_name}_{int(t / interval) % 4}"
 
     return RigVisual(
         expression=expression,
@@ -650,17 +597,17 @@ def resolve_rig_visual(frame: PoseFrame, available_poses: dict[str, QPixmap] | N
         head_sy=1.0 + 0.009 * breath,
         ribbon_left=_clamp(ribbon_left, -11.0, 11.0),
         ribbon_right=_clamp(ribbon_right, -11.0, 11.0),
-        tilt=_clamp(tilt + lx * 2.6 + wind * -2.2 + yaw * 1.1, -6.5, 6.5),
-        dx=_clamp(dx + lx * 2.2 + wind * -1.6 + yaw * 2.0, -5.0, 5.0),
-        dy=_clamp(dy + ly * 1.4 + pitch * 1.2, -8.0, 7.0),
-        scale_x=_clamp(sx, 0.72, 1.06),
-        scale_y=_clamp(sy, 0.93, 1.09),
+        tilt=_clamp(tilt + lx * 1.6 + wind * -1.4 + yaw * 0.8, -4.5, 4.5),
+        dx=_clamp(dx + lx * 1.5 + wind * -1.0 + yaw * 1.4, -3.5, 3.5),
+        dy=_clamp(dy + ly * 0.8 + pitch * 0.7, -24.0, 1.0),
+        scale_x=_clamp(sx, 0.78, 1.04),
+        scale_y=_clamp(sy, 0.94, 1.06),
         fx=_FX_BY_POSE.get(pose, ""),
-        arm_left=_clamp(arm_l, -10.0, 125.0),
-        arm_right=_clamp(arm_r, -10.0, 125.0),
-        skirt=_clamp(skirt, -9.0, 9.0),
-        leg_left=_clamp(leg_l, -4.0, 22.0),
-        leg_right=_clamp(leg_r, -4.0, 22.0),
+        arm_left=_clamp(arm_l, -3.0, 3.0),
+        arm_right=_clamp(arm_r, -3.0, 3.0),
+        skirt=_clamp(skirt, -3.0, 3.0),
+        leg_left=_clamp(leg_l, -2.0, 2.0),
+        leg_right=_clamp(leg_r, -2.0, 2.0),
         pose_sprite=sprite,
     )
 
@@ -889,7 +836,8 @@ def _draw_head(p: QPainter, assets: RigAssets, visual: RigVisual) -> None:
     p.scale(visual.head_sx, visual.head_sy)
     p.rotate(visual.head_tilt)
     p.translate(-px, -py)
-    p.drawPixmap(0, 0, assets.head_pixmap(visual.gaze))
+    base = assets.head if visual.expression != "neutral" else assets.head_pixmap(visual.gaze)
+    p.drawPixmap(0, 0, base)
     patch = assets.patches.get(visual.expression)
     if patch is not None:
         p.drawPixmap(0, 0, patch)
@@ -909,8 +857,11 @@ def _draw_arms(p: QPainter, assets: RigAssets, visual: RigVisual) -> None:
         _draw_pivoted(p, layer, pivot, angle if name == "left" else -angle)
 
 
-def _paint_rig_canvas(p: QPainter, w: float, h: float, frame: PoseFrame, assets: RigAssets) -> None:
-    visual = resolve_rig_visual(frame, assets.poses if assets.poses else None)
+def _paint_rig_canvas(
+    p: QPainter, w: float, h: float, frame: PoseFrame, assets: RigAssets, visual: RigVisual | None = None
+) -> None:
+    if visual is None:
+        visual = resolve_rig_visual(frame, assets.poses if assets.poses else None)
     p.save()
     p.translate(-w * 0.5, -h * 0.5)
     p.scale(w / CANVAS, h / CANVAS)
@@ -930,17 +881,28 @@ def _paint_rig_canvas(p: QPainter, w: float, h: float, frame: PoseFrame, assets:
     p.restore()
 
 
-def draw_rig_character(p: QPainter, w: float, h: float, frame: PoseFrame, assets: RigAssets) -> None:
-    """Paint a rig-equipped pet; called by ``pet_render.draw_character``."""
+def draw_rig_character(
+    p: QPainter, w: float, h: float, frame: PoseFrame, assets: RigAssets, visual: RigVisual | None = None
+) -> None:
+    """Paint a rig-equipped pet; called by ``pet_render.draw_character``.
+
+    The rig computes its own grounded motion inside the 512 canvas, so the
+    legacy 2.5D ``frame.dx/dy/scale`` offsets and projective yaw/pitch are not
+    applied here; only a small clamped lean from ``frame.rotation`` is kept.
+    """
+    if visual is None:
+        visual = resolve_rig_visual(frame, assets.poses if assets.poses else None)
     p.save()
-    p.translate(w * 0.5 + frame.dx * w, h * 0.5 + frame.dy * h)
+    p.translate(w * 0.5, h * 0.5)
     foot_y = h * (FOOT_ANCHOR_Y - 0.5)
     p.translate(0.0, foot_y)
-    p.rotate(frame.rotation)
-    sx = frame.scale_x * (-1.0 if frame.mirror else 1.0)
-    p.scale(sx, frame.scale_y)
+    if frame.mirror:
+        p.scale(-1.0, 1.0)
+    lean = _clamp(frame.rotation * 0.22, -5.0, 5.0)
+    if abs(lean) > 0.01:
+        p.rotate(lean)
     p.translate(0.0, -foot_y)
-    _paint_rig_canvas(p, w, h, frame, assets)
+    _paint_rig_canvas(p, w, h, frame, assets, visual)
     p.restore()
 
 

@@ -31,7 +31,7 @@ from .pet_animations import (
     PoseFrame,
     resolve_state_action,
 )
-from .pet_rig import RigAssets, draw_rig_character
+from .pet_rig import RigAssets, RigVisual, draw_rig_character, resolve_rig_visual
 
 ASSET_DIR = Path(__file__).resolve().parents[1] / "assets" / "pet"
 
@@ -413,12 +413,15 @@ def draw_character(
 ) -> None:
     painter.setRenderHint(QPainter.Antialiasing, True)
     painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    if bank.rig is not None:
+        rig_visual = resolve_rig_visual(frame, bank.rig.poses if bank.rig.poses else None)
+        draw_ground_glow(painter, w, h, frame.glow, frame.phase)
+        draw_shadow(painter, w, h, frame.shadow, lift=max(0.0, -rig_visual.dy / 26.0))
+        draw_rig_character(painter, w, h, frame, bank.rig, rig_visual)
+        return
     lift = max(0.0, -frame.dy * 2.8)
     draw_ground_glow(painter, w, h, frame.glow, frame.phase)
     draw_shadow(painter, w, h, frame.shadow, lift=lift)
-    if bank.rig is not None:
-        draw_rig_character(painter, w, h, frame, bank.rig)
-        return
     base = bank.pixmap(frame.pose)
     if base.isNull():
         return

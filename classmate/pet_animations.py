@@ -84,6 +84,7 @@ class PoseFrame:
     phase: float = 0.0     # local action seconds; drives moving specular sheen
     look_x: float = 0.0    # -1..1 gaze / head lean target (pointer tracking)
     look_y: float = 0.0
+    action_key: str = ""   # origin action (survives keyframe pose swaps)
 
 
 # Artist-drawn beat frames that share a silhouette with their base pose, so a
@@ -686,6 +687,7 @@ def compute_pose(
             glow=0.58,
             wind=0.36 * math.sin(t * 6.5),
             phase=t,
+            action_key="drag",
         )
     spec = get_action(action_key)
     local_t = t
@@ -699,4 +701,4 @@ def compute_pose(
         if keyframe.pose in FRAME_FILES and keyframe.start <= local_t < keyframe.end:
             pose = keyframe.pose
             break
-    return PoseFrame(pose=pose, phase=local_t, **params)
+    return PoseFrame(pose=pose, phase=local_t, action_key=spec.key, **params)

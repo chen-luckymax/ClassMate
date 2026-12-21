@@ -4,13 +4,14 @@ Every body layer comes from ONE high-resolution painting
 (``artwork/xiaoye/trial_front.png``) so outlines, lighting, colors and
 proportions stay pixel-identical:
 
-    ribbons -> legs -> skirt -> torso -> head -> arms -> face patch -> blink
+    ribbons -> skirt -> legs -> torso -> head -> face patch -> blink -> arms -> fx
 
-The torso, skirt and both legs are cut along real seams; the two arms are cut
-from the same painting and pivot at the shoulders so the pet can actually wave,
-dance, kick and stretch instead of rocking the whole sprite.  The three extra
-full-charge poses in ``artwork/xiaoye/trial_expr.png`` (surprised / wink /
-yawn) are extracted as optional full-body sprites for the matching actions.
+The torso, skirt and both legs are cut along real seams; the two arm layers stay
+at rest for breathing only (never large rigid rotations that would expose a cut
+seam).  Actions with raised arms or props use whole-body pose sprites extracted
+from the matching expression/action trial sheets (surprised / wink / yawn /
+wave / dance / kick / read / stretch / cheer / eat / ball / icecream / think /
+listen / shy), so silhouette and linework stay consistent with the front paint.
 
 Expression patches only replace the eye and mouth features of the trial face;
 the old painted chin contour is deliberately excluded so no double-chin line
@@ -28,7 +29,6 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "artwork" / "xiaoye" / "trial_front.png"
-SRC_EXPR = ROOT / "artwork" / "xiaoye" / "trial_expr.png"
 FACE_SRC = ROOT / "artwork" / "xiaoye" / "face_sources"
 OUT = ROOT / "assets" / "pet" / "skins" / "xiaoye-rig"
 
@@ -79,11 +79,36 @@ PIVOT_SKIRT = (258.0, 326.0)
 PIVOT_LEG_LEFT = (232.0, 397.0)
 PIVOT_LEG_RIGHT = (286.0, 397.0)
 
-# Extra full-charge poses from the 2x2 trial expression sheet.
-POSE_CELLS = {
-    "surprised": (768, 0, 1536, 768),
-    "wink": (0, 768, 768, 1536),
-    "yawn": (768, 768, 1536, 1536),
+# Extra full-charge poses from the expression/action trial sheets.  Poses with
+# arms raised or props are drawn by the same artist pipeline as the neutral
+# figure, so the runtime swaps a complete pose instead of rotating a cut sleeve.
+POSE_SOURCES: dict[str, tuple[str, tuple[int, int, int, int], bool]] = {
+    "surprised": ("trial_expr.png", (768, 0, 1536, 768), False),
+    "wink": ("trial_expr.png", (0, 768, 768, 1536), False),
+    "yawn": ("trial_expr.png", (768, 768, 1536, 1536), False),
+    "kick": ("trial_actions.png", (0, 768, 768, 1536), True),
+    "read": ("trial_actions.png", (768, 768, 1536, 1536), False),
+    "stretch": ("trial_actions2.png", (0, 0, 768, 768), False),
+    "cheer": ("trial_actions2.png", (768, 0, 1536, 768), False),
+    "eat": ("trial_actions2.png", (0, 768, 768, 1536), False),
+    "ball": ("trial_actions2.png", (768, 768, 1536, 1536), False),
+    "icecream": ("trial_actions3.png", (0, 0, 768, 768), False),
+    "think": ("trial_actions3.png", (768, 0, 1536, 768), False),
+    "listen": ("trial_actions3.png", (0, 768, 768, 1536), False),
+    "shy": ("trial_actions3.png", (768, 768, 1536, 1536), False),
+}
+# Four-frame same-character sequences for actions whose hands/feet must really
+# move: wave (arm tilt / height) and dance (alternating limbs).  Every cell is
+# cropped with one shared scale so the character does not pulse in size.
+_SEQ_CELLS = (
+    (0, 0, 768, 768),
+    (768, 0, 1536, 768),
+    (0, 768, 768, 1536),
+    (768, 768, 1536, 1536),
+)
+POSE_SEQUENCES: dict[str, tuple[str, bool]] = {
+    "wave": ("trial_wave_seq.png", False),
+    "dance": ("trial_dance_seq.png", False),
 }
 
 # Mouth patch half-sizes (rx, ry, y offset); kept tight so the old painted
@@ -303,59 +328,110 @@ def _gaze_variant(head: np.ndarray, face: dict[str, object], dx: int, dy: int) -
     return out
 
 
+def _cut_pose_cell(
+    cell: np.ndarray, keep_extras: bool
+) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    """Cut one painted cell from its warm paper background; returns (rgb, alpha, main mask)."""
+    h, w = cell.shape[:2]
+    bgr = cv2.cvtColor(cell, cv2.COLOR_RGB2BGR)
+    mask = np.zeros((h, w), np.uint8)
+    bgd = np.zeros((1, 65), np.float64)
+    fgd = np.zeros((1, 65), np.float64)
+    cv2.grabCut(bgr, mask, (18, 18, w - 36, h - 36), bgd, fgd, 5, cv2.GC_INIT_WITH_RECT)
+    fg = np.where((mask == cv2.GC_FGD) | (mask == cv2.GC_PR_FGD), 1, 0).astype(np.uint8)
+    r, g, b = (cell[..., i].astype(int) for i in range(3))
+    yy = np.arange(h)[:, None]
+    # Remove painted floor shadow and any detached accent marks.
+    shadow = (yy >= int(h * 0.86)) & (r > 172) & (g > 156) & (b > 140) & ((r - g) < 58) & ((g - b) < 48)
+    fg[shadow] = 0
+    main = _largest_component(fg.astype(bool))
+    if not main.any():
+        return None
+    fg_keep = main.copy()
+    if keep_extras:
+        # Kicking keeps the detached shuttlecock but drops tiny specks.
+        n, labels, stats, _cent = cv2.connectedComponentsWithStats(fg, 8)
+        for idx in range(1, n):
+            if stats[idx, cv2.CC_STAT_AREA] >= 1500:
+                fg_keep |= labels == idx
+    fg_u8 = fg_keep.astype(np.uint8) * 255
+    solid = cv2.erode(fg_u8, np.ones((3, 3), np.uint8), iterations=1)
+    edge_band = (fg_keep & (solid == 0)).astype(np.uint8) * 255
+    rgb_clean = cv2.inpaint(cell, edge_band, 3, cv2.INPAINT_TELEA)
+    rgb_edge = cell.astype(np.float32).copy()
+    mid = edge_band > 0
+    rgb_edge[mid] = rgb_clean[mid]
+    alpha = cv2.GaussianBlur(fg_keep.astype(np.float32), (0, 0), 1.0)
+    alpha[alpha < 0.02] = 0.0
+    return rgb_edge, alpha, main
+
+
+def _save_pose_sprite(
+    out_dir: Path,
+    rel: str,
+    rgb_edge: np.ndarray,
+    alpha: np.ndarray,
+    main: np.ndarray,
+    scale: float,
+) -> None:
+    ys, xs = np.where(main)
+    bx0, bx1, by1 = int(xs.min()), int(xs.max()), int(ys.max())
+    cx = (bx0 + bx1) / 2.0
+    m = np.float32([[scale, 0.0, CANVAS * 0.5 - cx * scale], [0.0, scale, FOOT_Y - by1 * scale]])
+    prem = rgb_edge * alpha[..., None]
+    prem_s = cv2.warpAffine(prem, m, (CANVAS, CANVAS), flags=cv2.INTER_AREA)
+    alpha_s = cv2.warpAffine(alpha, m, (CANVAS, CANVAS), flags=cv2.INTER_AREA)
+    blur = cv2.GaussianBlur(prem_s, (0, 0), 1.0)
+    prem_s = np.clip(prem_s + 0.18 * (prem_s - blur), 0.0, 255.0)
+    rgba = np.zeros((CANVAS, CANVAS, 4), np.float32)
+    nz = alpha_s > 0.003
+    rgba[..., 3] = np.clip(alpha_s, 0.0, 1.0)
+    rgba[nz, :3] = np.clip(prem_s[nz] / alpha_s[nz][:, None], 0.0, 255.0)
+    _save_rgba(out_dir / rel, rgba)
+
+
 def _build_pose_sprites(out_dir: Path) -> dict[str, str]:
-    """Extract the three full-body expressive poses from the trial 2x2 sheet."""
-    if not SRC_EXPR.is_file():
-        return {}
-    sheet = np.array(Image.open(SRC_EXPR).convert("RGB"))
+    """Extract full-body poses and wave/dance frame sequences from trial sheets."""
+    sheets: dict[str, np.ndarray] = {}
     poses: dict[str, str] = {}
-    for name, (x0, y0, x1, y1) in POSE_CELLS.items():
-        cell = np.ascontiguousarray(sheet[y0:y1, x0:x1])
-        h, w = cell.shape[:2]
-        bgr = cv2.cvtColor(cell, cv2.COLOR_RGB2BGR)
-        rect = (18, 18, w - 36, h - 36)
-        mask = np.zeros((h, w), np.uint8)
-        bgd = np.zeros((1, 65), np.float64)
-        fgd = np.zeros((1, 65), np.float64)
-        cv2.grabCut(bgr, mask, rect, bgd, fgd, 5, cv2.GC_INIT_WITH_RECT)
-        fg = np.where((mask == cv2.GC_FGD) | (mask == cv2.GC_PR_FGD), 1, 0).astype(np.uint8)
-        r, g, b = (cell[..., i].astype(int) for i in range(3))
-        yy = np.arange(h)[:, None]
-        # Remove painted floor shadow and any detached accent marks.
-        shadow = (yy >= int(h * 0.86)) & (r > 172) & (g > 156) & (b > 140) & ((r - g) < 58) & ((g - b) < 48)
-        fg[shadow] = 0
-        fg = _largest_component(fg.astype(bool))
-        ys, xs = np.where(fg)
-        if len(xs) == 0:
+    target_h = FOOT_Y - TOP_MARGIN
+
+    def cut(sheet_name: str, box: tuple[int, int, int, int], keep_extras: bool):
+        sheet = sheets.get(sheet_name)
+        if sheet is None:
+            path = ROOT / "artwork" / "xiaoye" / sheet_name
+            if not path.is_file():
+                return None
+            sheet = np.array(Image.open(path).convert("RGB"))
+            sheets[sheet_name] = sheet
+        x0, y0, x1, y1 = box
+        return _cut_pose_cell(np.ascontiguousarray(sheet[y0:y1, x0:x1]), keep_extras)
+
+    for name, (sheet_name, box, keep_extras) in POSE_SOURCES.items():
+        result = cut(sheet_name, box, keep_extras)
+        if result is None:
             continue
-        bx0, bx1, by0, by1 = int(xs.min()), int(xs.max()), int(ys.min()), int(ys.max())
-        fg_u8 = fg.astype(np.uint8) * 255
-        solid = cv2.erode(fg_u8, np.ones((3, 3), np.uint8), iterations=1)
-        edge_band = (fg.astype(bool) & (solid == 0)).astype(np.uint8) * 255
-        rgb_clean = cv2.inpaint(cell, edge_band, 3, cv2.INPAINT_TELEA)
-        rgb_edge = cell.astype(np.float32).copy()
-        mid = edge_band > 0
-        rgb_edge[mid] = rgb_clean[mid]
-        alpha = cv2.GaussianBlur(fg.astype(np.float32), (0, 0), 1.0)
-        alpha[alpha < 0.02] = 0.0
-        # Fit character height to the same 481 px as the front rig.
-        bh, bw = by1 - by0 + 1, bx1 - bx0 + 1
-        target_h = FOOT_Y - TOP_MARGIN
-        scale = target_h / float(bh)
-        cx = (bx0 + bx1) / 2.0
-        m = np.float32([[scale, 0.0, CANVAS * 0.5 - cx * scale], [0.0, scale, TOP_MARGIN - by0 * scale]])
-        prem = rgb_edge * alpha[..., None]
-        prem_s = cv2.warpAffine(prem, m, (CANVAS, CANVAS), flags=cv2.INTER_AREA)
-        alpha_s = cv2.warpAffine(alpha, m, (CANVAS, CANVAS), flags=cv2.INTER_AREA)
-        blur = cv2.GaussianBlur(prem_s, (0, 0), 1.0)
-        prem_s = np.clip(prem_s + 0.18 * (prem_s - blur), 0.0, 255.0)
-        rgba = np.zeros((CANVAS, CANVAS, 4), np.float32)
-        nz = alpha_s > 0.003
-        rgba[..., 3] = np.clip(alpha_s, 0.0, 1.0)
-        rgba[nz, :3] = np.clip(prem_s[nz] / alpha_s[nz][:, None], 0.0, 255.0)
+        rgb_edge, alpha, main = result
+        ys = np.where(main)[0]
+        bh = int(ys.max() - ys.min() + 1)
         rel = f"poses/{name}.png"
-        _save_rgba(out_dir / rel, rgba)
+        _save_pose_sprite(out_dir, rel, rgb_edge, alpha, main, target_h / float(bh))
         poses[name] = rel
+
+    for name, (sheet_name, keep_extras) in POSE_SEQUENCES.items():
+        cuts = [c for box in _SEQ_CELLS if (c := cut(sheet_name, box, keep_extras)) is not None]
+        if not cuts:
+            continue
+        max_bh = max(int(np.where(c[2])[0].max() - np.where(c[2])[0].min() + 1) for c in cuts)
+        scale = target_h / float(max_bh)
+        rels: list[str] = []
+        for idx, (rgb_edge, alpha, main) in enumerate(cuts):
+            rel = f"poses/{name}_{idx}.png"
+            _save_pose_sprite(out_dir, rel, rgb_edge, alpha, main, scale)
+            rels.append(rel)
+        poses[name] = rels[0]
+        for idx, rel in enumerate(rels):
+            poses[f"{name}_{idx}"] = rel
     return poses
 
 
