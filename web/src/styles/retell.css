@@ -1,0 +1,77 @@
+/* P9 费曼复述：回答下的二选一主入口 + 复述进行条 */
+.action-row-primary {
+  margin-top: 10px;
+  gap: 7px;
+}
+
+.action-row-primary .action-btn {
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  transition: transform 0.12s ease, background 0.12s ease, border-color 0.12s ease;
+}
+
+.action-row-primary .action-btn:hover {
+  transform: translateY(-1px);
+}
+
+.action-btn.action-retell {
+  border-color: rgba(46, 139, 132, 0.45);
+  background: rgba(46, 139, 132, 0.10);
+  color: var(--green, #2E8B84);
+}
+
+.action-btn.action-retell:hover {
+  background: rgba(46, 139, 132, 0.18);
+}
+
+.action-btn.action-practice {
+  border-color: rgba(229, 107, 70, 0.40);
+  background: rgba(229, 107, 70, 0.08);
+  color: var(--accent, #E56B46);
+}
+
+.action-btn.action-practice:hover {
+  background: rgba(229, 107, 70, 0.16);
+}
+
+.retell-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 12px 6px;
+  padding: 8px 11px;
+  border: 1px solid rgba(46, 139, 132, 0.30);
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(46, 139, 132, 0.10), rgba(232, 175, 60, 0.10));
+  color: var(--ink-2, #5c4a3c);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.retell-bar span {
+  min-width: 0;
+  flex: 1;
+}
+
+.retell-end {
+  flex: none;
+  padding: 4px 10px;
+  border: 1px solid rgba(92, 74, 60, 0.24);
+  border-radius: 999px;
+  background: var(--surface, #fffdf8);
+  color: var(--ink-2, #5c4a3c);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.retell-end:hover:not(:disabled) {
+  border-color: var(--accent, #E56B46);
+  color: var(--accent, #E56B46);
+}
+
+.retell-end:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

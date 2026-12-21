@@ -12,6 +12,7 @@ import type {
   Preferences,
   QuizGradeOut,
   QuizOut,
+  RetellSession,
   ReviewAttemptOut,
   ReviewItem,
   ReviewOverview,
@@ -121,6 +122,41 @@ export function fetchNote(runId: string, signal?: AbortSignal): Promise<Note> {
 export function fetchChatHistory(runId: string, limit = 200, signal?: AbortSignal): Promise<ChatHistory> {
   const query = new URLSearchParams({ run_id: runId, limit: String(limit) });
   return request<ChatHistory>(`/api/v1/chat?${query.toString()}`, { signal });
+}
+
+export interface RetellStartInput {
+  run_id: string;
+  concept?: string;
+  explanation_id?: string;
+  source_text?: string;
+  use_model?: boolean;
+}
+
+export function startRetell(payload: RetellStartInput, signal?: AbortSignal): Promise<RetellSession> {
+  return request<RetellSession>("/api/v1/retell/start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal,
+  });
+}
+
+export function answerRetell(sessionId: string, answer: string, useModel = true, signal?: AbortSignal): Promise<RetellSession> {
+  return request<RetellSession>(`/api/v1/retell/${encodeURIComponent(sessionId)}/answer`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ answer, use_model: useModel }),
+    signal,
+  });
+}
+
+export function endRetell(sessionId: string): Promise<RetellSession> {
+  return request<RetellSession>(`/api/v1/retell/${encodeURIComponent(sessionId)}/end`, { method: "POST" });
+}
+
+export function fetchActiveRetell(runId: string, signal?: AbortSignal): Promise<RetellSession | null> {
+  const query = new URLSearchParams({ run_id: runId });
+  return request<RetellSession | null>(`/api/v1/retell/active?${query.toString()}`, { signal });
 }
 
 export function fetchLearnerMe(signal?: AbortSignal): Promise<LearnerMe> {

@@ -81,6 +81,24 @@ class PoseFrame:
     prev_pose: str = ""    # optional outgoing pose for a short cross-fade
     blend: float = 1.0     # 0..1 weight of ``pose`` during a cross-fade
     wind: float = 0.0      # -1..1 layered hair / ribbon follow-through amount
+    phase: float = 0.0     # local action seconds; drives moving specular sheen
+
+
+# Artist-drawn beat frames that share a silhouette with their base pose, so a
+# short additive cross-fade reads as motion rather than a ghosted double body.
+FADEABLE_FRAME_PAIRS: frozenset[frozenset[str]] = frozenset(
+    {
+        frozenset(("idle", "idle_blink")),
+        frozenset(("wave", "wave_alt")),
+        frozenset(("eat", "eat_alt")),
+        frozenset(("sleep", "sleep_alt")),
+        frozenset(("happy", "jump_alt")),
+    }
+)
+
+
+def can_crossfade_frames(from_pose: str, to_pose: str) -> bool:
+    return frozenset((from_pose, to_pose)) in FADEABLE_FRAME_PAIRS
 
 
 @dataclass(frozen=True)
@@ -154,6 +172,7 @@ def _wave(spec: ActionSpec, t: float, p: float) -> dict:
         yaw=8.0 * s,
         pitch=2.6 * hop,
         glow=0.55 + 0.3 * hop,
+        wind=0.42 * s + 0.18 * hop,
     )
 
 
@@ -178,6 +197,7 @@ def _bounce_motion(spec: ActionSpec, t: float, p: float, *, hops: int, amp: floa
         yaw=(7.0 if idx == 0 else -7.0) * math.sin(math.pi * hp),
         pitch=3.5 * h,
         glow=0.42 + 0.45 * h,
+        wind=0.44 * h + 0.16 * math.sin(2.0 * math.pi * hp),
     )
 
 
@@ -206,6 +226,7 @@ def _spin(spec: ActionSpec, t: float, p: float) -> dict:
         yaw=34.0 * sn,
         pitch=5.5 * lift,
         glow=0.62 + 0.34 * lift,
+        wind=0.52 * sn + 0.22 * lift,
     )
 
 
@@ -224,6 +245,7 @@ def _dance(spec: ActionSpec, t: float, p: float) -> dict:
         yaw=16.0 * s,
         pitch=4.0 * math.cos(2.0 * phase),
         glow=0.5 + 0.35 * bounce,
+        wind=0.58 * s + 0.14 * math.sin(2.0 * phase),
     )
 
 
@@ -240,6 +262,7 @@ def _wiggle(spec: ActionSpec, t: float, p: float) -> dict:
         yaw=12.0 * s,
         pitch=2.0 * math.sin(2.0 * phase),
         glow=0.48 + 0.16 * abs(s),
+        wind=0.48 * s,
     )
 
 
@@ -259,6 +282,7 @@ def _kick(spec: ActionSpec, t: float, p: float) -> dict:
         yaw=11.0 * sign * k,
         pitch=4.0 * k,
         glow=0.5 + 0.28 * k,
+        wind=0.38 * sign * k,
     )
 
 
@@ -278,6 +302,7 @@ def _ball(spec: ActionSpec, t: float, p: float) -> dict:
         yaw=7.0 * s,
         pitch=6.0 * up,
         glow=0.5 + 0.3 * up,
+        wind=0.36 * up + 0.16 * s,
     )
 
 
@@ -292,6 +317,7 @@ def _stretch(spec: ActionSpec, t: float, p: float) -> dict:
         yaw=-4.0 * s,
         pitch=-5.0 * s,
         glow=0.45 + 0.35 * s,
+        wind=0.26 * math.sin(math.tau * p + 0.5),
     )
 
 
@@ -307,6 +333,7 @@ def _yawn(spec: ActionSpec, t: float, p: float) -> dict:
         yaw=5.0 * math.sin(math.tau * p),
         pitch=-4.0 * s,
         glow=0.38 + 0.22 * s,
+        wind=0.24 * math.sin(math.tau * p + 0.8),
     )
 
 
@@ -322,6 +349,7 @@ def _sleep(spec: ActionSpec, t: float, p: float) -> dict:
         yaw=3.0 * s2,
         pitch=1.8 * s,
         glow=0.25 + 0.08 * s,
+        wind=0.20 * s2,
     )
 
 
@@ -337,6 +365,7 @@ def _eat(spec: ActionSpec, t: float, p: float) -> dict:
         yaw=5.0 * pulse,
         pitch=4.5 * chew,
         glow=0.46 + 0.2 * chew,
+        wind=0.24 * pulse + 0.12 * chew,
     )
 
 
@@ -353,6 +382,7 @@ def _icecream(spec: ActionSpec, t: float, p: float) -> dict:
         yaw=7.0 * s,
         pitch=2.5 * pulse,
         glow=0.52 + 0.25 * pulse,
+        wind=0.42 * s + 0.14 * pulse,
     )
 
 
@@ -385,6 +415,7 @@ def _shy(spec: ActionSpec, t: float, p: float) -> dict:
         yaw=10.0 * s * (1.0 - 0.4 * p),
         pitch=3.2 * pulse,
         glow=0.55 + 0.25 * pulse,
+        wind=0.36 * s + 0.12 * pulse,
     )
 
 
@@ -401,6 +432,7 @@ def _pout(spec: ActionSpec, t: float, p: float) -> dict:
         yaw=7.0 * math.sin(math.tau * t * 1.4),
         pitch=2.8 * k,
         glow=0.35 + 0.15 * k,
+        wind=0.34 * math.sin(math.tau * t * 1.4 + 0.4),
     )
 
 
@@ -416,6 +448,7 @@ def _think(spec: ActionSpec, t: float, p: float) -> dict:
         yaw=-6.0 * s,
         pitch=2.5 * s2,
         glow=0.38 + 0.18 * abs(s),
+        wind=0.30 * s,
     )
 
 
@@ -430,6 +463,7 @@ def _listen(spec: ActionSpec, t: float, p: float) -> dict:
         yaw=5.0 * s,
         pitch=2.2 * math.sin(math.tau * t / 1.2),
         glow=0.42 + 0.15 * abs(s),
+        wind=0.38 * s + 0.10 * math.sin(math.tau * t / 1.2),
     )
 
 
@@ -443,6 +477,7 @@ def _dangle(spec: ActionSpec, t: float, p: float) -> dict:
         yaw=7.0 * s,
         pitch=3.0 * math.sin(math.tau * t * 1.1),
         glow=0.55,
+        wind=0.42 * s,
     )
 
 
@@ -460,6 +495,7 @@ def _click_bounce(spec: ActionSpec, t: float, p: float) -> dict:
         yaw=6.0 * math.sin(math.tau * p),
         pitch=3.0 * squash - 5.0 * stretch,
         glow=0.55 + 0.12 * squash + 0.30 * stretch,
+        wind=0.50 * math.sin(math.pi * p),
     )
 
 
@@ -646,6 +682,8 @@ def compute_pose(
             yaw=max(-24.0, min(24.0, drag_vx * 0.032)) + 4.0 * math.sin(t * 5.0),
             pitch=5.0 * math.sin(t * 7.0),
             glow=0.58,
+            wind=0.36 * math.sin(t * 6.5),
+            phase=t,
         )
     spec = get_action(action_key)
     local_t = t
@@ -659,4 +697,4 @@ def compute_pose(
         if keyframe.pose in FRAME_FILES and keyframe.start <= local_t < keyframe.end:
             pose = keyframe.pose
             break
-    return PoseFrame(pose=pose, **params)
+    return PoseFrame(pose=pose, phase=local_t, **params)

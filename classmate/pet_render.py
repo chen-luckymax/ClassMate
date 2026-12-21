@@ -38,21 +38,22 @@ ASSET_DIR = Path(__file__).resolve().parents[1] / "assets" / "pet"
 class SpriteBank:
     """Lazily loads and caches the transparent 512px pose artworks."""
 
-    def __init__(self, asset_dir: Path | str = ASSET_DIR) -> None:
+    def __init__(self, asset_dir: Path | str = ASSET_DIR, image_files: dict[str, str] | None = None) -> None:
         self.asset_dir = Path(asset_dir)
+        self.images = dict(image_files or IMAGE_FILES)
         self._cache: dict[str, QPixmap] = {}
         self._lit: dict[str, QPixmap] = {}
         self._rim: dict[str, QPixmap] = {}
         self._sheen: dict[str, QPixmap] = {}
 
     def _key(self, pose: str) -> str:
-        return pose if pose in IMAGE_FILES else "idle"
+        return pose if pose in self.images else "idle"
 
     def pixmap(self, pose: str) -> QPixmap:
         key = self._key(pose)
         pix = self._cache.get(key)
         if pix is None:
-            path = self.asset_dir / IMAGE_FILES[key]
+            path = self.asset_dir / self.images[key]
             pix = QPixmap(str(path))
             if pix.isNull() and key != "idle":
                 return self.pixmap("idle")
@@ -140,7 +141,7 @@ class SpriteBank:
         return out
 
     def preload(self) -> None:
-        for pose in IMAGE_FILES:
+        for pose in self.images:
             self.pixmap(pose)
 
 
@@ -152,6 +153,16 @@ def shared_bank() -> SpriteBank:
     if _SHARED is None:
         _SHARED = SpriteBank()
     return _SHARED
+
+
+def configure_shared_bank(asset_dir: Path | str = ASSET_DIR, skin_id: str | None = None):
+    """Activate the preferred skin pack (or safe baseline fallback) globally."""
+    from .pet_skins import resolve_skin
+
+    info, fell_back, reason = resolve_skin(asset_dir, skin_id)
+    global _SHARED
+    _SHARED = SpriteBank(info.root, image_files=info.images)
+    return info, fell_back, reason
 
 
 def reset_shared_bank() -> None:
@@ -171,6 +182,26 @@ def load_sprite(state: str) -> QPixmap:
     if pose not in SPRITE_FILES:
         pose = POSE_ACTION_MAP.get(text, "idle")
     return shared_bank().pixmap(pose)
+
+
+def draw_ground_glow(painter: QPainter, w: float, h: float, glow: float, phase: float) -> None:
+    """Warm ambient bounce pooled under the figurine; breathes with ``glow``."""
+    level = max(0.0, min(1.0, float(glow)))
+    if level < 0.05:
+        return
+    pulse = 0.88 + 0.12 * math.sin(phase * 2.2)
+    painter.save()
+    painter.setPen(Qt.NoPen)
+    painter.translate(w * 0.5, h * 0.895)
+    painter.scale(1.0, 0.32)
+    radius = max(1.0, w * 0.36)
+    grad = QRadialGradient(0.0, 0.0, radius)
+    grad.setColorAt(0.0, QColor(255, 214, 150, int(58 * level * pulse)))
+    grad.setColorAt(0.55, QColor(255, 192, 128, int(26 * level * pulse)))
+    grad.setColorAt(1.0, QColor(255, 192, 128, 0))
+    painter.setBrush(grad)
+    painter.drawEllipse(QPointF(0.0, 0.0), radius, radius)
+    painter.restore()
 
 
 def draw_shadow(painter: QPainter, w: float, h: float, strength: float, lift: float = 0.0) -> None:
@@ -251,8 +282,12 @@ def _paint_pose(
     if glow > 0.02:
         painter.save()
         painter.setOpacity(min(0.78, 0.22 + 0.46 * glow))
+        # Rim follows the 2.5D turn: it thickens on the far/backlit edge so
+        # the sprite reads as a lit volume instead of a fixed halo.
+        rim_dx = -w * 0.012 - (frame.yaw / 34.0) * w * 0.010
+        rim_dy = -h * 0.014 + (frame.pitch / 20.0) * h * 0.008
         painter.drawPixmap(
-            QRectF(-w * 0.5 - w * 0.012, -h * 0.5 - h * 0.014, w, h),
+            QRectF(-w * 0.5 + rim_dx, -h * 0.5 + rim_dy, w, h),
             rim,
             QRectF(rim.rect()),
         )
@@ -263,8 +298,11 @@ def _paint_pose(
         painter.drawPixmap(target, pix, QRectF(pix.rect()))
     if glow > 0.02:
         painter.save()
-        painter.setOpacity(min(0.52, 0.10 + 0.36 * glow))
-        shift = (frame.yaw / 45.0) * w * 0.08
+        # Specular sweep drifts with local time and 2.5D yaw, making the
+        # figurine catch light as she turns instead of wearing a static band.
+        sweep = math.sin(frame.phase * 1.6 + frame.dx * 18.0)
+        painter.setOpacity(min(0.58, 0.12 + 0.34 * glow + 0.05 * sweep))
+        shift = (frame.yaw / 45.0) * w * 0.08 + sweep * w * 0.035
         painter.drawPixmap(target.translated(shift, 0.0), sheen, QRectF(sheen.rect()))
         painter.restore()
     painter.restore()
@@ -341,6 +379,7 @@ def draw_character(
     painter.setRenderHint(QPainter.Antialiasing, True)
     painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
     lift = max(0.0, -frame.dy * 2.8)
+    draw_ground_glow(painter, w, h, frame.glow, frame.phase)
     draw_shadow(painter, w, h, frame.shadow, lift=lift)
     base = bank.pixmap(frame.pose)
     if base.isNull():

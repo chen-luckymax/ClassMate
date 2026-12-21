@@ -17,11 +17,13 @@ interface ChatMessageItemProps {
   glossary?: GlossaryTerm[];
   onFeedback: (message: ChatMessage, signal: SignalName) => void;
   onLevelAction: (message: ChatMessage, action: LevelAction) => void;
+  onRetell: (message: ChatMessage) => void;
+  onPractice: (message: ChatMessage) => void;
 }
 
 const COLLAPSED_LINES = 7;
 
-export function ChatMessageItem({ message, isLatestPet, runId, glossary, onFeedback, onLevelAction }: ChatMessageItemProps) {
+export function ChatMessageItem({ message, isLatestPet, runId, glossary, onFeedback, onLevelAction, onRetell, onPractice }: ChatMessageItemProps) {
   const textRef = useRef<HTMLDivElement | null>(null);
   const [collapsed, setCollapsed] = useState(true);
   const [overflow, setOverflow] = useState(false);
@@ -87,6 +89,16 @@ export function ChatMessageItem({ message, isLatestPet, runId, glossary, onFeedb
         >
           {collapsed ? "显示全部" : "收起"}
         </button>
+      ) : null}
+      {showActions ? (
+        <div className="action-row action-row-primary" aria-label="讲给我听或做一题">
+          <button type="button" className="action-btn action-retell" onClick={() => onRetell(message)}>
+            🧠 讲给我听
+          </button>
+          <button type="button" className="action-btn action-practice" onClick={() => onPractice(message)}>
+            📝 做一题
+          </button>
+        </div>
       ) : null}
       {showActions ? (
         <div className="action-row" aria-label="下一手动作">

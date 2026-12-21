@@ -22,6 +22,8 @@ from .pet_controller import PetController
 from .pet_journal import record_focus_event, summarize_focus, summary_line
 from .pet_prefs import load_pet_ui, pet_ui_path, save_pet_ui
 from .pet_review import load_review_queue, load_review_state, mark_reminder, pick_daily_reminder
+from .pet_render import configure_shared_bank, shared_bank
+from .pet_skins import discover_skins
 from .pet_window import ASSET_DIR, PET_SIZES, AskCard, PetWindow
 from .practice_text import result_view
 from .utils import read_json
@@ -84,6 +86,9 @@ class PetApp:
         self.app.setQuitOnLastWindowClosed(False)
         self.ui_path = pet_ui_path(settings)
         self.ui_state = load_pet_ui(settings)
+        self._skin_info, self._skin_fallback, self._skin_reason = configure_shared_bank(
+            ASSET_DIR, str(self.ui_state.get("skin") or "baseline")
+        )
         self._card_anchor: QPoint | None = self._saved_card_anchor()
         self._card_anchor_manual = self._card_anchor is not None
         self.controller = PetController(settings, hotkey_spec=hotkey_spec)
@@ -309,9 +314,13 @@ class PetApp:
             payload["card_dock"] = self._card_dock
         if self._card_anchor_manual and self._card_anchor is not None:
             payload["card_pos"] = {"x": int(self._card_anchor.x()), "y": int(self._card_anchor.y())}
-        self.ui_state = payload
+        merged = load_pet_ui(self.settings)
+        merged.update(payload)
+        if not self._card_dock:
+            merged.pop("card_dock", None)
+        self.ui_state = merged
         try:
-            save_pet_ui(self.settings, payload)
+            save_pet_ui(self.settings, merged)
         except Exception:
             pass
 
@@ -887,6 +896,12 @@ class PetApp:
             action.setCheckable(True)
             action.setChecked(self.pet.sprite_size() == px)
             action.triggered.connect(lambda _checked=False, value=px: self._set_pet_size(value))
+        skin_menu = menu.addMenu("🎨 皮肤")
+        for skin in discover_skins(ASSET_DIR):
+            action = skin_menu.addAction(skin.name if skin.baseline else f"{skin.name} · {skin.author}")
+            action.setCheckable(True)
+            action.setChecked(self._skin_info.id == skin.id)
+            action.triggered.connect(lambda _checked=False, value=skin.id: self._switch_skin(value))
         menu.addSeparator()
         quit_action = menu.addAction("👋 退出课伴")
         quit_action.triggered.connect(self.quit)
@@ -1086,6 +1101,16 @@ class PetApp:
         self._save_ui_state()
         if self.card.isVisible():
             self._follow_pet_card()
+
+    def _switch_skin(self, skin_id: str) -> None:
+        info, fell_back, _reason = configure_shared_bank(ASSET_DIR, skin_id)
+        self._skin_info, self._skin_fallback = info, fell_back
+        self.pet.set_bank(shared_bank())
+        self.card.set_bank(shared_bank())
+        update_pet_ui(self.settings, skin=info.id)
+        self.ui_state = {**load_pet_ui(self.settings), "skin": info.id}
+        if not self.controller.dnd:
+            self.pet.say("皮肤包没准备好，先换回默认小页～" if fell_back else f"换好「{info.name}」啦～", 1700)
 
     # -- timers / commands ---------------------------------------------
 

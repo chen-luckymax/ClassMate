@@ -21,6 +21,8 @@ interface ClassroomChatProps {
   onAskHereUnsure: () => void; onSubmit: (event: FormEvent) => void; onStop: () => void;
   onFeedback: (message: ChatMessage, signal: SignalName) => void;
   onLevelAction: (message: ChatMessage, action: LevelAction) => void;
+  onRetell: (message: ChatMessage) => void; onPractice: (message: ChatMessage) => void;
+  retellLabel: string; onEndRetell: () => void; retellActive: boolean;
   onClearFocus: () => void; onRemoveExcerpt: (id: string) => void; onClearExcerpts: () => void;
   onPickScreen: () => void; onPickText: (text: string) => void; onSaveFocus: (text: string) => void;
   onCloseCapture: () => void; onSendCapture: (image: string, question: string) => void;
@@ -31,6 +33,7 @@ export function ClassroomChat(props: ClassroomChatProps) {
     note, sections, activeSection, runId, messages, input, asking, focusText, sourceId, captureOpen,
     chatEndRef, inputRef, glossary, excerpts, pendingTerm,
     onInputChange, onAskFollowUp, onAskHereUnsure, onSubmit, onStop, onFeedback, onLevelAction,
+    onRetell, onPractice, retellLabel, onEndRetell, retellActive,
     onClearFocus, onRemoveExcerpt, onClearExcerpts, onPickScreen, onPickText, onSaveFocus,
     onCloseCapture, onSendCapture,
   } = props;
@@ -58,7 +61,7 @@ export function ClassroomChat(props: ClassroomChatProps) {
               key={item.label}
               type="button"
               className="quick-btn"
-              disabled={!note || asking}
+              disabled={!note || asking || retellActive}
               onClick={() => (item.label === "这里不懂" ? onAskHereUnsure() : onAskFollowUp(item.question, item.label))}
             >
               {item.label}
@@ -75,12 +78,22 @@ export function ClassroomChat(props: ClassroomChatProps) {
               glossary={glossary}
               onFeedback={onFeedback}
               onLevelAction={onLevelAction}
+              onRetell={onRetell}
+              onPractice={onPractice}
             />
           ))}
           <div ref={chatEndRef} />
         </div>
       </div>
 
+      {retellLabel ? (
+        <div className="retell-bar" role="status">
+          <span>{retellLabel}</span>
+          <button type="button" className="retell-end" disabled={asking} onClick={onEndRetell}>
+            结束复述
+          </button>
+        </div>
+      ) : null}
       <CompanionInput
         input={input}
         noteLoaded={!!note}

@@ -274,6 +274,40 @@ class ChatHistoryOut(BaseModel):
     messages: list[ChatMessageOut] = Field(default_factory=list)
 
 
+class RetellStartRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: str = Field(default="", max_length=160)
+    concept: str = Field(default="", max_length=80)
+    explanation_id: str = Field(default="", max_length=160)
+    source_text: str = Field(default="", max_length=4000)
+    use_model: bool = Field(default=True, description="配置了模型时允许模型评判复述；失败自动退回本地判断")
+
+
+class RetellAnswerRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    answer: str = Field(min_length=1, max_length=2000)
+    use_model: bool = Field(default=True)
+
+
+class RetellOut(BaseModel):
+    id: str
+    run_id: str = ""
+    concept: str = ""
+    status: Literal["active", "completed", "needs_review", "ended"] = "active"
+    stage: int = 0
+    step: int = 1
+    total_steps: int = 3
+    attempts: int = 0
+    turn_count: int = 0
+    question: str = ""
+    feedback: str = ""
+    verdict: str = ""
+    score: int = 0
+    can_continue: bool = True
+
+
 class LearnerSignalOut(BaseModel):
     concept: str
     signal: str

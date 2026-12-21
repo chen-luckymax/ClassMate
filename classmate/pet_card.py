@@ -1089,6 +1089,10 @@ class AskCard(PracticePageMixin, QWidget):
         except OSError:
             return None
 
+    def set_bank(self, bank) -> None:
+        self._bank = bank
+        self.update()
+
     def set_state(self, state: str) -> None:
         pose = _CARD_STATE_POSES.get(str(state or ""), "idle")
         if pose == "idle" and str(state or "") in CONTROLLER_ACTION_MAP:

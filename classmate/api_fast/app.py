@@ -30,6 +30,7 @@ from .routers.core import register_core_routes
 from .routers.focus import register_focus_routes
 from .routers.presence import register_presence_routes
 from .routers.review import register_review_routes
+from .routers.retell import register_retell_routes
 from .routers.study import register_study_routes
 from .routers.tutor import register_tutor_routes
 
@@ -124,6 +125,7 @@ def create_app(
     register_presence_routes(app, _resolve_runtime)
     register_tutor_routes(app, _resolve_runtime, build_llm_generator)
     register_review_routes(app, _resolve_runtime)
+    register_retell_routes(app, _resolve_runtime, build_llm_generator)
     register_study_routes(app, _resolve_runtime)
     return app
 

@@ -18,6 +18,7 @@ export type Anchor = components["schemas"]["AnchorOut"];
 export type Explanation = components["schemas"]["ExplanationOut"];
 export type ChatMessageRecord = components["schemas"]["ChatMessageOut"];
 export type ChatHistory = components["schemas"]["ChatHistoryOut"];
+export type RetellSession = components["schemas"]["RetellOut"];
 export type ExplanationRequest = components["schemas"]["ExplanationRequest"] & { image?: string };
 export type ExplanationPreferences = components["schemas"]["ExplanationPreferencesOut"];
 export type ExplanationPreferencesPatch = components["schemas"]["ExplanationPreferencesPatch"];

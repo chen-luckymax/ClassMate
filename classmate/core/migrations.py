@@ -612,6 +612,37 @@ def migration_8(conn: sqlite3.Connection) -> None:
         conn.execute(statement)
 
 
+V9_TABLES: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS retell_sessions (
+      id                    TEXT PRIMARY KEY,
+      run_id                TEXT NOT NULL DEFAULT '',
+      concept               TEXT NOT NULL DEFAULT '',
+      source_explanation_id TEXT NOT NULL DEFAULT '',
+      source_text           TEXT NOT NULL DEFAULT '',
+      status                TEXT NOT NULL DEFAULT 'active',
+      stage                 INTEGER NOT NULL DEFAULT 0,
+      attempts              INTEGER NOT NULL DEFAULT 0,
+      question              TEXT NOT NULL DEFAULT '',
+      last_feedback         TEXT NOT NULL DEFAULT '',
+      last_verdict          TEXT NOT NULL DEFAULT '',
+      last_score            INTEGER NOT NULL DEFAULT 0,
+      turns_json            TEXT NOT NULL DEFAULT '[]',
+      created_at            TEXT NOT NULL,
+      updated_at            TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_retell_sessions_run ON retell_sessions(run_id, updated_at DESC)",
+)
+
+
+def migration_9(conn: sqlite3.Connection) -> None:
+    # P9 Feynman retelling: one-question-at-a-time sessions with persisted
+    # turns and learner evidence. Additive only.
+    for statement in V9_TABLES:
+        conn.execute(statement)
+
+
 def migration_5(conn: sqlite3.Connection) -> None:
     # B2 step 4: unified learner evidence + tutor anchors (FTS5 trigram).
     _add_missing_columns(conn, "concepts", CONCEPT_V5_COLUMNS)
@@ -635,6 +666,7 @@ MIGRATIONS: tuple[tuple[int, str, Callable[[sqlite3.Connection], None]], ...] = 
     (6, "explanation_focus_flow_v6", migration_6),
     (7, "study_sessions_review_history_v7", migration_7),
     (8, "chat_memory_v8", migration_8),
+    (9, "feynman_retell_v9", migration_9),
 )
 LATEST_VERSION = MIGRATIONS[-1][0]
 

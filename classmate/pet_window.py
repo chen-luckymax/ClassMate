@@ -22,6 +22,7 @@ from .pet_animations import (
     POSES,
     POSE_FADE_SECONDS,
     SPRITE_FILES,
+    can_crossfade_frames,
     choose_idle_action,
     compute_pose,
     get_action,
@@ -505,10 +506,10 @@ class PetWindow(QWidget):
                 self._fade_start = moment
             self._shown_pose = frame.pose
         if self._fade_from and self._fade_from != frame.pose:
-            # Only blink shares the idle silhouette, so only that pair can
-            # cross-fade without one pose's raised arms/legs turning ghostly.
-            # Action keyframes cut cleanly instead.
-            if {self._fade_from, frame.pose} == {"idle", "idle_blink"}:
+            # Same-family artist beat frames (blink / wave / eat / sleep / jump)
+            # share a silhouette, so a short additive cross-fade reads as motion.
+            # Unrelated action-to-action cuts still switch cleanly without ghosting.
+            if can_crossfade_frames(self._fade_from, frame.pose):
                 dt = max(0.0, moment - self._fade_start)
                 if dt < POSE_FADE_SECONDS:
                     alpha = pet_motion.envelope(pet_motion.PHASE_START, dt, POSE_FADE_SECONDS)
@@ -518,6 +519,10 @@ class PetWindow(QWidget):
 
     def current_frame(self, now: float | None = None):
         return self.sample(now)[3]
+
+    def set_bank(self, bank: SpriteBank) -> None:
+        self._bank = bank
+        self.update()
 
     def paintEvent(self, _event) -> None:
         key, t, duration, frame = self.sample()

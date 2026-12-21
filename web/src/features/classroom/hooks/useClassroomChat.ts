@@ -144,7 +144,8 @@ export function useClassroomChat({ runId, note, concept, playhead, activeSection
     [ask],
   );
   return {
-    messages, setMessages, input, setInput, asking, chatEndRef,
+    messages, setMessages, input, setInput, asking, setAsking, chatEndRef,
+    messageIdRef: messageId, messagesRef,
     ask, askFollowUp, askLevelAction, askHereUnsure, askTerm, stop, submit,
     level, setLevel, strategy, setStrategy,
     focusText, setFocusText, sourceId, setSourceId, pickFocus: focus.pickFocus,

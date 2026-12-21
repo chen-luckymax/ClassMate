@@ -3,9 +3,11 @@ import { ArrowLeft } from "lucide-react";
 import type { SignalName } from "../../../shared/api/client";
 import { useClassroomChat } from "../hooks/useClassroomChat";
 import { useClassroomFeedback } from "../hooks/useClassroomFeedback";
+import { useClassroomRetell } from "../hooks/useClassroomRetell";
 import { useClassroomSession } from "../hooks/useClassroomSession";
 import type { ChatMessage } from "../services/chat";
 import type { ClassroomSection } from "../services/noteModel";
+import { retellBannerLabel } from "../services/retell";
 import { ClassroomChat } from "./ClassroomChat";
 import { ClassroomPaper } from "./ClassroomPaper";
 import { ClassroomRail } from "./ClassroomRail";
@@ -27,6 +29,15 @@ export function ClassroomView({ runId, initialPlayhead, onBack, onToast }: Class
     runId, note: session.note, concept: session.concept, activeSection: session.activeSection,
     onToast, setLearner: session.setLearner, setMessages: chat.setMessages,
   });
+  const retell = useClassroomRetell({
+    runId, noteKey: session.note, concept: session.concept, input: chat.input, setInput: chat.setInput,
+    asking: chat.asking, setAsking: chat.setAsking, messageIdRef: chat.messageIdRef,
+    messagesRef: chat.messagesRef, setMessages: chat.setMessages,
+  });
+  const practiceFromAnswer = (message: ChatMessage) => void chat.ask(
+    "请根据刚才这段讲解出一道检查题，先不要给答案，一次只出一道。",
+    { anchor: message, bubbleLabel: "做一题", level: "L3" },
+  );
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [help, setHelp] = useState<{ term: string; anchor: HTMLElement } | null>(null);
@@ -108,10 +119,15 @@ export function ClassroomView({ runId, initialPlayhead, onBack, onToast }: Class
         onInputChange={chat.setInput}
         onAskFollowUp={(question, bubbleLabel) => void chat.askFollowUp(question, bubbleLabel)}
         onAskHereUnsure={chat.askHereUnsure}
-        onSubmit={chat.submit}
+        onSubmit={retell.isActive ? retell.submit : chat.submit}
         onStop={chat.stop}
         onFeedback={(message: ChatMessage, signal: SignalName) => void sendFeedback(message, signal)}
         onLevelAction={(_message, action) => void chat.askLevelAction(action)}
+        onRetell={(message) => void retell.start(message)}
+        onPractice={practiceFromAnswer}
+        retellLabel={retellBannerLabel(retell.session)}
+        retellActive={retell.isActive}
+        onEndRetell={() => void retell.end()}
         onClearFocus={() => chat.setFocusText("")}
         onRemoveExcerpt={chat.removeExcerpt}
         onClearExcerpts={chat.clearExcerpts}
