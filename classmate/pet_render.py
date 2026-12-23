@@ -31,7 +31,6 @@ from .pet_animations import (
     PoseFrame,
     resolve_state_action,
 )
-from .pet_rig import RigAssets, RigVisual, draw_rig_character, resolve_rig_visual
 
 ASSET_DIR = Path(__file__).resolve().parents[1] / "assets" / "pet"
 
@@ -39,29 +38,19 @@ ASSET_DIR = Path(__file__).resolve().parents[1] / "assets" / "pet"
 class SpriteBank:
     """Lazily loads and caches the transparent 512px pose artworks."""
 
-    def __init__(
-        self,
-        asset_dir: Path | str = ASSET_DIR,
-        image_files: dict[str, str] | None = None,
-        rig: RigAssets | None = None,
-    ) -> None:
+    def __init__(self, asset_dir: Path | str = ASSET_DIR, image_files: dict[str, str] | None = None) -> None:
         self.asset_dir = Path(asset_dir)
-        self.images = dict(IMAGE_FILES if image_files is None else image_files)
-        self.rig = rig
+        self.images = dict(image_files or IMAGE_FILES)
         self._cache: dict[str, QPixmap] = {}
         self._lit: dict[str, QPixmap] = {}
         self._rim: dict[str, QPixmap] = {}
         self._sheen: dict[str, QPixmap] = {}
 
     def _key(self, pose: str) -> str:
-        if pose in self.images or self.rig is not None:
-            return pose
-        return "idle"
+        return pose if pose in self.images else "idle"
 
     def pixmap(self, pose: str) -> QPixmap:
         key = self._key(pose)
-        if self.rig is not None and key not in self.images:
-            return self.rig.preview_pixmap(key)
         pix = self._cache.get(key)
         if pix is None:
             path = self.asset_dir / self.images[key]
@@ -171,17 +160,8 @@ def configure_shared_bank(asset_dir: Path | str = ASSET_DIR, skin_id: str | None
     from .pet_skins import resolve_skin
 
     info, fell_back, reason = resolve_skin(asset_dir, skin_id)
-    rig: RigAssets | None = None
-    if info.kind == "rig":
-        try:
-            rig = RigAssets.load(info.root, info.rig_manifest)
-        except Exception as exc:
-            from .pet_skins import baseline_skin
-
-            info, fell_back, reason = baseline_skin(asset_dir), True, f"rig 加载失败：{exc}"
-            rig = None
     global _SHARED
-    _SHARED = SpriteBank(info.root, image_files=info.images, rig=rig)
+    _SHARED = SpriteBank(info.root, image_files=info.images)
     return info, fell_back, reason
 
 
@@ -413,12 +393,6 @@ def draw_character(
 ) -> None:
     painter.setRenderHint(QPainter.Antialiasing, True)
     painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
-    if bank.rig is not None:
-        rig_visual = resolve_rig_visual(frame, bank.rig.poses if bank.rig.poses else None)
-        draw_ground_glow(painter, w, h, frame.glow, frame.phase)
-        draw_shadow(painter, w, h, frame.shadow, lift=max(0.0, -rig_visual.dy / 26.0))
-        draw_rig_character(painter, w, h, frame, bank.rig, rig_visual)
-        return
     lift = max(0.0, -frame.dy * 2.8)
     draw_ground_glow(painter, w, h, frame.glow, frame.phase)
     draw_shadow(painter, w, h, frame.shadow, lift=lift)

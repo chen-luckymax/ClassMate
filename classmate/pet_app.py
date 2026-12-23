@@ -23,7 +23,7 @@ from .pet_journal import record_focus_event, summarize_focus, summary_line
 from .pet_prefs import load_pet_ui, pet_ui_path, save_pet_ui
 from .pet_review import load_review_queue, load_review_state, mark_reminder, pick_daily_reminder
 from .pet_render import configure_shared_bank, shared_bank
-from .pet_skins import default_skin_id, discover_skins_with_issues
+from .pet_skins import discover_skins_with_issues
 from .pet_window import ASSET_DIR, PET_SIZES, AskCard, PetWindow
 from .practice_text import result_view
 from .utils import read_json
@@ -48,7 +48,7 @@ def make_tray_icon() -> QIcon:
     painter = QPainter(image)
     painter.setRenderHint(QPainter.Antialiasing, True)
     painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
-    pix = shared_bank().pixmap("happy")
+    pix = QPixmap(str(ASSET_DIR / "xiaoye_happy.png"))
     if not pix.isNull():
         circle = QPainterPath()
         circle.addEllipse(QRectF(2.5, 2.5, 59.0, 59.0))
@@ -87,7 +87,7 @@ class PetApp:
         self.ui_path = pet_ui_path(settings)
         self.ui_state = load_pet_ui(settings)
         self._skin_info, self._skin_fallback, self._skin_reason = configure_shared_bank(
-            ASSET_DIR, str(self.ui_state.get("skin") or default_skin_id(ASSET_DIR))
+            ASSET_DIR, str(self.ui_state.get("skin") or "baseline")
         )
         self._card_anchor: QPoint | None = self._saved_card_anchor()
         self._card_anchor_manual = self._card_anchor is not None

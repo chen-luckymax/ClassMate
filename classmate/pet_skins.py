@@ -19,7 +19,6 @@ from typing import Any
 from .pet_animations import CANVAS_SIZE, IMAGE_FILES
 
 DEFAULT_SKIN_ID = "baseline"
-RIG_SKIN_ID = "xiaoye-rig"
 _SKIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 _MAX_FILE_BYTES = 8 * 1024 * 1024
 
@@ -35,8 +34,6 @@ class SkinInfo:
     root: Path
     images: dict[str, str] = field(default_factory=dict)
     baseline: bool = False
-    kind: str = "sprite"
-    rig_manifest: str = ""
 
 
 @dataclass(frozen=True)
@@ -103,171 +100,6 @@ def _check_image(path: Path) -> str | None:
     return None
 
 
-def _safe_json_rel(root: Path, raw: Any) -> str | None:
-    if not isinstance(raw, str) or not raw.strip():
-        return None
-    candidate = Path(raw.strip())
-    if candidate.is_absolute() or candidate.suffix.lower() != ".json":
-        return None
-    if any(part in {"", ".", ".."} for part in candidate.parts):
-        return None
-    resolved = (root / candidate).resolve()
-    try:
-        resolved.relative_to(root.resolve())
-    except ValueError:
-        return None
-    return candidate.as_posix()
-
-
-def _pair_ok(value: Any) -> bool:
-    return (
-        isinstance(value, (list, tuple))
-        and len(value) == 2
-        and all(isinstance(item, (int, float)) for item in value)
-    )
-
-
-def _validate_rig_pack(folder: Path, raw: dict[str, Any], errors: list[str]) -> tuple[str, dict[str, str]]:
-    """Validate a layered rig pack; returns (rig_manifest_rel, layer_images)."""
-    rig_rel = _safe_json_rel(folder, raw.get("rig"))
-    if rig_rel is None:
-        errors.append("rig 路径不合法")
-        return "", {}
-    try:
-        rig = json.loads((folder / rig_rel).read_text(encoding="utf-8"))
-    except Exception as exc:
-        errors.append(f"rig 清单解析失败：{exc}")
-        return rig_rel, {}
-    if not isinstance(rig, dict) or rig.get("schema_version") != 1:
-        errors.append("rig schema_version 必须为 1")
-        return rig_rel, {}
-    layers = rig.get("layers")
-    pivots = rig.get("pivots")
-    face = rig.get("face")
-    if not isinstance(layers, dict) or not isinstance(pivots, dict) or not isinstance(face, dict):
-        errors.append("rig 清单缺少 layers/pivots/face")
-        return rig_rel, {}
-    images: dict[str, str] = {}
-    for key in ("head", "body"):
-        rel = _safe_image_rel(folder, layers.get(key))
-        if rel is None:
-            errors.append(f"layers.{key} 路径不合法")
-        else:
-            images[key] = rel
-    exprs = layers.get("expressions")
-    if exprs is not None:
-        if not isinstance(exprs, dict) or not exprs:
-            errors.append("layers.expressions 必须是非空对象")
-        else:
-            if "neutral" not in exprs:
-                errors.append("layers.expressions 缺少 neutral")
-            for name, raw_rel in exprs.items():
-                if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,19}", name):
-                    errors.append(f"layers.expressions 键不合法：{name!r}")
-                    continue
-                rel = _safe_image_rel(folder, raw_rel)
-                if rel is None:
-                    errors.append(f"layers.expressions.{name} 路径不合法")
-                else:
-                    images[f"expr.{name}"] = rel
-    for key in ("torso", "skirt"):
-        if layers.get(key) is not None:
-            rel = _safe_image_rel(folder, layers.get(key))
-            if rel is None:
-                errors.append(f"layers.{key} 路径不合法")
-            else:
-                images[key] = rel
-    arms = layers.get("arms")
-    legs = layers.get("legs")
-    poses = layers.get("poses")
-    for group_name, group, allowed in (
-        ("arms", arms, {"left", "right"}),
-        ("legs", legs, {"left", "right"}),
-        ("poses", poses, None),
-    ):
-        if group is None:
-            continue
-        if not isinstance(group, dict) or not group:
-            errors.append(f"layers.{group_name} 必须是非空对象")
-            continue
-        for name, raw_rel in group.items():
-            if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,19}", name):
-                errors.append(f"layers.{group_name} 键不合法：{name!r}")
-                continue
-            if allowed is not None and name not in allowed:
-                errors.append(f"layers.{group_name} 键不合法：{name!r}")
-                continue
-            rel = _safe_image_rel(folder, raw_rel)
-            if rel is None:
-                errors.append(f"layers.{group_name}.{name} 路径不合法")
-            else:
-                images[f"{group_name}.{name}"] = rel
-    ribbons = layers.get("ribbons")
-    if ribbons is not None:
-        if not isinstance(ribbons, dict) or not ribbons:
-            errors.append("layers.ribbons 必须是非空对象")
-        else:
-            for name, raw_rel in ribbons.items():
-                if name not in {"left", "right"}:
-                    errors.append(f"layers.ribbons 键不合法：{name!r}")
-                    continue
-                rel = _safe_image_rel(folder, raw_rel)
-                if rel is None:
-                    errors.append(f"layers.ribbons.{name} 路径不合法")
-                else:
-                    images[f"ribbon.{name}"] = rel
-    for key in ("blink",):
-        if layers.get(key) is not None:
-            rel = _safe_image_rel(folder, layers.get(key))
-            if rel is None:
-                errors.append(f"layers.{key} 路径不合法")
-            else:
-                images[key] = rel
-    gaze = layers.get("gaze")
-    if gaze is not None:
-        if not isinstance(gaze, dict) or not gaze:
-            errors.append("layers.gaze 必须是非空对象")
-        else:
-            for name, raw_rel in gaze.items():
-                if not isinstance(name, str) or not re.fullmatch(r"[nsew]{1,2}", name):
-                    errors.append(f"layers.gaze 键不合法：{name!r}")
-                    continue
-                rel = _safe_image_rel(folder, raw_rel)
-                if rel is None:
-                    errors.append(f"layers.gaze.{name} 路径不合法")
-                else:
-                    images[f"gaze.{name}"] = rel
-    for key in ("head", "body"):
-        if not _pair_ok(pivots.get(key)):
-            errors.append(f"pivots.{key} 必须是 [x, y]")
-    if isinstance(ribbons, dict):
-        for key in ("ribbon_left", "ribbon_right"):
-            if not _pair_ok(pivots.get(key)):
-                errors.append(f"pivots.{key} 必须是 [x, y]")
-    if isinstance(arms, dict):
-        for key in ("arm_left", "arm_right"):
-            if not _pair_ok(pivots.get(key)):
-                errors.append(f"pivots.{key} 必须是 [x, y]")
-    if layers.get("skirt") is not None and not _pair_ok(pivots.get("skirt")):
-        errors.append("pivots.skirt 必须是 [x, y]")
-    if isinstance(legs, dict):
-        for key in ("leg_left", "leg_right"):
-            if not _pair_ok(pivots.get(key)):
-                errors.append(f"pivots.{key} 必须是 [x, y]")
-    for key in ("left_eye", "right_eye", "mouth", "blush_left", "blush_right"):
-        if not _pair_ok(face.get(key)):
-            errors.append(f"face.{key} 必须是 [x, y]")
-    for key in ("eye_rx", "eye_ry", "brow_y"):
-        if not isinstance(face.get(key), (int, float)) or face.get(key) <= 0:
-            errors.append(f"face.{key} 必须是正数")
-    if not errors:
-        for key, rel in images.items():
-            problem = _check_image(folder / rel)
-            if problem:
-                errors.append(f"rig.{key}: {problem}")
-    return rig_rel, images
-
-
 def validate_skin_dir(asset_dir: Path | str, skin_dir: Path | str) -> tuple[SkinInfo | None, list[str]]:
     """Validate one skin pack; return (info, []) or (None, errors)."""
     root = Path(asset_dir)
@@ -292,28 +124,6 @@ def validate_skin_dir(asset_dir: Path | str, skin_dir: Path | str) -> tuple[Skin
     for field_name in ("name", "version", "author", "license"):
         if not _clean_text(raw.get(field_name), 80):
             errors.append(f"缺少 {field_name}")
-    kind = _clean_text(raw.get("kind") or "sprite", 16)
-    if kind == "rig":
-        rig_rel, _layer_images = _validate_rig_pack(folder, raw, errors)
-        if errors:
-            return None, errors
-        return (
-            SkinInfo(
-                id=skin_id,
-                name=_clean_text(raw.get("name"), 40),
-                version=_clean_text(raw.get("version"), 20),
-                author=_clean_text(raw.get("author"), 40),
-                license=_clean_text(raw.get("license"), 80),
-                description=_clean_text(raw.get("description"), 160),
-                root=folder,
-                kind="rig",
-                rig_manifest=rig_rel,
-            ),
-            [],
-        )
-    if kind != "sprite":
-        errors.append("kind 只支持 sprite 或 rig")
-        return None, errors
     merged: dict[str, Any] = {}
     for section in ("poses", "frames", "images"):
         part = raw.get(section)
@@ -376,16 +186,6 @@ def discover_skins_with_issues(asset_dir: Path | str) -> tuple[list[SkinInfo], l
 def discover_skins(asset_dir: Path | str) -> list[SkinInfo]:
     """Baseline first, then valid drop-in packs sorted by id."""
     return discover_skins_with_issues(asset_dir)[0]
-
-
-def default_skin_id(asset_dir: Path | str) -> str:
-    """Prefer the bundled layered rig pack; fall back to baseline if missing."""
-    folder = Path(asset_dir) / "skins" / RIG_SKIN_ID
-    if folder.is_dir():
-        info, errors = validate_skin_dir(asset_dir, folder)
-        if info is not None and not errors and info.kind == "rig":
-            return RIG_SKIN_ID
-    return DEFAULT_SKIN_ID
 
 
 def resolve_skin(asset_dir: Path | str, preferred_id: str | None) -> tuple[SkinInfo, bool, str]:
