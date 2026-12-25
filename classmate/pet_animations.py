@@ -139,6 +139,96 @@ def _p(**overrides) -> dict:
     return out
 
 
+# --------------------------------------------------------------------------
+# Animator kit: easing, damped follow-through and secondary-motion lag.
+# Every helper stays a pure function of time so poses remain testable.
+# --------------------------------------------------------------------------
+
+ENABLE_PRINCIPLES = True   # module switch; the preview tool flips it for A/B
+ANTICIPATION = 0.12        # share of a one-shot action spent dipping first
+FOLLOW_LAG = 0.07          # seconds the hair / ribbon trail behind the body
+SETTLE_START = 0.55        # share of the action after which the pose settles
+SETTLE_FREQ = 2.4          # Hz of the follow-through wobble
+SETTLE_DECAY = 5.5         # 1/s damping of the follow-through wobble
+
+
+def _clamp(value: float, low: float, high: float) -> float:
+    return low if value < low else (high if value > high else value)
+
+
+def ease_out_cubic(x: float) -> float:
+    x = _clamp(x, 0.0, 1.0)
+    return 1.0 - (1.0 - x) ** 3
+
+
+def ease_in_out(x: float) -> float:
+    x = _clamp(x, 0.0, 1.0)
+    return x * x * (3.0 - 2.0 * x)
+
+
+def damped_osc(t: float, freq: float = SETTLE_FREQ, decay: float = SETTLE_DECAY) -> float:
+    """Damped cosine: 1.0 at t=0, overshoots, then settles to 0."""
+    if t < 0.0:
+        return 0.0
+    return math.exp(-decay * t) * math.cos(math.tau * freq * t)
+
+
+def _micro(seed: int, index: int) -> float:
+    """Deterministic pseudo-random in [-1, 1]; seed 0 keeps legacy behaviour."""
+    if not seed:
+        return 0.0
+    return random.Random(seed * 7919 + index * 104729).uniform(-1.0, 1.0)
+
+
+def apply_principles(
+    spec: ActionSpec,
+    t: float,
+    p: float,
+    params: dict,
+    prev_params: dict | None,
+    *,
+    one_shot: bool,
+    seed: int = 0,
+) -> dict:
+    """Layer anticipation, follow-through, lag and volume on a builder result."""
+    out = dict(params)
+
+    # 1) anticipation: a small counter-move before the action commits
+    if one_shot and p < ANTICIPATION:
+        k = math.sin(math.pi * p / ANTICIPATION)
+        out["scale_y"] = out.get("scale_y", 1.0) - 0.030 * k
+        out["scale_x"] = out.get("scale_x", 1.0) + 0.024 * k
+        out["dy"] = out.get("dy", 0.0) + 0.016 * k
+
+    # 2) follow-through: damped settle once the pose has landed
+    if one_shot and p > SETTLE_START:
+        wob = damped_osc(t - spec.duration * SETTLE_START)
+        out["dy"] = out.get("dy", 0.0) + 0.010 * wob
+        out["rotation"] = out.get("rotation", 0.0) + 1.6 * wob
+        out["scale_y"] = out.get("scale_y", 1.0) + 0.012 * wob
+
+    # 3) secondary motion: hair / ribbon trail the body by FOLLOW_LAG
+    if prev_params is not None:
+        vx = (out.get("dx", 0.0) - prev_params.get("dx", 0.0)) / FOLLOW_LAG
+        vr = (out.get("rotation", 0.0) - prev_params.get("rotation", 0.0)) / FOLLOW_LAG
+        trail = _clamp(-(vx * 1.4 + vr * 0.05), -1.0, 1.0)
+        out["wind"] = _clamp(0.55 * out.get("wind", 0.0) + 0.85 * trail, -1.0, 1.0)
+
+    # 4) volume preservation: stretching thins the body, squashing widens it
+    sy = out.get("scale_y", 1.0)
+    sx = out.get("scale_x", 1.0)
+    out["scale_x"] = 1.0 + (sx - 1.0) - 0.45 * (sy - 1.0)
+
+    # 5) idle micro-motion: irregular breathing and slow weight shifts
+    if spec.key == "idle" and seed:
+        a, b, c = _micro(seed, 1), _micro(seed, 2), _micro(seed, 3)
+        out["rotation"] = out.get("rotation", 0.0) + 0.9 * a * math.sin(math.tau * t / (5.5 + 1.5 * b))
+        out["dx"] = out.get("dx", 0.0) + 0.004 * c * math.sin(math.tau * t / 7.3)
+        out["yaw"] = out.get("yaw", 0.0) + 1.6 * b * math.sin(math.tau * t / (6.1 + 1.2 * a))
+        out["wind"] = _clamp(out.get("wind", 0.0) + 0.18 * a * math.sin(math.tau * t / 4.4), -1.0, 1.0)
+    return out
+
+
 def _breathe(spec: ActionSpec, t: float, p: float) -> dict:
     s = math.sin(math.tau * t / 3.2)
     s2 = math.sin(math.tau * t / 5.2)
@@ -668,8 +758,14 @@ def compute_pose(
     loop: bool = False,
     dragging: bool = False,
     drag_vx: float = 0.0,
+    seed: int = 0,
+    blink: bool = False,
 ) -> PoseFrame:
-    """Sample one pose at local time ``t`` (seconds)."""
+    """Sample one pose at local time ``t`` (seconds).
+
+    ``seed`` drives the irregular idle micro-motion (0 keeps legacy curves) and
+    ``blink`` forces one blink frame on the idle pose for randomised blinking.
+    """
     if dragging:
         tilt = max(-18.0, min(18.0, drag_vx * 0.02))
         sway = 3.0 * math.sin(t * 9.0)
@@ -692,9 +788,17 @@ def compute_pose(
     p = max(0.0, min(1.0, local_t / spec.duration)) if spec.duration > 0 else 0.0
     builder = _MOTION_BUILDERS.get(spec.motion, _breathe)
     params = builder(spec, local_t, p)
+    if ENABLE_PRINCIPLES:
+        lag_t = max(0.0, local_t - FOLLOW_LAG)
+        lag_p = max(0.0, min(1.0, lag_t / spec.duration)) if spec.duration > 0 else 0.0
+        prev = builder(spec, lag_t, lag_p)
+        one_shot = (not loop) and (not spec.loop) and spec.key != "idle"
+        params = apply_principles(spec, local_t, p, params, prev, one_shot=one_shot, seed=seed)
     pose = spec.pose
     for keyframe in spec.keyframes:
         if keyframe.pose in FRAME_FILES and keyframe.start <= local_t < keyframe.end:
             pose = keyframe.pose
             break
+    if blink and spec.key == "idle" and pose == "idle":
+        pose = "idle_blink"
     return PoseFrame(pose=pose, phase=local_t, **params)

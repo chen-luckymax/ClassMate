@@ -100,3 +100,16 @@ def test_idle_picker_is_weighted_without_repeating_current():
     for key in IDLE_ACTION_KEYS:
         line = pick_line(ACTIONS[key], rng)
         assert line and line in ACTIONS[key].lines
+
+
+def test_blink_scheduler_survives_a_long_runtime():
+    """Guards the randomised blink path: it must never raise on a live clock."""
+    from classmate.pet_window import PetWindow
+
+    class _Fake:
+        _blink_next = 0.0
+        _blink_until = 0.0
+
+    fake = _Fake()
+    closed = sum(1 for step in range(4000) if PetWindow._blink_active(fake, step * 0.01))
+    assert 0 < closed < 400, f"blink ratio out of range: {closed}/4000"

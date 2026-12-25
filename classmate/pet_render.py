@@ -250,31 +250,41 @@ SWAY_BANDS: tuple[tuple[float, float], ...] = (
     (0.86, 1.0),
 )
 _FACE_HALF_WIDTH = 0.18
+# Row bands let the top hair and the skirt sway even in the centre columns;
+# only the face rows stay fully rigid, so the eyes and mouth never shear.
+SWAY_ROWS: tuple[tuple[float, float, float], ...] = (
+    (0.00, 0.28, 0.45),   # top hair
+    (0.28, 0.62, 0.00),   # face rows: rigid
+    (0.62, 1.00, 0.35),   # body / skirt
+)
 
 
 def _paint_sliced_body(painter: QPainter, w: float, h: float, pix: QPixmap, wind: float) -> None:
-    """Draw side bands with lag while keeping the face band rigid."""
+    """Draw banded cells with lag while keeping the face rows rigid."""
     src_w = float(pix.width())
     src_h = float(pix.height())
     amp = wind * w * 0.035
-    for x0, x1 in SWAY_BANDS:
-        mid = (x0 + x1) * 0.5
-        dist = abs(mid - 0.5)
-        # Normalised sway weight outside the face band (0 inside the face).
-        t = max(0.0, dist - _FACE_HALF_WIDTH) / (0.5 - _FACE_HALF_WIDTH)
-        weight = t * t
-        phase = 0.0 if dist < 1e-6 else (mid - 0.5) / (0.5 - _FACE_HALF_WIDTH)
-        offset = amp * weight * math.cos(max(-1.0, min(1.0, phase)) * 1.25)
-        sx0 = src_w * x0
-        band_src_w = src_w * (x1 - x0)
-        overlap_src = min(src_w - (sx0 + band_src_w), src_w * 0.005)
-        dest_x = -w * 0.5 + w * x0 + offset - 0.35
-        dest_w = w * (x1 - x0) + 0.7 + max(0.0, overlap_src) / src_w * w
-        painter.drawPixmap(
-            QRectF(dest_x, -h * 0.5, dest_w, h),
-            pix,
-            QRectF(sx0, 0.0, band_src_w + max(0.0, overlap_src), src_h),
-        )
+    for y0, y1, centre in SWAY_ROWS:
+        sy0 = src_h * y0
+        row_src_h = src_h * (y1 - y0)
+        for x0, x1 in SWAY_BANDS:
+            mid = (x0 + x1) * 0.5
+            dist = abs(mid - 0.5)
+            # Normalised sway weight outside the face band (0 inside the face).
+            t = max(0.0, dist - _FACE_HALF_WIDTH) / (0.5 - _FACE_HALF_WIDTH)
+            weight = max(t * t, centre)
+            phase = 0.0 if dist < 1e-6 else (mid - 0.5) / (0.5 - _FACE_HALF_WIDTH)
+            offset = amp * weight * math.cos(max(-1.0, min(1.0, phase)) * 1.25)
+            sx0 = src_w * x0
+            band_src_w = src_w * (x1 - x0)
+            overlap_src = min(src_w - (sx0 + band_src_w), src_w * 0.005)
+            dest_x = -w * 0.5 + w * x0 + offset - 0.35
+            dest_w = w * (x1 - x0) + 0.7 + max(0.0, overlap_src) / src_w * w
+            painter.drawPixmap(
+                QRectF(dest_x, -h * 0.5 + h * y0, dest_w, h * (y1 - y0)),
+                pix,
+                QRectF(sx0, sy0, band_src_w + max(0.0, overlap_src), row_src_h),
+            )
 
 
 def _paint_pose(

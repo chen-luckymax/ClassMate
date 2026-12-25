@@ -6,6 +6,7 @@ Painting is delegated to :mod:`pet_animations`, :mod:`pet_render` and
 
 from __future__ import annotations
 
+import math
 import random
 import time
 from dataclasses import replace
@@ -85,6 +86,10 @@ class PetWindow(QWidget):
         self._state_action = resolve_state_action(initial_state)
         self._reactive = is_reactive_state(initial_state)
         self._state_started = time.monotonic()
+        self._motion_seed = int(time.monotonic() * 1000) % 9973 + 1
+        self._blink_next = time.monotonic() + 2.4
+        self._blink_until = 0.0
+        self._hover_pulse_start = 0.0
         self._size = int(size)
         self.bubble_enabled = True
         self.reduced_motion = False
@@ -460,7 +465,7 @@ class PetWindow(QWidget):
             spec = get_action(key)
             t = max(0.0, moment - self._state_started)
             loop = self._reactive or spec.loop
-            frame = compute_pose(key, t, loop=loop)
+            frame = compute_pose(key, t, loop=loop, seed=self._motion_seed, blink=self._blink_active(moment))
             duration = spec.duration
         if self.reduced_motion:
             static_pose = frame.pose if frame.pose in SPRITE_FILES else get_action(key).pose
@@ -494,6 +499,16 @@ class PetWindow(QWidget):
                 pitch=frame.pitch - self._sway_y * 5.5,
                 glow=min(1.0, frame.glow + 0.16),
             )
+            # hover-enter "perk up": one damped pulse so she notices the cursor
+            age = max(0.0, moment - self._hover_pulse_start)
+            if age < 0.6:
+                k = math.exp(-9.0 * age) * math.cos(math.tau * 3.2 * age)
+                frame = replace(
+                    frame,
+                    scale_x=frame.scale_x * (1.0 + 0.045 * k),
+                    scale_y=frame.scale_y * (1.0 + 0.045 * k),
+                    dy=frame.dy - 0.010 * k,
+                )
         if not self.reduced_motion:
             frame = self._apply_pose_fade(frame, moment)
         return key, t, duration, frame
@@ -520,6 +535,13 @@ class PetWindow(QWidget):
     def current_frame(self, now: float | None = None):
         return self.sample(now)[3]
 
+    def _blink_active(self, now: float) -> bool:
+        """Randomised blinking: 2.4-5s gaps, ~0.16s closed, no fixed rhythm."""
+        if now >= self._blink_next:
+            self._blink_until = now + 0.16
+            self._blink_next = now + 2.4 + 2.6 * abs(math.sin(now * 12.9898))
+        return now < self._blink_until
+
     def set_bank(self, bank: SpriteBank) -> None:
         self._bank = bank
         self.update()
@@ -543,6 +565,8 @@ class PetWindow(QWidget):
 
     def enterEvent(self, event) -> None:
         self._hover = True
+        self._hover_pulse_start = time.monotonic()
+        self._blink_next = time.monotonic()   # acknowledge with a blink
         self.hovered.emit()
         self.update()
         super().enterEvent(event)
